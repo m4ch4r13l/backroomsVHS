@@ -224,6 +224,23 @@ class ExplorationMapManager(private val context: Context) {
             }
         }
         if (added) {
+            val gx = Chunk.worldToCellCoord(record.x)
+            val gz = Chunk.worldToCellCoord(record.z)
+            when (record.type) {
+                PropType.STABLE_LAMP -> markersByLevel[record.level]?.let { mList ->
+                    if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BASE, "REFUGIO", true))
+                }
+                PropType.MAP_BEACON -> markersByLevel[record.level]?.let { mList ->
+                    if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BEACON, "BALIZA", true))
+                }
+                PropType.CRT_DESK -> markersByLevel[record.level]?.let { mList ->
+                    if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BASE, "CRT", true))
+                }
+                PropType.COT_BED -> markersByLevel[record.level]?.let { mList ->
+                    if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BASE, "CATRE", true))
+                }
+                else -> Unit
+            }
             if (record.type == PropType.WALL_PANEL || record.type == PropType.DOOR_WALL) {
                 val wt = if (record.type == PropType.DOOR_WALL) WallType.DOORWAY else WallType.SOLID
                 updateMapWallForStructure(record.level, record.x, record.z, record.alongX, wt)

@@ -695,7 +695,7 @@ export default {
       const session = await requireAuth(request, env);
       if (!session) return json({ error: "Sesión requerida" }, 401);
 
-      // 4. Descargar estado del jugador (GET /me/state)
+      // 4. Descargar o guardar estado del jugador (GET/POST /me/state)
       if (request.method === "GET" && path === "/me/state") {
         const user = await getUserRow(env, session.sub);
         if (!user) return json({ error: "Usuario no encontrado" }, 404);
@@ -704,7 +704,48 @@ export default {
         return json(formatUserState(user));
       }
 
-      // 5. Leer delta de un chunk
+      if (request.method === "POST" && path === "/me/state") {
+        const body = (await request.json().catch(() => ({}))) as {
+          level?: string | number;
+          posX?: number;
+          posY?: number;
+          posZ?: number;
+          respawnBase?: { level?: string | number; x?: number; z?: number } | null;
+        };
+        const user = await getUserRow(env, session.sub);
+        if (!user) return json({ error: "Usuario no encontrado" }, 404);
+        const level = body.level !== undefined ? String(body.level) : user.current_level;
+        const gateErr = checkLevelVersionGate(level, appVersion);
+        if (gateErr) return json({ error: gateErr, code: "UPDATE_REQUIRED" }, 426);
+
+        const posX = Number.isFinite(Number(body.posX)) ? Number(body.posX) : user.pos_x;
+        const posY = Number.isFinite(Number(body.posY)) ? Number(body.posY) : user.pos_y;
+        const posZ = Number.isFinite(Number(body.posZ)) ? Number(body.posZ) : user.pos_z;
+        const respawnJson =
+          body.respawnBase &&
+          Number.isFinite(Number(body.respawnBase.x)) &&
+          Number.isFinite(Number(body.respawnBase.z))
+            ? JSON.stringify({
+                level: String(body.respawnBase.level ?? level),
+                x: Number(body.respawnBase.x),
+                z: Number(body.respawnBase.z),
+              })
+            : user.respawn_base_json;
+
+        const now = Date.now();
+        await env.DB.prepare(
+          `UPDATE users
+           SET current_level = ?, pos_x = ?, pos_y = ?, pos_z = ?, respawn_base_json = ?, app_version = ?, updated_at = ?
+           WHERE id = ?`
+        )
+          .bind(level, posX, posY, posZ, respawnJson, appVersion, now, user.id)
+          .run();
+
+        const refreshed = await getUserRow(env, user.id);
+        return json({ ok: true, state: refreshed ? formatUserState(refreshed) : null });
+      }
+
+      // 5. Leer o actualizar delta de un chunk (estructuras, puertas, props saqueados, cajas propias)
       if (request.method === "GET" && path === "/chunk/delta") {
         const level = url.searchParams.get("level") ?? "0";
         const gateErr = checkLevelVersionGate(level, appVersion);
@@ -715,7 +756,52 @@ export default {
           return json({ error: "Coordenadas de chunk inválidas" }, 400);
         }
         const delta = await loadChunkDelta(env, level, chunkX, chunkZ);
-        return json({ level, chunkX, chunkZ, delta });
+        const boxesRes = await env.DB.prepare(
+          `SELECT box_id, owner_id, slots_json, version FROM storage_boxes
+           WHERE level = ? AND chunk_x = ? AND chunk_z = ? AND owner_id = ?`
+        )
+          .bind(level, chunkX, chunkZ, session.sub)
+          .all<{ box_id: string; owner_id: string; slots_json: string; version: number }>();
+
+        const storageBoxes = (boxesRes.results ?? []).map((b) => ({
+          boxId: b.box_id,
+          ownerId: b.owner_id,
+          slots: JSON.parse(b.slots_json),
+          version: b.version,
+        }));
+        return json({ level, chunkX, chunkZ, delta, storageBoxes });
+      }
+
+      if (request.method === "POST" && path === "/chunk/delta") {
+        const body = (await request.json().catch(() => ({}))) as {
+          level?: string | number;
+          chunkX?: number;
+          chunkZ?: number;
+          doorId?: string;
+          isOpen?: boolean;
+        };
+        const level = String(body.level ?? "0");
+        const gateErr = checkLevelVersionGate(level, appVersion);
+        if (gateErr) return json({ error: gateErr, code: "UPDATE_REQUIRED" }, 426);
+        const chunkX = Number(body.chunkX ?? 0);
+        const chunkZ = Number(body.chunkZ ?? 0);
+        if (!Number.isFinite(chunkX) || !Number.isFinite(chunkZ)) {
+          return json({ error: "Coordenadas de chunk inválidas" }, 400);
+        }
+        const delta = await loadChunkDelta(env, level, chunkX, chunkZ);
+        if (typeof body.doorId === "string" && body.doorId.length > 0 && typeof body.isOpen === "boolean") {
+          delta.doors[body.doorId] = body.isOpen;
+        }
+        const now = Date.now();
+        await env.DB.prepare(
+          `INSERT INTO chunk_deltas (level, chunk_x, chunk_z, data_json, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(level, chunk_x, chunk_z)
+           DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at`
+        )
+          .bind(level, chunkX, chunkZ, JSON.stringify(delta), now)
+          .run();
+        return json({ ok: true, level, chunkX, chunkZ });
       }
 
       // 6. Acciones de inventario autoritativas (anti-cheat)
@@ -962,6 +1048,14 @@ async function handleInventoryAction(
           `INSERT INTO storage_boxes (box_id, owner_id, level, chunk_x, chunk_z, slots_json, version, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
         ).bind(structureId, user.id, level, chunkX, chunkZ, JSON.stringify(emptySlots(STORAGE_CRATE_SLOTS)), now)
+      );
+    }
+
+    if (structureType === "COT_BED") {
+      stmts.push(
+        env.DB.prepare(
+          `UPDATE users SET respawn_base_json = ?, updated_at = ? WHERE id = ?`
+        ).bind(JSON.stringify({ level, x, z }), now, user.id)
       );
     }
 

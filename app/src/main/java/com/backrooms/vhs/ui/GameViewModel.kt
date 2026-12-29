@@ -52,11 +52,14 @@ import com.backrooms.vhs.world.WorldProp
 import android.content.Context
 import com.backrooms.vhs.auth.AccountSession
 import com.backrooms.vhs.auth.AuthManager
+import com.backrooms.vhs.network.CloudRespawnBase
 import com.backrooms.vhs.network.InventoryActionIntent
 import com.backrooms.vhs.network.SectorRoomListener
 import com.backrooms.vhs.network.WorldSyncClient
 import com.backrooms.vhs.network.WorldSyncClientFactory
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -157,6 +160,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     @Volatile
     private var cloudInventoryVersion: Int = 1
     private val cloudBoxVersions = ConcurrentHashMap<String, Int>()
+    private val cloudStructureCoords = ConcurrentHashMap<String, Pair<Int, Int>>()
+    private val cloudLoadedChunks = ConcurrentHashMap.newKeySet<String>()
+    private val cloudActionMutex = Mutex()
+    @Volatile
+    private var cloudLastPosSyncMs: Long = 0L
+    @Volatile
+    private var cloudLastChunkX: Int = Int.MIN_VALUE
+    @Volatile
+    private var cloudLastChunkZ: Int = Int.MIN_VALUE
 
     val multiplayer: MultiplayerSessionManager = MultiplayerSessionManager(
         context = application,
@@ -278,7 +290,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         audioEngine.isPaused = false
 
         renderer.onMultiplayerTick = { dt, localState, level, inAnomaly ->
-            multiplayer.tickFrame(dt, localState, level, inAnomaly, entityAI)
+            val remotePlayers = multiplayer.tickFrame(dt, localState, level, inAnomaly, entityAI)
+            if (_uiState.value.isCloudOnlineMode && !renderer.isTitleMode && !renderer.isPaused) {
+                val cx = kotlin.math.floor(localState.x / Chunk.CHUNK_WORLD_SIZE).toInt()
+                val cz = kotlin.math.floor(localState.z / Chunk.CHUNK_WORLD_SIZE).toInt()
+                if (cx != cloudLastChunkX || cz != cloudLastChunkZ) {
+                    cloudLastChunkX = cx
+                    cloudLastChunkZ = cz
+                    syncCloudChunksAround(level, cx, cz)
+                }
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - cloudLastPosSyncMs >= 5000L) {
+                    cloudLastPosSyncMs = nowMs
+                    saveCloudPlayerState(showToastOnDone = false)
+                }
+            }
+            remotePlayers
         }
         viewModelScope.launch {
             multiplayer.uiState.collect { mp ->
@@ -453,6 +480,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     fun saveCurrentGame(onComplete: (() -> Unit)? = null) {
         val state = _uiState.value
+        if (state.isCloudOnlineMode) {
+            saveCloudPlayerState(showToastOnDone = true, onComplete = onComplete)
+            return
+        }
         val active = state.activeSlot ?: saveRepo.createSlot("Partida", chunkManager.currentSeed, renderer.isCreativeMode)
         val level = chunkManager.currentLevel
         val updatedMeta = active.copy(
@@ -503,6 +534,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     }
 
     fun exitToMenuWithoutSave() {
+        if (_uiState.value.isCloudOnlineMode) {
+            saveCloudPlayerState(showToastOnDone = false)
+            worldSyncClient.disconnectSectorRoom()
+        }
         buildMode.exit()
         pauseSimulation()
         renderer.isTitleMode = true
@@ -514,6 +549,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             it.copy(
                 mode = GameScreenMode.TITLE,
                 previousMode = GameScreenMode.TITLE,
+                isCloudOnlineMode = false,
                 hasUnsavedChanges = false,
                 saveStatusText = null
             )
@@ -785,19 +821,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         val isCreative = renderer.isCreativeMode
         if (state.isCloudOnlineMode && !isCreative) {
             viewModelScope.launch {
-                val sess = authManager.ensureGuestSession().getOrNull() ?: return@launch
-                val res = worldSyncClient.executeInventoryAction(
-                    token = sess.token,
-                    intent = InventoryActionIntent.Craft(
-                        level = chunkManager.currentLevel.id.toString(),
-                        expectedVersion = cloudInventoryVersion,
-                        recipeId = recipe.id
+                cloudActionMutex.withLock {
+                    val sess = authManager.ensureGuestSession().getOrNull() ?: return@withLock
+                    val res = worldSyncClient.executeInventoryAction(
+                        token = sess.token,
+                        intent = InventoryActionIntent.Craft(
+                            level = chunkManager.currentLevel.id.toString(),
+                            expectedVersion = cloudInventoryVersion,
+                            recipeId = recipe.id
+                        )
                     )
-                )
-                applyCloudActionResult(
-                    res = res,
-                    onOkToast = "Fabricado: ${recipe.output.displayName}"
-                )
+                    applyCloudActionResult(
+                        res = res,
+                        onOkToast = "Fabricado: ${recipe.output.displayName}"
+                    )
+                }
             }
             return
         }
@@ -1131,17 +1169,40 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             val lvl = LevelType.entries.firstOrNull { it.id.toString() == cloudState.currentLevel }
                 ?: LevelType.LEVEL_0
             buildMode.exit()
+            cloudLoadedChunks.clear()
+            cloudStructureCoords.clear()
+            cloudBoxVersions.clear()
             mapManager.resetForNewGame(199807L)
             chunkManager.reset(199807L, lvl)
-            val (sx, sz) = chunkManager.getSafeSpawnPoint()
+
+            val isFreshAccount = (cloudState.posX == 20f && cloudState.posZ == 20f && cloudState.respawnBase == null)
+            val (sx, sz) = if (isFreshAccount) {
+                chunkManager.getSafeSpawnPoint()
+            } else {
+                cloudState.posX to cloudState.posZ
+            }
             playerState.reset(sx, sz, lvl)
+            cloudState.respawnBase?.let { rb ->
+                if (rb.level == lvl.id.toString()) {
+                    playerState.respawnX = rb.x
+                    playerState.respawnZ = rb.z
+                }
+            }
             entityAI.resetAround(sx, sz)
+            chunkManager.requestChunksAround(sx, sz)
+
             renderer.isCreativeMode = false
             renderer.isTitleMode = false
             renderer.isPaused = false
             renderer.isGameOver = false
             audioEngine.isPaused = false
             cloudInventoryVersion = cloudState.inventoryVersion
+            val cx = kotlin.math.floor(playerState.x / Chunk.CHUNK_WORLD_SIZE).toInt()
+            val cz = kotlin.math.floor(playerState.z / Chunk.CHUNK_WORLD_SIZE).toInt()
+            cloudLastChunkX = cx
+            cloudLastChunkZ = cz
+            cloudLastPosSyncMs = System.currentTimeMillis()
+
             _uiState.update {
                 it.copy(
                     mode = GameScreenMode.PLAYING,
@@ -1154,8 +1215,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 )
             }
             syncLocalHeldItem()
-            val cx = kotlin.math.floor(playerState.x / Chunk.CHUNK_WORLD_SIZE).toInt()
-            val cz = kotlin.math.floor(playerState.z / Chunk.CHUNK_WORLD_SIZE).toInt()
+            syncCloudChunksAround(lvl, cx, cz)
             worldSyncClient.connectSectorRoom(
                 token = sess.token,
                 level = lvl.id.toString(),
@@ -1170,6 +1230,88 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 }
             )
             clearToastAfterDelay()
+        }
+    }
+
+    private fun saveCloudPlayerState(showToastOnDone: Boolean, onComplete: (() -> Unit)? = null) {
+        val lvl = chunkManager.currentLevel
+        val px = playerState.x
+        val pz = playerState.z
+        val rb = if (playerState.respawnX != null && playerState.respawnZ != null) {
+            CloudRespawnBase(lvl.id.toString(), playerState.respawnX!!, playerState.respawnZ!!)
+        } else null
+        viewModelScope.launch(Dispatchers.IO) {
+            val sess = authManager.ensureGuestSession().getOrNull() ?: return@launch
+            val res = worldSyncClient.saveMyState(
+                token = sess.token,
+                level = lvl.id.toString(),
+                posX = px,
+                posY = 0f,
+                posZ = pz,
+                respawnBase = rb
+            )
+            if (showToastOnDone) {
+                val msg = if (res.isSuccess) "PROGRESO GUARDADO EN LA NUBE" else "Sin conexión con la nube"
+                _uiState.update { it.copy(hasUnsavedChanges = false, saveStatusText = msg) }
+                onComplete?.invoke()
+                delay(2200L)
+                _uiState.update { if (it.saveStatusText == msg) it.copy(saveStatusText = null) else it }
+            } else {
+                onComplete?.invoke()
+            }
+        }
+    }
+
+    private fun syncCloudChunksAround(level: LevelType, centerCx: Int, centerCz: Int) {
+        val lvlStr = level.id.toString()
+        val toFetch = ArrayList<Pair<Int, Int>>()
+        for (dx in -2..2) {
+            for (dz in -2..2) {
+                val cx = centerCx + dx
+                val cz = centerCz + dz
+                val key = "$lvlStr:$cx:$cz"
+                if (cloudLoadedChunks.add(key)) {
+                    toFetch.add(cx to cz)
+                }
+            }
+        }
+        if (toFetch.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val sess = authManager.ensureGuestSession().getOrNull() ?: return@launch
+            for ((cx, cz) in toFetch) {
+                val deltaRes = worldSyncClient.fetchChunkDelta(sess.token, lvlStr, cx, cz)
+                val delta = deltaRes.getOrNull() ?: continue
+                for (s in delta.structures) {
+                    val item = ItemType.entries.firstOrNull { it.name == s.type }
+                    val propType = when {
+                        s.type == "BARRICADE" || s.type == "WOOD_BARRICADE" -> PropType.WOOD_BARRICADE
+                        item != null -> BuildModeManager.itemToPropType(item)
+                        else -> PropType.entries.firstOrNull { it.name == s.type }
+                    } ?: continue
+                    val record = PlacedStructureRecord(
+                        id = s.id,
+                        level = level,
+                        type = propType,
+                        x = s.x,
+                        z = s.z,
+                        alongX = s.alongX,
+                        rotYDeg = s.rotY
+                    )
+                    cloudStructureCoords[s.id] = cx to cz
+                    chunkManager.applyRemoteStructurePlaced(record)
+                }
+                for ((doorId, isOpen) in delta.openDoors) {
+                    chunkManager.applyRemoteDoorState(level, doorId, isOpen)
+                }
+                for (propId in delta.lootedProps) {
+                    chunkManager.applyRemoteContainerLooted(level, propId)
+                }
+                for (box in delta.storageBoxes) {
+                    cloudBoxVersions[box.boxId] = box.version
+                    mapManager.updateStorageSlots(level, box.boxId, box.slots)
+                }
+            }
+            refreshMapSnapshot(level)
         }
     }
 
@@ -1541,6 +1683,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     override fun onDoorToggledSync(doorId: String, level: LevelType, isOpen: Boolean) {
         multiplayer.notifyDoorToggled(doorId, level, isOpen)
+        if (_uiState.value.isCloudOnlineMode) {
+            val cx = kotlin.math.floor(playerState.x / Chunk.CHUNK_WORLD_SIZE).toInt()
+            val cz = kotlin.math.floor(playerState.z / Chunk.CHUNK_WORLD_SIZE).toInt()
+            viewModelScope.launch(Dispatchers.IO) {
+                val sess = authManager.ensureGuestSession().getOrNull() ?: return@launch
+                worldSyncClient.saveDoorState(sess.token, level.id.toString(), cx, cz, doorId, isOpen)
+            }
+        }
     }
 
     override fun onStructurePlacedSync(record: PlacedStructureRecord) {
@@ -1551,28 +1701,36 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             val item = BuildModeManager.propToItemType(record.type) ?: return
             val cx = kotlin.math.floor(record.x / Chunk.CHUNK_WORLD_SIZE).toInt()
             val cz = kotlin.math.floor(record.z / Chunk.CHUNK_WORLD_SIZE).toInt()
+            cloudStructureCoords[record.id] = cx to cz
+            if (record.type == PropType.COT_BED) {
+                playerState.respawnX = record.x
+                playerState.respawnZ = record.z
+                saveCloudPlayerState(showToastOnDone = false)
+            }
             viewModelScope.launch {
-                val sess = authManager.ensureGuestSession().getOrNull() ?: return@launch
-                val res = worldSyncClient.executeInventoryAction(
-                    token = sess.token,
-                    intent = InventoryActionIntent.BuildStructure(
-                        level = record.level.id.toString(),
-                        expectedVersion = cloudInventoryVersion,
-                        chunkX = cx,
-                        chunkZ = cz,
-                        structureId = record.id,
-                        structureType = item.name,
-                        x = record.x,
-                        y = 0f,
-                        z = record.z,
-                        rot = record.rotYDeg,
-                        consumeMode = "ITEM"
+                cloudActionMutex.withLock {
+                    val sess = authManager.ensureGuestSession().getOrNull() ?: return@withLock
+                    val res = worldSyncClient.executeInventoryAction(
+                        token = sess.token,
+                        intent = InventoryActionIntent.BuildStructure(
+                            level = record.level.id.toString(),
+                            expectedVersion = cloudInventoryVersion,
+                            chunkX = cx,
+                            chunkZ = cz,
+                            structureId = record.id,
+                            structureType = item.name,
+                            x = record.x,
+                            y = 0f,
+                            z = record.z,
+                            rot = record.rotYDeg,
+                            consumeMode = "ITEM"
+                        )
                     )
-                )
-                if (res.ok && item == ItemType.STORAGE_CRATE) {
-                    cloudBoxVersions[record.id] = 1
+                    if (res.ok && item == ItemType.STORAGE_CRATE) {
+                        cloudBoxVersions[record.id] = 1
+                    }
+                    applyCloudActionResult(res)
                 }
-                applyCloudActionResult(res)
             }
         }
     }
@@ -1580,21 +1738,28 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     override fun onStructureRemovedSync(structureId: String, level: LevelType) {
         multiplayer.notifyStructureRemoved(structureId, level)
         if (_uiState.value.isCloudOnlineMode && !renderer.isCreativeMode) {
-            val cx = kotlin.math.floor(playerState.x / Chunk.CHUNK_WORLD_SIZE).toInt()
-            val cz = kotlin.math.floor(playerState.z / Chunk.CHUNK_WORLD_SIZE).toInt()
+            val coords = cloudStructureCoords.remove(structureId)
+                ?: mapManager.getStructures(level).firstOrNull { it.id == structureId }?.let {
+                    kotlin.math.floor(it.x / Chunk.CHUNK_WORLD_SIZE).toInt() to
+                        kotlin.math.floor(it.z / Chunk.CHUNK_WORLD_SIZE).toInt()
+                }
+                ?: (kotlin.math.floor(playerState.x / Chunk.CHUNK_WORLD_SIZE).toInt() to
+                    kotlin.math.floor(playerState.z / Chunk.CHUNK_WORLD_SIZE).toInt())
             viewModelScope.launch {
-                val sess = authManager.ensureGuestSession().getOrNull() ?: return@launch
-                val res = worldSyncClient.executeInventoryAction(
-                    token = sess.token,
-                    intent = InventoryActionIntent.DismantleStructure(
-                        level = level.id.toString(),
-                        expectedVersion = cloudInventoryVersion,
-                        chunkX = cx,
-                        chunkZ = cz,
-                        structureId = structureId
+                cloudActionMutex.withLock {
+                    val sess = authManager.ensureGuestSession().getOrNull() ?: return@withLock
+                    val res = worldSyncClient.executeInventoryAction(
+                        token = sess.token,
+                        intent = InventoryActionIntent.DismantleStructure(
+                            level = level.id.toString(),
+                            expectedVersion = cloudInventoryVersion,
+                            chunkX = coords.first,
+                            chunkZ = coords.second,
+                            structureId = structureId
+                        )
                     )
-                )
-                applyCloudActionResult(res)
+                    applyCloudActionResult(res)
+                }
             }
         }
     }

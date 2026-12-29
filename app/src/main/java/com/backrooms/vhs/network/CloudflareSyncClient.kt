@@ -180,6 +180,42 @@ class CloudflareSyncClient(
             }
         }
 
+    override suspend fun saveMyState(
+        token: String,
+        level: String,
+        posX: Float,
+        posY: Float,
+        posZ: Float,
+        respawnBase: CloudRespawnBase?
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            val payload = JSONObject()
+                .put("level", level)
+                .put("posX", posX.toDouble())
+                .put("posY", posY.toDouble())
+                .put("posZ", posZ.toDouble())
+            if (respawnBase != null) {
+                payload.put(
+                    "respawnBase",
+                    JSONObject()
+                        .put("level", respawnBase.level)
+                        .put("x", respawnBase.x.toDouble())
+                        .put("z", respawnBase.z.toDouble())
+                )
+            }
+            val req = buildHeaders(token)
+                .url("$baseUrl/me/state")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) Result.success(true)
+                else Result.failure(Exception("No se pudo guardar posición (${resp.code})"))
+            }
+        } catch (e: Exception) {
+            fallback.saveMyState(token, level, posX, posY, posZ, respawnBase)
+        }
+    }
+
     override suspend fun fetchChunkDelta(
         token: String,
         level: String,
@@ -236,10 +272,53 @@ class CloudflareSyncClient(
                 if (lootArr != null) {
                     for (i in 0 until lootArr.length()) looted.add(lootArr.optString(i))
                 }
-                Result.success(ChunkDeltaSnapshot(level, chunkX, chunkZ, structures, doors, looted))
+                val boxes = ArrayList<ServerStorageBoxEntry>()
+                val boxesArr = root.optJSONArray("storageBoxes")
+                if (boxesArr != null) {
+                    for (i in 0 until boxesArr.length()) {
+                        val b = boxesArr.optJSONObject(i) ?: continue
+                        boxes.add(
+                            ServerStorageBoxEntry(
+                                boxId = b.optString("boxId"),
+                                ownerId = b.optString("ownerId"),
+                                slots = SlotOps.slotsFromJsonArray(b.optJSONArray("slots"), STORAGE_CRATE_SLOTS),
+                                version = b.optInt("version", 1)
+                            )
+                        )
+                    }
+                }
+                Result.success(ChunkDeltaSnapshot(level, chunkX, chunkZ, structures, doors, looted, boxes))
             }
         } catch (e: Exception) {
             fallback.fetchChunkDelta(token, level, chunkX, chunkZ)
+        }
+    }
+
+    override suspend fun saveDoorState(
+        token: String,
+        level: String,
+        chunkX: Int,
+        chunkZ: Int,
+        doorId: String,
+        isOpen: Boolean
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            val payload = JSONObject()
+                .put("level", level)
+                .put("chunkX", chunkX)
+                .put("chunkZ", chunkZ)
+                .put("doorId", doorId)
+                .put("isOpen", isOpen)
+            val req = buildHeaders(token)
+                .url("$baseUrl/chunk/delta")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) Result.success(true)
+                else Result.failure(Exception("No se pudo guardar puerta (${resp.code})"))
+            }
+        } catch (e: Exception) {
+            fallback.saveDoorState(token, level, chunkX, chunkZ, doorId, isOpen)
         }
     }
 
@@ -405,6 +484,14 @@ class CloudflareSyncClient(
     }
 
     private fun parsePlayerState(obj: JSONObject): ServerPlayerState {
+        val respawnObj = obj.optJSONObject("respawnBase")
+        val respawnBase = if (respawnObj != null && respawnObj.has("x") && respawnObj.has("z")) {
+            CloudRespawnBase(
+                level = respawnObj.optString("level", obj.optString("currentLevel", "0")),
+                x = respawnObj.optDouble("x", 20.0).toFloat(),
+                z = respawnObj.optDouble("z", 20.0).toFloat()
+            )
+        } else null
         return ServerPlayerState(
             userId = obj.optString("userId"),
             displayName = obj.optString("displayName", "Explorador"),
@@ -413,6 +500,7 @@ class CloudflareSyncClient(
             posX = obj.optDouble("posX", 20.0).toFloat(),
             posY = obj.optDouble("posY", 0.0).toFloat(),
             posZ = obj.optDouble("posZ", 20.0).toFloat(),
+            respawnBase = respawnBase,
             inventory = InventoryState.fromCloudJson(obj.optJSONObject("inventory")),
             inventoryVersion = obj.optInt("inventoryVersion", 1)
         )
@@ -444,6 +532,13 @@ class LocalMockSyncClient : WorldSyncClient {
     private var inventory: InventoryState = InventoryState()
     private var inventoryVersion: Int = 1
 
+    private var currentLevel: String = "0"
+    private var posX: Float = 20f
+    private var posY: Float = 0f
+    private var posZ: Float = 20f
+    private var respawnBase: CloudRespawnBase? = null
+    private val doorsByChunk = ConcurrentHashMap<String, MutableMap<String, Boolean>>()
+
     private val lootedByChunk = ConcurrentHashMap<String, MutableSet<String>>()
     private val structuresByChunk = ConcurrentHashMap<String, MutableList<ServerStructureEntry>>()
     private val boxSlotsById = ConcurrentHashMap<String, Pair<String, MutableList<InventorySlot>>>()
@@ -456,10 +551,11 @@ class LocalMockSyncClient : WorldSyncClient {
         userId = userId,
         displayName = displayName,
         isLinked = isLinked,
-        currentLevel = "0",
-        posX = 20f,
-        posY = 0f,
-        posZ = 20f,
+        currentLevel = currentLevel,
+        posX = posX,
+        posY = posY,
+        posZ = posZ,
+        respawnBase = respawnBase,
         inventory = inventory,
         inventoryVersion = inventoryVersion
     )
@@ -490,6 +586,22 @@ class LocalMockSyncClient : WorldSyncClient {
         return Result.success(snapshotState())
     }
 
+    override suspend fun saveMyState(
+        token: String,
+        level: String,
+        posX: Float,
+        posY: Float,
+        posZ: Float,
+        respawnBase: CloudRespawnBase?
+    ): Result<Boolean> {
+        this.currentLevel = level
+        this.posX = posX
+        this.posY = posY
+        this.posZ = posZ
+        if (respawnBase != null) this.respawnBase = respawnBase
+        return Result.success(true)
+    }
+
     override suspend fun fetchChunkDelta(
         token: String,
         level: String,
@@ -503,9 +615,23 @@ class LocalMockSyncClient : WorldSyncClient {
                 chunkX = chunkX,
                 chunkZ = chunkZ,
                 structures = structuresByChunk[key]?.toList().orEmpty(),
+                openDoors = doorsByChunk[key]?.toMap().orEmpty(),
                 lootedProps = lootedByChunk[key]?.toSet().orEmpty()
             )
         )
+    }
+
+    override suspend fun saveDoorState(
+        token: String,
+        level: String,
+        chunkX: Int,
+        chunkZ: Int,
+        doorId: String,
+        isOpen: Boolean
+    ): Result<Boolean> {
+        val key = chunkKey(level, chunkX, chunkZ)
+        doorsByChunk.getOrPut(key) { ConcurrentHashMap() }[doorId] = isOpen
+        return Result.success(true)
     }
 
     override suspend fun executeInventoryAction(

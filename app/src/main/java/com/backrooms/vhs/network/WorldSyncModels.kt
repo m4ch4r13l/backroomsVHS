@@ -6,6 +6,12 @@ import com.backrooms.vhs.game.InventoryState
 /**
  * Snapshot del estado autoritativo del jugador guardado en Cloudflare D1.
  */
+data class CloudRespawnBase(
+    val level: String,
+    val x: Float,
+    val z: Float
+)
+
 data class ServerPlayerState(
     val userId: String,
     val displayName: String,
@@ -14,6 +20,7 @@ data class ServerPlayerState(
     val posX: Float,
     val posY: Float,
     val posZ: Float,
+    val respawnBase: CloudRespawnBase? = null,
     val inventory: InventoryState,
     val inventoryVersion: Int
 )
@@ -44,6 +51,13 @@ data class ServerStructureEntry(
     val alongX: Boolean
 )
 
+data class ServerStorageBoxEntry(
+    val boxId: String,
+    val ownerId: String,
+    val slots: List<InventorySlot>,
+    val version: Int
+)
+
 /**
  * Delta persistente de un chunk descargado desde Cloudflare D1.
  */
@@ -53,7 +67,8 @@ data class ChunkDeltaSnapshot(
     val chunkZ: Int,
     val structures: List<ServerStructureEntry> = emptyList(),
     val openDoors: Map<String, Boolean> = emptyMap(),
-    val lootedProps: Set<String> = emptySet()
+    val lootedProps: Set<String> = emptySet(),
+    val storageBoxes: List<ServerStorageBoxEntry> = emptyList()
 )
 
 /**
@@ -153,7 +168,23 @@ interface WorldSyncClient {
     suspend fun createGuestSession(displayName: String): Result<AuthSessionResponse>
     suspend fun linkGoogleAccount(token: String, idToken: String): Result<AuthSessionResponse>
     suspend fun fetchMyState(token: String): Result<ServerPlayerState>
+    suspend fun saveMyState(
+        token: String,
+        level: String,
+        posX: Float,
+        posY: Float,
+        posZ: Float,
+        respawnBase: CloudRespawnBase? = null
+    ): Result<Boolean>
     suspend fun fetchChunkDelta(token: String, level: String, chunkX: Int, chunkZ: Int): Result<ChunkDeltaSnapshot>
+    suspend fun saveDoorState(
+        token: String,
+        level: String,
+        chunkX: Int,
+        chunkZ: Int,
+        doorId: String,
+        isOpen: Boolean
+    ): Result<Boolean>
     suspend fun executeInventoryAction(token: String, intent: InventoryActionIntent): InventoryActionResult
 
     fun connectSectorRoom(
