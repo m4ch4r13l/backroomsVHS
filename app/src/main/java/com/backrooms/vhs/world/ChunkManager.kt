@@ -1,0 +1,767 @@
+package com.backrooms.vhs.world
+
+import com.backrooms.vhs.game.BuildModeManager
+import com.backrooms.vhs.game.ResourceType
+import com.backrooms.vhs.map.ExplorationMapManager
+import com.backrooms.vhs.map.PlacedStructureRecord
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.round
+import kotlin.math.sin
+
+class ChunkManager(
+    seed: Long,
+    initialLevel: LevelType = LevelType.LEVEL_0,
+    val loadRadius: Int = 2,
+    var mapManager: ExplorationMapManager? = null,
+    initialMinExitDist: Int = Level0WorldGenerator.DEFAULT_MIN_EXIT_DIST
+) {
+    @Volatile
+    var currentSeed: Long = seed
+        private set
+
+    @Volatile
+    var currentLevel: LevelType = initialLevel
+        private set
+
+    @Volatile
+    var minExitDist: Int = initialMinExitDist.coerceAtLeast(1)
+        private set
+
+    @Volatile
+    private var generationEpoch = 0L
+
+    private var generator = WorldGenerator(seed, minExitDist)
+    private val chunks = ConcurrentHashMap<Long, Chunk>()
+    private val placedIdGen = AtomicLong(1_000_000L)
+
+    private val worker = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "BackroomsChunkGen").apply { isDaemon = true }
+    }
+    private val streamingInFlight = AtomicBoolean(false)
+    private val targetChunkX = AtomicInteger(0)
+    private val targetChunkZ = AtomicInteger(0)
+
+    val pendingGpuDisposal: MutableList<Int> = java.util.Collections.synchronizedList(ArrayList())
+
+    fun reset(seed: Long, level: LevelType) {
+        generationEpoch++
+        currentSeed = seed
+        currentLevel = level
+        generator = WorldGenerator(seed, minExitDist)
+        clearChunks()
+        val (sx, sz) = getSafeSpawnPoint()
+        requestChunksAround(sx, sz)
+    }
+
+    fun setMinExitDist(value: Int, reloadAroundX: Float, reloadAroundZ: Float) {
+        val clamped = value.coerceIn(1, 200)
+        if (clamped == minExitDist) return
+        generationEpoch++
+        minExitDist = clamped
+        generator = WorldGenerator(currentSeed, minExitDist)
+        clearChunks()
+        requestChunksAround(reloadAroundX, reloadAroundZ)
+    }
+
+    fun clearChunks() {
+        for (chunk in chunks.values) {
+            for (batch in chunk.gpuBatches) {
+                pendingGpuDisposal.add(batch.vboId)
+            }
+            chunk.gpuBatches = emptyList()
+        }
+        chunks.clear()
+    }
+
+    fun getLoadedChunks(): Collection<Chunk> = chunks.values
+
+    fun requestChunksAround(playerX: Float, playerZ: Float) {
+        val pcx = Chunk.worldToChunkCoord(playerX)
+        val pcz = Chunk.worldToChunkCoord(playerZ)
+        targetChunkX.set(pcx)
+        targetChunkZ.set(pcz)
+
+        val unloadDist = loadRadius + 1
+        val iterator = chunks.entries.iterator()
+        while (iterator.hasNext()) {
+            val c = iterator.next().value
+            if (abs(c.chunkX - pcx) > unloadDist || abs(c.chunkZ - pcz) > unloadDist) {
+                for (batch in c.gpuBatches) {
+                    pendingGpuDisposal.add(batch.vboId)
+                }
+                c.gpuBatches = emptyList()
+                iterator.remove()
+            }
+        }
+
+        if (!streamingInFlight.compareAndSet(false, true)) return
+
+        val epoch = generationEpoch
+        val gen = generator
+        val lvl = currentLevel
+        val mm = mapManager
+        worker.execute {
+            try {
+                while (generationEpoch == epoch) {
+                    val cxCenter = targetChunkX.get()
+                    val czCenter = targetChunkZ.get()
+                    var builtOne = false
+                    outer@ for (ring in 0..loadRadius) {
+                        for (dx in -ring..ring) {
+                            for (dz in -ring..ring) {
+                                if (maxOf(abs(dx), abs(dz)) != ring) continue
+                                if (generationEpoch != epoch) break@outer
+                                val cx = cxCenter + dx
+                                val cz = czCenter + dz
+                                val key = Chunk.chunkKey(cx, cz)
+                                if (!chunks.containsKey(key)) {
+                                    val chunk = gen.generateChunk(cx, cz, lvl, mm)
+                                    mm?.getStructuresInChunk(lvl, cx, cz)?.forEach { rec ->
+                                        injectStructureIntoChunk(chunk, rec)
+                                    }
+                                    chunk.rebuildColliders()
+                                    chunk.cpuBatches = MeshBuilder.buildChunkMeshes(chunk)
+                                    if (generationEpoch == epoch) {
+                                        chunks[key] = chunk
+                                    }
+                                    builtOne = true
+                                    break@outer
+                                }
+                            }
+                        }
+                    }
+                    if (!builtOne) break
+                }
+            } finally {
+                streamingInFlight.set(false)
+            }
+        }
+    }
+
+    fun getChunkAtWorld(x: Float, z: Float): Chunk? {
+        return chunks[Chunk.chunkKey(Chunk.worldToChunkCoord(x), Chunk.worldToChunkCoord(z))]
+    }
+
+    fun getCellGlobal(gx: Int, gz: Int): ArchitectureCell? {
+        val cx = kotlin.math.floor(gx.toDouble() / Chunk.CHUNK_SIZE).toInt()
+        val cz = kotlin.math.floor(gz.toDouble() / Chunk.CHUNK_SIZE).toInt()
+        val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: return null
+        val lx = gx - cx * Chunk.CHUNK_SIZE
+        val lz = gz - cz * Chunk.CHUNK_SIZE
+        if (lx !in 0 until Chunk.CHUNK_SIZE || lz !in 0 until Chunk.CHUNK_SIZE) return null
+        return chunk.cells[lx][lz]
+    }
+
+    fun getZoneAt(x: Float, z: Float, entityDistance: Float): ZoneType {
+        if (entityDistance < 11.5f) return ZoneType.ANOMALY
+        if (mapManager?.isNearSafeLamp(currentLevel, x, z, 20.0f) == true) return ZoneType.SAFE
+        val gx = Chunk.worldToCellCoord(x)
+        val gz = Chunk.worldToCellCoord(z)
+        val cell = getCellGlobal(gx, gz) ?: return ZoneType.LIMINAL
+        return cell.zoneType
+    }
+
+    /**
+     * Collects static wall/prop colliders AND dynamic closed door AABBs near (x, z).
+     * Used by both player movement and entity AI so closed doors block both!
+     */
+    fun getCollidersNear(x: Float, z: Float, margin: Float = 2.5f, out: MutableList<AABB>) {
+        out.clear()
+        val minCx = Chunk.worldToChunkCoord(x - margin)
+        val maxCx = Chunk.worldToChunkCoord(x + margin)
+        val minCz = Chunk.worldToChunkCoord(z - margin)
+        val maxCz = Chunk.worldToChunkCoord(z + margin)
+        for (cx in minCx..maxCx) {
+            for (cz in minCz..maxCz) {
+                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                synchronized(chunk) {
+                    out.addAll(chunk.solidColliders)
+                    for (door in chunk.doors) {
+                        val dx = door.hingeX - x
+                        val dz = door.hingeZ - z
+                        if (dx * dx + dz * dz < (margin + 2.2f) * (margin + 2.2f)) {
+                            out.add(door.getSolidAabb())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun getWallCollidersNear(x: Float, z: Float, radius: Float, out: MutableList<AABB>) {
+        out.clear()
+        val minCx = Chunk.worldToChunkCoord(x - radius)
+        val maxCx = Chunk.worldToChunkCoord(x + radius)
+        val minCz = Chunk.worldToChunkCoord(z - radius)
+        val maxCz = Chunk.worldToChunkCoord(z + radius)
+        for (cx in minCx..maxCx) {
+            for (cz in minCz..maxCz) {
+                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                out.addAll(chunk.wallColliders)
+            }
+        }
+    }
+
+    fun getPropsNear(x: Float, z: Float, radius: Float = 4.5f, out: MutableList<WorldProp>) {
+        out.clear()
+        val minCx = Chunk.worldToChunkCoord(x - radius)
+        val maxCx = Chunk.worldToChunkCoord(x + radius)
+        val minCz = Chunk.worldToChunkCoord(z - radius)
+        val maxCz = Chunk.worldToChunkCoord(z + radius)
+        for (cx in minCx..maxCx) {
+            for (cz in minCz..maxCz) {
+                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                synchronized(chunk) { out.addAll(chunk.props) }
+            }
+        }
+    }
+
+    fun getDoorsNear(x: Float, z: Float, radius: Float = 4.5f, out: MutableList<DoorInstance>) {
+        out.clear()
+        val minCx = Chunk.worldToChunkCoord(x - radius)
+        val maxCx = Chunk.worldToChunkCoord(x + radius)
+        val minCz = Chunk.worldToChunkCoord(z - radius)
+        val maxCz = Chunk.worldToChunkCoord(z + radius)
+        val rSq = (radius + 1.5f) * (radius + 1.5f)
+        for (cx in minCx..maxCx) {
+            for (cz in minCz..maxCz) {
+                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                synchronized(chunk) {
+                    for (door in chunk.doors) {
+                        val dx = door.hingeX - x
+                        val dz = door.hingeZ - z
+                        if (dx * dx + dz * dz <= rSq) {
+                            out.add(door)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateDoorAnimations(dt: Float) {
+        for (chunk in chunks.values) {
+            val doors = chunk.doors
+            for (i in doors.indices) {
+                doors[i].stepAnimation(dt)
+            }
+        }
+    }
+
+    fun toggleDoor(door: DoorInstance) {
+        door.toggle()
+        mapManager?.setDoorOpen(currentLevel, door.id, door.isOpen)
+    }
+
+    fun forceOpenDoor(door: DoorInstance) {
+        door.forceOpen()
+        mapManager?.setDoorOpen(currentLevel, door.id, true)
+    }
+
+    fun isSafeZoneForEntity(x: Float, z: Float): Boolean {
+        if (mapManager?.isNearSafeLamp(currentLevel, x, z, 9.5f) == true) return true
+        val chunk = getChunkAtWorld(x, z)
+        return chunk != null && chunk.level0Zone == Level0Zone.SAFE
+    }
+
+    /**
+     * Checks whether the line segment between (ax, az) and (bx, bz) crosses any diagonal chamfer wall.
+     */
+    fun isEdgeBlockedByDiagWall(ax: Float, az: Float, bx: Float, bz: Float): Boolean {
+        val minCx = Chunk.worldToChunkCoord(minOf(ax, bx) - 0.5f)
+        val maxCx = Chunk.worldToChunkCoord(maxOf(ax, bx) + 0.5f)
+        val minCz = Chunk.worldToChunkCoord(minOf(az, bz) - 0.5f)
+        val maxCz = Chunk.worldToChunkCoord(maxOf(az, bz) + 0.5f)
+        for (cx in minCx..maxCx) {
+            for (cz in minCz..maxCz) {
+                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                val walls = chunk.warpedWalls
+                for (i in walls.indices) {
+                    val w = walls[i]
+                    if (!w.isDiagonal) continue
+                    if (segmentsIntersect2D(ax, az, bx, bz, w.ax, w.az, w.bx, w.bz)) return true
+                }
+            }
+        }
+        return false
+    }
+
+    fun getClosedDoorNear(x: Float, z: Float, radius: Float = 1.95f): DoorInstance? {
+        val minCx = Chunk.worldToChunkCoord(x - radius)
+        val maxCx = Chunk.worldToChunkCoord(x + radius)
+        val minCz = Chunk.worldToChunkCoord(z - radius)
+        val maxCz = Chunk.worldToChunkCoord(z + radius)
+        val rSq = radius * radius
+        var best: DoorInstance? = null
+        var bestDSq = rSq
+        for (cx in minCx..maxCx) {
+            for (cz in minCz..maxCz) {
+                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                synchronized(chunk) {
+                    for (door in chunk.doors) {
+                        if (door.isOpen || door.openAngleRad >= 0.55f) continue
+                        val mx = if (door.horizontal) door.hingeX + door.width * 0.5f else door.hingeX
+                        val mz = if (door.horizontal) door.hingeZ else door.hingeZ + door.width * 0.5f
+                        val dx = mx - x
+                        val dz = mz - z
+                        val dSq = dx * dx + dz * dz
+                        if (dSq < bestDSq) {
+                            bestDSq = dSq
+                            best = door
+                        }
+                    }
+                }
+            }
+        }
+        return best
+    }
+
+    fun hasClosedDoorOnEdge(gx: Int, gz: Int, ngx: Int, ngz: Int): Boolean {
+        val ax = (gx + 0.5f) * Chunk.CELL_SIZE
+        val az = (gz + 0.5f) * Chunk.CELL_SIZE
+        val bx = (ngx + 0.5f) * Chunk.CELL_SIZE
+        val bz = (ngz + 0.5f) * Chunk.CELL_SIZE
+        val midX = (ax + bx) * 0.5f
+        val midZ = (az + bz) * 0.5f
+        return getClosedDoorNear(midX, midZ, 1.05f) != null
+    }
+
+    fun hasBarricadeOnEdge(gx: Int, gz: Int, ngx: Int, ngz: Int): Boolean {
+        val midX = ((gx + ngx + 1) * 0.5f) * Chunk.CELL_SIZE
+        val midZ = ((gz + ngz + 1) * 0.5f) * Chunk.CELL_SIZE
+        val chunk = getChunkAtWorld(midX, midZ) ?: return false
+        synchronized(chunk) {
+            for (p in chunk.props) {
+                if (p.type != PropType.WOOD_BARRICADE) continue
+                val dx = p.aabb.centerX - midX
+                val dz = p.aabb.centerZ - midZ
+                if (dx * dx + dz * dz < 1.25f * 1.25f) return true
+            }
+        }
+        return false
+    }
+
+    fun getClosedDoorAabbsNear(x: Float, z: Float, radius: Float, out: MutableList<AABB>) {
+        val minCx = Chunk.worldToChunkCoord(x - radius)
+        val maxCx = Chunk.worldToChunkCoord(x + radius)
+        val minCz = Chunk.worldToChunkCoord(z - radius)
+        val maxCz = Chunk.worldToChunkCoord(z + radius)
+        val rSq = (radius + 1.5f) * (radius + 1.5f)
+        for (cx in minCx..maxCx) {
+            for (cz in minCz..maxCz) {
+                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                synchronized(chunk) {
+                    for (door in chunk.doors) {
+                        if (door.openAngleRad >= 0.55f) continue
+                        val dx = door.hingeX - x
+                        val dz = door.hingeZ - z
+                        if (dx * dx + dz * dz <= rSq) {
+                            out.add(door.getSolidAabb())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun segmentsIntersect2D(
+        ax: Float, az: Float, bx: Float, bz: Float,
+        cx: Float, cz: Float, dx: Float, dz: Float
+    ): Boolean {
+        val abx = bx - ax; val abz = bz - az
+        val cdx = dx - cx; val cdz = dz - cz
+        val denom = abx * cdz - abz * cdx
+        if (abs(denom) < 1e-6f) return false
+        val t = ((cx - ax) * cdz - (cz - az) * cdx) / denom
+        val u = ((cx - ax) * abz - (cz - az) * abx) / denom
+        return t in 0f..1f && u in 0f..1f
+    }
+
+    fun markContainerLooted(prop: WorldProp): Boolean {
+        if (!prop.isContainer || prop.isLooted) return false
+        val chunk = chunks[prop.chunkKey] ?: return false
+        synchronized(chunk) {
+            prop.isLooted = true
+        }
+        if (prop.containerId != null) {
+            mapManager?.markContainerLooted(chunk.level, prop.containerId)
+        }
+        rebuildChunkMeshAsync(chunk)
+        return true
+    }
+
+    fun removeProp(prop: WorldProp): Boolean {
+        val chunk = chunks[prop.chunkKey] ?: return false
+        val removed = synchronized(chunk) {
+            val ok = chunk.props.removeAll { it.id == prop.id }
+            if (ok) {
+                if (prop.isPlayerStructure && prop.structureId != null) {
+                    mapManager?.removeStructure(chunk.level, prop.structureId)
+                    chunk.lamps.removeAll {
+                        abs(it.x - prop.aabb.centerX) < 0.25f && abs(it.z - prop.aabb.centerZ) < 0.25f &&
+                            (it.isStableRefuge || it.isBeacon)
+                    }
+                    if (prop.type == PropType.DOOR_WALL) {
+                        chunk.doors.removeAll { it.id == "bdoor_${prop.structureId}" }
+                    }
+                    if (prop.type == PropType.WALL_PANEL || prop.type == PropType.DOOR_WALL) {
+                        syncArchitectureEdge(prop.aabb.centerX, prop.aabb.centerZ, prop.alongX, WallType.OPEN)
+                        mapManager?.updateMapWallForStructure(chunk.level, prop.aabb.centerX, prop.aabb.centerZ, prop.alongX, WallType.OPEN)
+                    }
+                }
+                if (prop.persistentPropId != null) {
+                    mapManager?.markPropDismantled(chunk.level, prop.persistentPropId)
+                }
+                chunk.rebuildColliders()
+            }
+            ok
+        }
+        if (removed) rebuildChunkMeshAsync(chunk)
+        return removed
+    }
+
+    fun placeStructureAt(x: Float, z: Float, alongX: Boolean, rotYDeg: Float, type: PropType): Boolean {
+        val chunk = getChunkAtWorld(x, z) ?: return false
+        val record = mapManager?.recordPlacedStructure(type, chunk.level, x, z, alongX, rotYDeg)
+            ?: PlacedStructureRecord("local_${placedIdGen.getAndIncrement()}", chunk.level, type, x, z, alongX, rotYDeg)
+
+        synchronized(chunk) {
+            injectStructureIntoChunk(chunk, record)
+            chunk.rebuildColliders()
+        }
+        rebuildChunkMeshAsync(chunk)
+        return true
+    }
+
+    fun applyRemoteDoorState(level: LevelType, doorId: String, isOpen: Boolean) {
+        mapManager?.setDoorOpen(level, doorId, isOpen)
+        if (currentLevel != level) return
+        for (chunk in chunks.values) {
+            val found = chunk.doors.firstOrNull { it.id == doorId }
+            if (found != null) {
+                found.applyOpenState(isOpen)
+                return
+            }
+        }
+    }
+
+    fun applyRemoteStructurePlaced(record: PlacedStructureRecord) {
+        mapManager?.insertRemoteStructure(record)
+        if (currentLevel != record.level) return
+        val chunk = getChunkAtWorld(record.x, record.z) ?: return
+        synchronized(chunk) {
+            if (chunk.props.any { it.structureId == record.id }) return
+            injectStructureIntoChunk(chunk, record)
+            chunk.rebuildColliders()
+        }
+        rebuildChunkMeshAsync(chunk)
+    }
+
+    fun applyRemoteStructureRemoved(level: LevelType, structureId: String) {
+        mapManager?.removeStructure(level, structureId)
+        if (currentLevel != level) return
+        for (chunk in chunks.values) {
+            val target = synchronized(chunk) {
+                chunk.props.firstOrNull { it.structureId == structureId }
+            } ?: continue
+            removeProp(target)
+            return
+        }
+    }
+
+    fun applyRemoteContainerLooted(level: LevelType, containerId: String) {
+        mapManager?.markContainerLooted(level, containerId)
+        if (currentLevel != level) return
+        for (chunk in chunks.values) {
+            val target = synchronized(chunk) {
+                chunk.props.firstOrNull { it.containerId == containerId }
+            } ?: continue
+            markContainerLooted(target)
+            return
+        }
+    }
+
+    fun placeStructureInFront(playerX: Float, playerZ: Float, yawRad: Float, type: PropType): Boolean {
+        val fx = sin(yawRad)
+        val fz = -cos(yawRad)
+        val dist = if (type == PropType.MAP_BEACON) 1.25f else 1.85f
+        val tx = playerX + fx * dist
+        val tz = playerZ + fz * dist
+        val alongX = abs(fx) < abs(fz)
+        val rotYDeg = if (alongX) 0f else 90f
+        val checkBox = BuildModeManager.computeFootprintAabb(type, tx, tz, alongX)
+        if (type != PropType.MAP_BEACON) {
+            val playerBox = AABB.fromCenter(playerX, 0f, playerZ, 0.56f, 1.72f, 0.56f)
+            if (checkBox.intersectsXZ(playerBox)) return false
+        }
+        return placeStructureAt(tx, tz, alongX, rotYDeg, type)
+    }
+
+    private fun syncArchitectureEdge(x: Float, z: Float, alongX: Boolean, wallType: WallType) {
+        val cs = Chunk.CELL_SIZE
+        if (alongX) {
+            val gx = Chunk.worldToCellCoord(x)
+            val edgeZ = round(z / cs).toInt()
+            getCellGlobal(gx, edgeZ - 1)?.let { it.south = wallType }
+            getCellGlobal(gx, edgeZ)?.let { it.north = wallType }
+        } else {
+            val edgeX = round(x / cs).toInt()
+            val gz = Chunk.worldToCellCoord(z)
+            getCellGlobal(edgeX - 1, gz)?.let { it.east = wallType }
+            getCellGlobal(edgeX, gz)?.let { it.west = wallType }
+        }
+    }
+
+    fun spawnDeathCrate(x: Float, z: Float): String? {
+        val chunk = getChunkAtWorld(x, z) ?: return null
+        val rec = mapManager?.recordDeathCrate(chunk.level, x, z, emptyMap(), emptyMap())
+            ?: PlacedStructureRecord("death_${placedIdGen.getAndIncrement()}", chunk.level, PropType.DEATH_CRATE, x, z, true)
+        synchronized(chunk) {
+            injectStructureIntoChunk(chunk, rec)
+            chunk.rebuildColliders()
+        }
+        rebuildChunkMeshAsync(chunk)
+        return rec.id
+    }
+
+    fun placeChalkMark(x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean): Boolean {
+        val mm = mapManager ?: return false
+        val id = "chk_${placedIdGen.getAndIncrement()}"
+        mm.addChalkMark(currentLevel, com.backrooms.vhs.game.ChalkMark(id, x, y, z, yawRad, onWall))
+        return true
+    }
+
+    fun findNearestCotOrSpawn(x: Float, z: Float): Pair<Float, Float> {
+        var bestDist = Float.MAX_VALUE
+        var best: Pair<Float, Float>? = null
+        for (chunk in chunks.values) {
+            synchronized(chunk) {
+                for (p in chunk.props) {
+                    if (p.type == PropType.COT_BED || p.isCrtDesk) {
+                        val dx = p.aabb.centerX - x
+                        val dz = p.aabb.centerZ - z
+                        val d = dx * dx + dz * dz
+                        if (d < bestDist) {
+                            bestDist = d
+                            best = Pair(p.aabb.centerX + 0.9f, p.aabb.centerZ + 0.9f)
+                        }
+                    }
+                }
+            }
+        }
+        return best ?: getSafeSpawnPoint()
+    }
+
+    fun getChunkZoneAt(x: Float, z: Float): Level0Zone {
+        val c = getChunkAtWorld(x, z)
+        return c?.level0Zone ?: Level0Zone.LIMINAL
+    }
+
+    private fun injectStructureIntoChunk(chunk: Chunk, rec: PlacedStructureRecord) {
+        val box: AABB
+        val label: String
+        val resType: ResourceType?
+        val isSolid: Boolean
+        var isCrt = false
+        var isHide = false
+        var hitPoints = 3
+        when (rec.type) {
+            PropType.WALL_PANEL -> {
+                box = BuildModeManager.computeFootprintAabb(PropType.WALL_PANEL, rec.x, rec.z, rec.alongX)
+                label = "Pared Modular"
+                resType = ResourceType.MAT
+                isSolid = true
+                hitPoints = 8
+                syncArchitectureEdge(rec.x, rec.z, rec.alongX, WallType.SOLID)
+            }
+
+            PropType.DOOR_WALL -> {
+                box = BuildModeManager.computeFootprintAabb(PropType.DOOR_WALL, rec.x, rec.z, rec.alongX)
+                label = "Marco con Puerta"
+                resType = ResourceType.MAT
+                isSolid = false // Split into flanking jamb colliders inside Chunk.rebuildColliders()
+                hitPoints = 6
+                syncArchitectureEdge(rec.x, rec.z, rec.alongX, WallType.DOORWAY)
+                val doorId = "bdoor_${rec.id}"
+                if (chunk.doors.none { it.id == doorId }) {
+                    val savedOpen = mapManager?.getSavedDoorOpen(chunk.level, doorId) ?: false
+                    val halfDoor = DoorInstance.DOOR_WIDTH * 0.5f
+                    val hingeX = if (rec.alongX) rec.x - halfDoor else rec.x
+                    val hingeZ = if (rec.alongX) rec.z else rec.z - halfDoor
+                    val gx = Chunk.worldToCellCoord(rec.x)
+                    val gz = Chunk.worldToCellCoord(rec.z)
+                    chunk.doors.add(
+                        DoorInstance(
+                            id = doorId,
+                            chunkKey = chunk.key,
+                            gx = gx,
+                            gz = gz,
+                            hingeX = hingeX,
+                            hingeZ = hingeZ,
+                            horizontal = rec.alongX,
+                            isMetal = false,
+                            swingSign = 1f,
+                            isOpen = savedOpen,
+                            openAngleRad = if (savedOpen) DoorInstance.OPEN_ANGLE_RAD else 0f,
+                            targetAngleRad = if (savedOpen) DoorInstance.OPEN_ANGLE_RAD else 0f
+                        )
+                    )
+                }
+            }
+
+            PropType.COT_BED -> {
+                box = BuildModeManager.computeFootprintAabb(PropType.COT_BED, rec.x, rec.z, rec.alongX)
+                label = "Catre de Refugio"
+                resType = ResourceType.MAT
+                isSolid = true
+                isHide = true
+            }
+
+            PropType.WOOD_BARRICADE -> {
+                box = BuildModeManager.computeFootprintAabb(PropType.WOOD_BARRICADE, rec.x, rec.z, rec.alongX)
+                label = "Barricada"
+                resType = ResourceType.MAT
+                isSolid = true
+                hitPoints = 4
+            }
+
+            PropType.STABLE_LAMP -> {
+                box = BuildModeManager.computeFootprintAabb(PropType.STABLE_LAMP, rec.x, rec.z, rec.alongX)
+                label = "Lámpara Estable"
+                resType = ResourceType.ELC
+                isSolid = true
+                chunk.lamps.add(
+                    LampNode(
+                        x = rec.x, y = 1.42f, z = rec.z,
+                        r = 0.86f, g = 0.96f, b = 0.90f,
+                        radius = 14.5f, intensity = 1.35f,
+                        phase = 0f, speed = 0f,
+                        isRedAnomaly = false, isStableRefuge = true,
+                        flareScale = 0.95f
+                    )
+                )
+            }
+
+            PropType.CRAFTING_BENCH -> {
+                box = BuildModeManager.computeFootprintAabb(PropType.CRAFTING_BENCH, rec.x, rec.z, rec.alongX)
+                label = "Mesa de Crafteo"
+                resType = ResourceType.MAT
+                isSolid = true
+            }
+
+            PropType.CRT_DESK -> {
+                box = BuildModeManager.computeFootprintAabb(PropType.CRT_DESK, rec.x, rec.z, rec.alongX)
+                label = "Escritorio CRT"
+                resType = ResourceType.ELC
+                isSolid = true
+                isCrt = true
+                chunk.lamps.add(
+                    LampNode(
+                        x = rec.x, y = 1.05f, z = rec.z + 0.15f,
+                        r = 0.56f, g = 0.98f, b = 0.76f,
+                        radius = 5.5f, intensity = 0.72f,
+                        phase = 0f, speed = 0.8f,
+                        isStableRefuge = true, flareScale = 0.36f
+                    )
+                )
+            }
+
+            PropType.STORAGE_CRATE -> {
+                box = BuildModeManager.computeFootprintAabb(PropType.STORAGE_CRATE, rec.x, rec.z, rec.alongX)
+                label = "Caja de Almacenamiento"
+                resType = ResourceType.MAT
+                isSolid = true
+            }
+
+            PropType.DEATH_CRATE -> {
+                box = AABB.fromCenter(rec.x, 0f, rec.z, 0.72f, 0.56f, 0.68f)
+                label = "Equipo perdido"
+                resType = null
+                isSolid = false
+            }
+
+            PropType.MAP_BEACON -> {
+                box = BuildModeManager.computeFootprintAabb(PropType.MAP_BEACON, rec.x, rec.z, rec.alongX)
+                label = "Baliza de Mapa"
+                resType = ResourceType.ELC
+                isSolid = false
+                chunk.lamps.add(
+                    LampNode(
+                        x = rec.x, y = 0.36f, z = rec.z,
+                        r = 0.98f, g = 0.78f, b = 0.38f,
+                        radius = 5.5f, intensity = 0.95f,
+                        phase = 0f, speed = 1.4f,
+                        isRedAnomaly = false, isStableRefuge = false,
+                        flareScale = 0.62f, isBeacon = true
+                    )
+                )
+            }
+
+            else -> return
+        }
+
+        val isBed = rec.type == PropType.COT_BED
+        val bedYaw = if (rec.alongX) (Math.PI / 2.0).toFloat() else Math.PI.toFloat()
+        chunk.props.add(
+            WorldProp(
+                id = placedIdGen.getAndIncrement(),
+                chunkKey = chunk.key,
+                aabb = box,
+                type = rec.type,
+                label = label,
+                resourceType = resType,
+                resourceAmount = 1,
+                dismantleTime = 1.3f,
+                isSolid = isSolid,
+                isDismantlable = rec.type != PropType.DEATH_CRATE,
+                alongX = rec.alongX,
+                isPlayerStructure = true,
+                structureId = rec.id,
+                isHideSpot = isHide,
+                isCrtDesk = isCrt,
+                hitPoints = hitPoints,
+                rotYDeg = rec.rotYDeg,
+                seatPosture = if (isBed) com.backrooms.vhs.game.FurniturePosture.LYING else com.backrooms.vhs.game.FurniturePosture.NONE,
+                seatX = box.centerX,
+                seatY = if (isBed) 0.54f else 0f,
+                seatZ = box.centerZ,
+                seatYawRad = if (isBed) bedYaw else 0f
+            )
+        )
+    }
+
+    private fun rebuildChunkMeshAsync(chunk: Chunk) {
+        val epoch = generationEpoch
+        worker.execute {
+            if (generationEpoch == epoch) {
+                val batches = synchronized(chunk) { MeshBuilder.buildChunkMeshes(chunk) }
+                chunk.cpuBatches = batches
+                chunk.dirtyMesh = true
+            }
+        }
+    }
+
+    fun isInDarkZone(x: Float, z: Float): Boolean {
+        val cell = getCellGlobal(Chunk.worldToCellCoord(x), Chunk.worldToCellCoord(z)) ?: return false
+        return cell.isDarkZone && mapManager?.isNearSafeLamp(currentLevel, x, z, 12.0f) != true
+    }
+
+    fun getSafeSpawnPoint(): Pair<Float, Float> {
+        return if (currentLevel == LevelType.LEVEL_0) {
+            Pair(8.0f * Chunk.CELL_SIZE, 8.0f * Chunk.CELL_SIZE)
+        } else {
+            Pair(7.5f * Chunk.CELL_SIZE, 8.2f * Chunk.CELL_SIZE)
+        }
+    }
+
+    fun shutdown() {
+        mapManager?.flushSave()
+        worker.shutdownNow()
+    }
+}

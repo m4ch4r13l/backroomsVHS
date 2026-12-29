@@ -1,0 +1,6 @@
+{
+  "name": "Backrooms VHS",
+  "description": "First-person retro VHS survival horror prototype set in modular non-cubic Backrooms levels 0, 1, and 2 with OpenGL ES 3.0, crafting, entity AI, and procedural audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

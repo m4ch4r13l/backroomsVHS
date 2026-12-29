@@ -1,0 +1,303 @@
+package com.backrooms.vhs
+
+import android.opengl.GLSurfaceView
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.backrooms.vhs.ui.ActiveGameHud
+import com.backrooms.vhs.ui.BackroomsVhsTheme
+import com.backrooms.vhs.ui.CraftingOverlay
+import com.backrooms.vhs.ui.CrtTerminalOverlay
+import com.backrooms.vhs.network.NetworkRole
+import com.backrooms.vhs.ui.ExpandedMapOverlay
+import com.backrooms.vhs.ui.MultiplayerOverlay
+import com.backrooms.vhs.ui.GameOverOverlay
+import com.backrooms.vhs.ui.GameScreenMode
+import com.backrooms.vhs.ui.GameViewModel
+import com.backrooms.vhs.ui.MainMenuOverlay
+import com.backrooms.vhs.ui.PauseOverlay
+import com.backrooms.vhs.ui.SaveSelectOverlay
+import com.backrooms.vhs.ui.SettingsOverlay
+import com.backrooms.vhs.ui.StorageOverlay
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: GameViewModel by viewModels()
+    private var glSurfaceView: GLSurfaceView? = null
+    private var isGlResumed = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideSystemBars()
+
+        setContent {
+            BackroomsVhsTheme {
+                BackroomsAppRoot(
+                    viewModel = viewModel,
+                    onGlViewReady = { view ->
+                        glSurfaceView = view
+                        view.post {
+                            if (glSurfaceView === view &&
+                                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                                !isGlResumed
+                            ) {
+                                view.onResume()
+                                isGlResumed = true
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+        glSurfaceView?.let {
+            if (!isGlResumed) {
+                it.onResume()
+                isGlResumed = true
+            }
+        }
+        viewModel.onHostResume()
+    }
+
+    override fun onPause() {
+        viewModel.onHostPause()
+        glSurfaceView?.let {
+            if (isGlResumed) {
+                it.onPause()
+                isGlResumed = false
+            }
+        }
+        super.onPause()
+    }
+
+    private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
+@Composable
+private fun BackroomsAppRoot(
+    viewModel: GameViewModel,
+    onGlViewReady: (GLSurfaceView) -> Unit
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val localContext = androidx.compose.ui.platform.LocalContext.current
+
+    BackHandler(
+        enabled = uiState.mode != GameScreenMode.TITLE && uiState.mode != GameScreenMode.GAME_OVER
+    ) {
+        when (uiState.mode) {
+            GameScreenMode.PLAYING -> {
+                if (uiState.hud.build.active) {
+                    viewModel.cancelBuildMode()
+                } else {
+                    viewModel.openPause()
+                }
+            }
+            GameScreenMode.SAVE_SELECT -> viewModel.exitToMenuWithoutSave()
+            GameScreenMode.PAUSED,
+            GameScreenMode.CRT,
+            GameScreenMode.CRAFTING,
+            GameScreenMode.MAP,
+            GameScreenMode.STORAGE,
+            GameScreenMode.SETTINGS -> viewModel.closeOverlay()
+            else -> Unit
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                GLSurfaceView(ctx).apply {
+                    setEGLContextClientVersion(3)
+                    preserveEGLContextOnPause = true
+                    setRenderer(viewModel.renderer)
+                    renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    onGlViewReady(this)
+                }
+            }
+        )
+
+        when (uiState.mode) {
+            GameScreenMode.TITLE -> MainMenuOverlay(
+                uiState = uiState,
+                onContinue = viewModel::continueLastGame,
+                onNewGameCreate = viewModel::createAndStartSlot,
+                onOpenSaveSelect = viewModel::openSaveSelect,
+                onOpenSettings = viewModel::openSettings,
+                onOpenMultiplayer = viewModel::openMultiplayer,
+                onLinkGoogle = { viewModel.linkAccountWithGoogle(localContext) },
+                onEnterCloudOnline = viewModel::enterCloudOnlineMode,
+                onSeedChanged = viewModel::onSeedInputChanged,
+                onRandomSeed = viewModel::randomizeSeedText
+            )
+
+            GameScreenMode.SAVE_SELECT -> SaveSelectOverlay(
+                slots = uiState.saveSlots,
+                seedInput = uiState.seedInput,
+                defaultCreative = uiState.settings.creativeMode,
+                onSeedChanged = viewModel::onSeedInputChanged,
+                onRandomSeed = viewModel::randomizeSeedText,
+                onLoadSlot = viewModel::loadSlotAndPlay,
+                onDeleteSlot = viewModel::deleteSlot,
+                onCreateSlot = viewModel::createAndStartSlot,
+                onBack = viewModel::exitToMenuWithoutSave
+            )
+
+            GameScreenMode.PLAYING -> ActiveGameHud(
+                uiState = uiState,
+                onJoystick = viewModel::setJoystickInput,
+                onLookDelta = viewModel::addLookDelta,
+                onDismantleHold = viewModel::setDismantling,
+                onSprintHold = viewModel::setSprinting,
+                onToggleCrouch = viewModel::toggleCrouch,
+                onJump = viewModel::requestJump,
+                onHotbarSlotTap = viewModel::onHotbarSlotTap,
+                onToggleFlashlight = viewModel::toggleFlashlight,
+                onOpenInventory = viewModel::openCrafting,
+                onOpenMap = viewModel::openMap,
+                onOpenPause = viewModel::openPause,
+                onInteractTarget = viewModel::interactWithTarget,
+                onBuildRotateLeft = viewModel::rotateBuildLeft,
+                onBuildRotateRight = viewModel::rotateBuildRight,
+                onBuildToggleSnap = viewModel::toggleBuildSnap,
+                onBuildConfirm = viewModel::confirmBuildPlacement,
+                onBuildDismantle = viewModel::dismantleTargetedStructure,
+                onBuildCancel = viewModel::cancelBuildMode,
+                onMicPermissionResult = viewModel::onMicPermissionResult,
+                onToggleMic = viewModel::toggleMic,
+                onRadioPttChange = viewModel::setRadioPtt,
+                onCycleRadioChannel = viewModel::cycleRadioChannel
+            )
+
+            GameScreenMode.PAUSED -> PauseOverlay(
+                slotLabel = uiState.activeSlot?.label ?: "Partida actual",
+                hasUnsavedChanges = uiState.hasUnsavedChanges,
+                saveStatusText = uiState.saveStatusText,
+                onResume = viewModel::closeOverlay,
+                onSave = { viewModel.saveCurrentGame() },
+                onSaveAndExit = viewModel::saveAndExitToMenu,
+                onOpenSettings = viewModel::openSettings,
+                onExitToMenuWithoutSave = viewModel::exitToMenuWithoutSave,
+                multiplayerBadge = if (uiState.multiplayer.role != NetworkRole.NONE) {
+                    val mp = uiState.multiplayer
+                    if (mp.role == NetworkRole.HOST) {
+                        "HOST · ${mp.roomName} · ${mp.hostIp}:${mp.tcpPort} · CÓD: ${mp.roomCode}"
+                    } else {
+                        "CONECTADO · ${mp.roomName} (${mp.peerCount}/${mp.maxPlayers})"
+                    }
+                } else null,
+                onLeaveMultiplayer = if (uiState.multiplayer.role != NetworkRole.NONE) {
+                    { viewModel.leaveMultiplayerRoom() }
+                } else null
+            )
+
+            GameScreenMode.CRT -> CrtTerminalOverlay(
+                foundTapeIds = uiState.inventory.vhsTapesFound,
+                playedTapeIds = uiState.inventory.vhsTapesPlayed,
+                exitHint = uiState.crtExitHint,
+                entityDistance = uiState.hud.entityDistance,
+                entityBlinded = uiState.hud.isEntityBlinded,
+                visitedCells = uiState.visitedCells,
+                markers = uiState.mapMarkers,
+                playerX = uiState.hud.playerX,
+                playerZ = uiState.hud.playerZ,
+                playerYawRad = uiState.hud.playerYawRad,
+                onPlayTape = viewModel::playVhsTape,
+                onClose = viewModel::closeOverlay
+            )
+
+            GameScreenMode.CRAFTING -> CraftingOverlay(
+                inventory = uiState.inventory,
+                creativeMode = uiState.settings.creativeMode,
+                onCraft = viewModel::craft,
+                onUseSlot = viewModel::useInventorySlot,
+                onMoveOrSwap = viewModel::moveInventorySlot,
+                onSplitSlot = viewModel::splitInventorySlot,
+                onClose = viewModel::closeOverlay
+            )
+
+            GameScreenMode.MAP -> ExpandedMapOverlay(
+                levelName = uiState.hud.level.displayName,
+                visitedCells = uiState.visitedCells,
+                markers = uiState.mapMarkers,
+                stickers = uiState.mapStickers,
+                strokes = uiState.mapStrokes,
+                canUndoAnnotation = uiState.canUndoMapAnnotation,
+                playerX = uiState.hud.playerX,
+                playerZ = uiState.hud.playerZ,
+                playerYawRad = uiState.hud.playerYawRad,
+                cleanMap = false,
+                onAddMarkerHere = viewModel::addMarkerAtPlayer,
+                onDeleteMarker = viewModel::deleteMarker,
+                onAddSticker = viewModel::addMapSticker,
+                onRemoveSticker = viewModel::removeMapSticker,
+                onAddStroke = viewModel::addMapStroke,
+                onRemoveStroke = viewModel::removeMapStroke,
+                onUndoAnnotation = viewModel::undoLastMapAnnotation,
+                onClose = viewModel::closeOverlay
+            )
+
+            GameScreenMode.STORAGE -> StorageOverlay(
+                crateSlots = uiState.storageSlots,
+                playerSlots = uiState.inventory.slots,
+                onTransferPlayerToCrate = viewModel::transferPlayerToCrate,
+                onTransferCrateToPlayer = viewModel::transferCrateToPlayer,
+                onClose = viewModel::closeOverlay
+            )
+
+            GameScreenMode.SETTINGS -> SettingsOverlay(
+                uiState = uiState,
+                onAudioChanged = viewModel::updateAudioSettings,
+                onSensitivityChanged = viewModel::updateSensitivity,
+                onMinExitDistChanged = viewModel::updateMinExitDist,
+                onCreativeModeChanged = viewModel::updateCreativeMode,
+                onDebugRemotePlayerChanged = viewModel::updateDebugRemotePlayer,
+                onLinkGoogle = { viewModel.linkAccountWithGoogle(localContext) },
+                onClose = viewModel::closeOverlay
+            )
+
+            GameScreenMode.MULTIPLAYER -> MultiplayerOverlay(
+                mpState = uiState.multiplayer,
+                saveSlots = uiState.saveSlots,
+                defaultSeedInput = uiState.seedInput,
+                defaultCreative = uiState.settings.creativeMode,
+                onStartHost = viewModel::hostMultiplayerRoom,
+                onStartLanScan = viewModel::scanLanRooms,
+                onStopLanScan = viewModel::stopLanScan,
+                onJoinLanRoom = viewModel::joinLanRoom,
+                onJoinByCode = viewModel::joinRoomByCode,
+                onClose = viewModel::closeMultiplayer
+            )
+
+            GameScreenMode.GAME_OVER -> GameOverOverlay(
+                uiState = uiState,
+                onRetrySameSeed = { viewModel.startNewGame(uiState.settings.seed) },
+                onRetryNewSeed = { viewModel.startRandomSeedGame() }
+            )
+        }
+    }
+}

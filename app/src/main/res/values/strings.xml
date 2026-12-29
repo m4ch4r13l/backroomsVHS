@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">Backrooms VHS</string>
+    <string name="hud_rec">REC</string>
+    <string name="btn_dismantle">DESMANTELAR</string>
+    <string name="btn_place">COLOCAR</string>
+    <string name="btn_flashlight">LINTERNA</string>
+    <string name="btn_inventory">INVENTARIO</string>
+    <string name="btn_use">USAR</string>
+    <string name="btn_enter_noclip">ENTRAR</string>
+    <string name="title_start">INICIAR CINTA</string>
+    <string name="title_seed">SEMILLA</string>
+    <string name="title_settings">AJUSTES</string>
+    <string name="game_over_title">SEÑAL PERDIDA</string>
+    <string name="game_over_retry">REBOBINAR</string>
+    <string name="crafting_title">MOCHILA Y CRAFTEO</string>
+    <string name="crafting_close">CERRAR</string>
+    <string name="pause_resume">CONTINUAR</string>
+</resources>

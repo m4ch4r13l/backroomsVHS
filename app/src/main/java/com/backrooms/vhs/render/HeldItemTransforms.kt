@@ -1,0 +1,235 @@
+package com.backrooms.vhs.render
+
+import com.backrooms.vhs.game.ItemType
+
+/**
+ * Local attachment transform applied inside the right forearm's [handSocket] frame.
+ *
+ * Socket coordinate convention (when the arm points straight forward along camera/world forward):
+ *  - +Z = forward (aim direction for flashlight / extinguisher)
+ *  - +Y = up
+ *  - +X = left, -X = right
+ */
+data class ItemHoldTransform(
+    val scale: Float = 0.40f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val offsetZ: Float = 0f,
+    val rotX: Float = 0f,
+    val rotY: Float = 0f,
+    val rotZ: Float = 0f,
+    /** Local-space tip/nozzle offset (pre-transform model coords) for flares & smoke particles. */
+    val tipLocalX: Float = 0f,
+    val tipLocalY: Float = 0f,
+    val tipLocalZ: Float = 0.22f
+)
+
+object HeldItemTransforms {
+
+    val FLASHLIGHT = ItemHoldTransform(
+        scale = 0.35f,
+        offsetX = 0f,
+        offsetY = -0.02f,
+        offsetZ = 0.14f,
+        rotX = 0f,
+        rotY = 0f,
+        rotZ = 0f,
+        tipLocalX = 0f,
+        tipLocalY = 0f,
+        tipLocalZ = 0.25f
+    )
+
+    private val GENERIC_FALLBACK = ItemHoldTransform(
+        scale = 0.40f,
+        offsetX = 0f,
+        offsetY = -0.04f,
+        offsetZ = 0.08f,
+        rotX = 0f,
+        rotY = 0f,
+        rotZ = 0f,
+        tipLocalX = 0f,
+        tipLocalY = 0.12f,
+        tipLocalZ = 0.12f
+    )
+
+    private val table: Map<ItemType, ItemHoldTransform> = mapOf(
+        ItemType.EXTINGUISHER to ItemHoldTransform(
+            scale = 0.55f,
+            offsetX = 0f,
+            offsetY = -0.24f,
+            offsetZ = 0.14f,
+            rotX = 14f,
+            rotY = 0f,
+            rotZ = 0f,
+            tipLocalX = 0f,
+            tipLocalY = 0.64f,
+            tipLocalZ = 0.12f
+        ),
+        ItemType.ALMOND_WATER to ItemHoldTransform(
+            scale = 0.35f,
+            offsetX = 0f,
+            offsetY = -0.04f,
+            offsetZ = 0.08f,
+            rotX = 0f,
+            rotY = 0f,
+            rotZ = 0f,
+            tipLocalY = 0.36f,
+            tipLocalZ = 0f
+        ),
+        ItemType.FLARE to ItemHoldTransform(
+            scale = 0.40f,
+            offsetX = 0f,
+            offsetY = -0.05f,
+            offsetZ = 0.09f,
+            rotX = 12f,
+            rotY = 0f,
+            rotZ = 0f,
+            tipLocalX = 0f,
+            tipLocalY = 0.46f,
+            tipLocalZ = 0f
+        ),
+        ItemType.EMPTY_CAN to ItemHoldTransform(
+            scale = 0.30f,
+            offsetX = 0.02f,
+            offsetY = 0.01f,
+            offsetZ = 0.08f,
+            rotX = 0f,
+            rotY = 0f,
+            rotZ = 75f,
+            tipLocalY = 0.18f,
+            tipLocalZ = 0f
+        ),
+        ItemType.STABLE_LAMP to ItemHoldTransform(
+            scale = 0.40f,
+            offsetX = 0f,
+            offsetY = -0.02f,
+            offsetZ = 0.14f,
+            rotX = 6f,
+            rotY = 0f,
+            rotZ = 0f,
+            tipLocalX = 0f,
+            tipLocalY = 1.38f,
+            tipLocalZ = 0f
+        ),
+        ItemType.CROWBAR to ItemHoldTransform(
+            scale = 0.58f,
+            offsetX = 0f,
+            offsetY = -0.04f,
+            offsetZ = 0.10f,
+            rotX = 22f,
+            rotY = 0f,
+            rotZ = 0f,
+            tipLocalY = 0.68f,
+            tipLocalZ = 0.08f
+        ),
+        ItemType.CHALK to ItemHoldTransform(
+            scale = 0.55f,
+            offsetX = 0f,
+            offsetY = -0.02f,
+            offsetZ = 0.08f,
+            rotX = 28f,
+            rotY = 0f,
+            rotZ = 0f,
+            tipLocalY = 0.24f,
+            tipLocalZ = 0f
+        ),
+        ItemType.BATTERY to ItemHoldTransform(
+            scale = 0.50f,
+            offsetX = 0f,
+            offsetY = -0.02f,
+            offsetZ = 0.08f,
+            rotX = 12f
+        ),
+        ItemType.BANDAGE to ItemHoldTransform(
+            scale = 0.55f,
+            offsetX = 0f,
+            offsetY = -0.01f,
+            offsetZ = 0.08f,
+            rotX = 10f
+        ),
+        ItemType.VHS_TAPE to ItemHoldTransform(
+            scale = 0.55f,
+            offsetX = 0f,
+            offsetY = 0.02f,
+            offsetZ = 0.09f,
+            rotX = 32f
+        ),
+        ItemType.MAP_BEACON to ItemHoldTransform(
+            scale = 0.42f,
+            offsetX = 0f,
+            offsetY = -0.02f,
+            offsetZ = 0.10f,
+            rotX = 8f,
+            tipLocalY = 0.36f,
+            tipLocalZ = 0f
+        ),
+        ItemType.STORAGE_CRATE to ItemHoldTransform(
+            scale = 0.26f,
+            offsetX = 0f,
+            offsetY = -0.06f,
+            offsetZ = 0.14f,
+            rotX = 10f,
+            rotY = 20f
+        ),
+        ItemType.BARRICADE to ItemHoldTransform(
+            scale = 0.20f,
+            offsetX = 0f,
+            offsetY = -0.08f,
+            offsetZ = 0.14f,
+            rotY = 12f
+        ),
+        ItemType.CRT_DESK to ItemHoldTransform(
+            scale = 0.18f,
+            offsetX = 0f,
+            offsetY = -0.06f,
+            offsetZ = 0.15f,
+            rotY = 165f
+        ),
+        ItemType.CRAFTING_BENCH to ItemHoldTransform(
+            scale = 0.19f,
+            offsetX = 0f,
+            offsetY = -0.06f,
+            offsetZ = 0.14f,
+            rotY = 18f
+        ),
+        ItemType.COT_BED to ItemHoldTransform(
+            scale = 0.16f,
+            offsetX = 0f,
+            offsetY = -0.04f,
+            offsetZ = 0.16f,
+            rotY = 85f
+        ),
+        ItemType.WALL_PANEL to ItemHoldTransform(
+            scale = 0.18f,
+            offsetX = 0f,
+            offsetY = -0.10f,
+            offsetZ = 0.14f,
+            rotY = 18f
+        ),
+        ItemType.DOOR_WALL to ItemHoldTransform(
+            scale = 0.18f,
+            offsetX = 0f,
+            offsetY = -0.10f,
+            offsetZ = 0.14f,
+            rotY = 18f
+        ),
+        ItemType.RADIO to ItemHoldTransform(
+            scale = 0.52f,
+            offsetX = 0f,
+            offsetY = -0.02f,
+            offsetZ = 0.10f,
+            rotX = 12f,
+            rotY = 12f,
+            rotZ = 0f,
+            tipLocalX = 0.037f,
+            tipLocalY = 0.258f,
+            tipLocalZ = 0f
+        )
+    )
+
+    fun get(item: ItemType?, isFlashlight: Boolean): ItemHoldTransform {
+        if (isFlashlight) return FLASHLIGHT
+        if (item == null) return GENERIC_FALLBACK
+        return table[item] ?: GENERIC_FALLBACK
+    }
+}

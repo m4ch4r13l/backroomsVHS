@@ -1,0 +1,450 @@
+package com.backrooms.vhs.audio
+
+import android.annotation.SuppressLint
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+/**
+ * Snapshot of a remote player currently transmitting voice for HUD indicator pills.
+ */
+data class ActiveSpeakerInfo(
+    val id: String,
+    val name: String,
+    val isRadio: Boolean,
+    val channel: Int
+)
+
+/**
+ * Native Android real-time proximity voice + Walkie-Talkie radio audio engine.
+ * Uses only built-in AudioRecord + AudioTrack (zero external SDKs).
+ *
+ * Audio format:
+ *   - Capture: 16 kHz, PCM 16-bit mono, 480 samples/frame (30 ms) with voice activity gate.
+ *   - Playback: single stereo AudioTrack mixer (16 kHz, PCM 16-bit stereo) supporting
+ *     simultaneous speakers, 3D distance attenuation (0–4 m = 100%, 4–18 m quadratic fade,
+ *     >18 m or different level = silent), stereo left/right panning, and retro VHS
+ *     walkie-talkie DSP (band-pass approximation, soft clip, and dynamic anomaly static).
+ */
+class ProximityVoiceManager(
+    private val onSendVoiceFrame: (pcmBytes: ByteArray, isRadio: Boolean, channel: Int, sequence: Int) -> Unit,
+    private val onLocalVoiceActivity: (isTalking: Boolean, isRadio: Boolean) -> Unit
+) {
+    companion object {
+        const val SAMPLE_RATE = 16000
+        const val FRAME_SAMPLES = 480 // 30 ms at 16 kHz
+        const val FRAME_BYTES = FRAME_SAMPLES * 2
+        const val FULL_VOL_DIST = 4.0f
+        const val MAX_HEAR_DIST = 18.0f
+        private const val VAD_RMS_THRESHOLD = 0.018f
+        private const val VAD_HANGOVER_FRAMES = 8 // ~240 ms hold after voice drops
+    }
+
+    private val running = AtomicBoolean(false)
+    @Volatile var micEnabled: Boolean = false
+    @Volatile var radioPttHeld: Boolean = false
+    @Volatile var hasRadioItem: Boolean = false
+    @Volatile var radioChannel: Int = 1
+
+    // Local listener telemetry updated smoothly from the game loop
+    @Volatile var listenerX: Float = 0f
+    @Volatile var listenerZ: Float = 0f
+    @Volatile var listenerYawRad: Float = 0f
+    @Volatile var listenerLevelId: Int = 0
+    @Volatile var listenerInAnomaly: Boolean = false
+    @Volatile var entityDistanceToListener: Float = 99f
+
+    private var recordThread: Thread? = null
+    private var playThread: Thread? = null
+    private var audioRecord: AudioRecord? = null
+    private var audioTrack: AudioTrack? = null
+
+    private class SpeakerQueue(
+        val id: String,
+        val frames: ArrayDeque<QueuedFrame> = ArrayDeque()
+    ) {
+        var hpPrevX = 0f
+        var hpPrevY = 0f
+        var lpPrevY = 0f
+        @Volatile var lastActiveMs = 0L
+        @Volatile var lastIsRadio = false
+        @Volatile var lastChannel = 1
+    }
+
+    private class QueuedFrame(
+        val samples: ShortArray,
+        val levelId: Int,
+        val x: Float,
+        val z: Float,
+        val isRadio: Boolean,
+        val radioChannel: Int,
+        val senderInAnomaly: Boolean
+    )
+
+    private val speakers = ConcurrentHashMap<String, SpeakerQueue>()
+    private val mixLeft = FloatArray(FRAME_SAMPLES)
+    private val mixRight = FloatArray(FRAME_SAMPLES)
+    private val outInterleaved = ShortArray(FRAME_SAMPLES * 2)
+    private val outBytes = ByteArray(FRAME_SAMPLES * 4)
+    private val rng = Random(2026)
+
+    @Volatile private var sequence = 0
+    private var vadHangover = 0
+
+    @SuppressLint("MissingPermission")
+    fun start(hasRecordPermission: Boolean) {
+        if (running.getAndSet(true)) return
+
+        // Always start playback mixer even if mic permission is denied so player can hear teammates.
+        startPlaybackMixer()
+
+        if (hasRecordPermission) {
+            startCaptureLoop()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun ensureCaptureStarted(hasRecordPermission: Boolean) {
+        if (!running.get() || !hasRecordPermission) return
+        if (recordThread?.isAlive == true) return
+        startCaptureLoop()
+    }
+
+    fun stop() {
+        if (!running.getAndSet(false)) return
+        micEnabled = false
+        radioPttHeld = false
+        onLocalVoiceActivity(false, false)
+
+        try { recordThread?.interrupt() } catch (_: Throwable) {}
+        recordThread = null
+        try {
+            audioRecord?.stop()
+            audioRecord?.release()
+        } catch (_: Throwable) {}
+        audioRecord = null
+
+        try { playThread?.interrupt() } catch (_: Throwable) {}
+        playThread = null
+        try {
+            audioTrack?.stop()
+            audioTrack?.release()
+        } catch (_: Throwable) {}
+        audioTrack = null
+        speakers.clear()
+    }
+
+    /**
+     * Enqueues a decoded incoming UDP voice packet from a remote player.
+     */
+    fun enqueueRemoteVoice(
+        senderId: String,
+        levelId: Int,
+        x: Float,
+        z: Float,
+        isRadio: Boolean,
+        channel: Int,
+        senderInAnomaly: Boolean,
+        pcmBytes: ByteArray
+    ) {
+        if (!running.get()) return
+        // Radio packets only play if local player carries a Radio on the same channel.
+        if (isRadio) {
+            if (!hasRadioItem || channel != radioChannel) return
+        } else {
+            // Proximity packets outside the same level or max range are discarded early.
+            if (levelId != listenerLevelId) return
+            val dx = x - listenerX
+            val dz = z - listenerZ
+            if (dx * dx + dz * dz > (MAX_HEAR_DIST + 2f) * (MAX_HEAR_DIST + 2f)) return
+        }
+
+        val sampleCount = (pcmBytes.size / 2).coerceAtMost(FRAME_SAMPLES)
+        if (sampleCount <= 0) return
+        val samples = ShortArray(FRAME_SAMPLES)
+        val bb = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until sampleCount) {
+            samples[i] = bb.short
+        }
+
+        val q = speakers.getOrPut(senderId) { SpeakerQueue(senderId) }
+        q.lastActiveMs = System.currentTimeMillis()
+        q.lastIsRadio = isRadio
+        q.lastChannel = channel
+        synchronized(q.frames) {
+            if (q.frames.size > 10) {
+                q.frames.removeFirst() // Cap jitter buffer latency (~300 ms max)
+            }
+            q.frames.addLast(
+                QueuedFrame(
+                    samples = samples,
+                    levelId = levelId,
+                    x = x,
+                    z = z,
+                    isRadio = isRadio,
+                    radioChannel = channel,
+                    senderInAnomaly = senderInAnomaly
+                )
+            )
+        }
+    }
+
+    fun getActiveSpeakers(nameLookup: (String) -> String): List<ActiveSpeakerInfo> {
+        val now = System.currentTimeMillis()
+        val result = ArrayList<ActiveSpeakerInfo>()
+        for ((id, q) in speakers) {
+            if (now - q.lastActiveMs < 420L) {
+                result.add(
+                    ActiveSpeakerInfo(
+                        id = id,
+                        name = nameLookup(id),
+                        isRadio = q.lastIsRadio,
+                        channel = q.lastChannel
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startCaptureLoop() {
+        val minBuf = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(FRAME_BYTES * 2)
+
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf
+            )
+        } catch (_: Throwable) {
+            return
+        }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            try { recorder.release() } catch (_: Throwable) {}
+            return
+        }
+        audioRecord = recorder
+
+        val thread = Thread({
+            val pcmBuf = ByteArray(FRAME_BYTES)
+            try {
+                recorder.startRecording()
+                var prevTalking = false
+                var prevRadio = false
+                while (running.get()) {
+                    val read = recorder.read(pcmBuf, 0, FRAME_BYTES)
+                    if (read <= 0) continue
+
+                    val pttActive = radioPttHeld && hasRadioItem
+                    val wantCapture = pttActive || micEnabled
+                    if (!wantCapture) {
+                        vadHangover = 0
+                        if (prevTalking) {
+                            prevTalking = false
+                            prevRadio = false
+                            onLocalVoiceActivity(false, false)
+                        }
+                        continue
+                    }
+
+                    // Voice activity RMS gate for toggle mic; PTT transmits directly when held.
+                    val rms = computeRmsNormalized(pcmBuf, read)
+                    val transmitting = if (pttActive) {
+                        true
+                    } else {
+                        if (rms >= VAD_RMS_THRESHOLD) {
+                            vadHangover = VAD_HANGOVER_FRAMES
+                            true
+                        } else if (vadHangover > 0) {
+                            vadHangover--
+                            true
+                        } else {
+                            false
+                        }
+                    }
+
+                    if (transmitting != prevTalking || pttActive != prevRadio) {
+                        prevTalking = transmitting
+                        prevRadio = pttActive
+                        onLocalVoiceActivity(transmitting, pttActive)
+                    }
+
+                    if (transmitting) {
+                        val seq = (sequence++) and 0xFFFF
+                        val payload = if (read == FRAME_BYTES) pcmBuf.copyOf() else pcmBuf.copyOf(read)
+                        onSendVoiceFrame(payload, pttActive, radioChannel, seq)
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                onLocalVoiceActivity(false, false)
+            }
+        }, "BackroomsVoiceRec").apply { isDaemon = true }
+        recordThread = thread
+        thread.start()
+    }
+
+    private fun startPlaybackMixer() {
+        val minBuf = AudioTrack.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(FRAME_BYTES * 4)
+
+        val track = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minBuf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (_: Throwable) {
+            return
+        }
+        audioTrack = track
+
+        val thread = Thread({
+            try {
+                track.play()
+                val frameBytesLen = FRAME_SAMPLES * 4
+                val bb = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN)
+                while (running.get()) {
+                    var anyMixed = false
+                    mixLeft.fill(0f)
+                    mixRight.fill(0f)
+
+                    val now = System.currentTimeMillis()
+                    for ((id, q) in speakers) {
+                        val frame = synchronized(q.frames) {
+                            if (q.frames.isNotEmpty()) q.frames.removeFirst() else null
+                        }
+                        if (frame == null) {
+                            if (now - q.lastActiveMs > 4000L) {
+                                speakers.remove(id)
+                            }
+                            continue
+                        }
+                        anyMixed = true
+                        mixSpeakerFrame(q, frame)
+                    }
+
+                    if (!anyMixed) {
+                        // Gentle sleep saves CPU when nobody is speaking.
+                        Thread.sleep(15)
+                        continue
+                    }
+
+                    bb.clear()
+                    for (i in 0 until FRAME_SAMPLES) {
+                        val l = (mixLeft[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                        val r = (mixRight[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                        bb.putShort(l)
+                        bb.putShort(r)
+                    }
+                    track.write(outBytes, 0, frameBytesLen)
+                }
+            } catch (_: Throwable) {
+            }
+        }, "BackroomsVoiceMix").apply { isDaemon = true }
+        playThread = thread
+        thread.start()
+    }
+
+    private fun mixSpeakerFrame(q: SpeakerQueue, frame: QueuedFrame) {
+        if (frame.isRadio) {
+            // Global radio across levels with walkie-talkie filter + dynamic anomaly/entity static!
+            val entityNear = ((18f - entityDistanceToListener) / 18f).coerceIn(0f, 1f)
+            val staticLevel = (0.045f +
+                (if (listenerInAnomaly || frame.senderInAnomaly) 0.14f else 0f) +
+                entityNear * 0.10f).coerceAtMost(0.32f)
+
+            for (i in 0 until FRAME_SAMPLES) {
+                val raw = frame.samples[i] / 32768f
+                // Simple 1-pole high-pass (~300 Hz) + low-pass (~3200 Hz) bandpass approximation
+                val hp = 0.88f * (q.hpPrevY + raw - q.hpPrevX)
+                q.hpPrevX = raw
+                q.hpPrevY = hp
+                val lp = q.lpPrevY + 0.42f * (hp - q.lpPrevY)
+                q.lpPrevY = lp
+                // Soft clipping drive for authentic walkie-talkie crunch
+                val driven = lp * 1.9f
+                val clipped = driven / (1f + abs(driven) * 0.85f)
+                val noise = (rng.nextFloat() * 2f - 1f) * staticLevel
+                val sample = (clipped * 0.82f + noise).coerceIn(-0.98f, 0.98f)
+                mixLeft[i] += sample
+                mixRight[i] += sample
+            }
+        } else {
+            // 3D Proximity Voice: 0–4m = 100%, 4–18m quadratic fade to 0%, stereo pan via local yaw.
+            if (frame.levelId != listenerLevelId) return
+            val dx = frame.x - listenerX
+            val dz = frame.z - listenerZ
+            val dist = sqrt(dx * dx + dz * dz)
+            if (dist >= MAX_HEAR_DIST) return
+
+            val gain = if (dist <= FULL_VOL_DIST) {
+                1.0f
+            } else {
+                val t = ((dist - FULL_VOL_DIST) / (MAX_HEAR_DIST - FULL_VOL_DIST)).coerceIn(0f, 1f)
+                (1f - t) * (1f - t) // smooth quadratic falloff
+            }
+
+            // Right vector of local player camera: (cos yaw, sin yaw)
+            val rx = cos(listenerYawRad)
+            val rz = sin(listenerYawRad)
+            val panDot = if (dist > 0.2f) ((dx * rx + dz * rz) / dist).coerceIn(-1f, 1f) else 0f
+            val leftVol = gain * ((1f - panDot * 0.65f).coerceIn(0.25f, 1.0f))
+            val rightVol = gain * ((1f + panDot * 0.65f).coerceIn(0.25f, 1.0f))
+
+            for (i in 0 until FRAME_SAMPLES) {
+                val s = (frame.samples[i] / 32768f)
+                mixLeft[i] += s * leftVol
+                mixRight[i] += s * rightVol
+            }
+        }
+    }
+
+    private fun computeRmsNormalized(buf: ByteArray, length: Int): Float {
+        val count = length / 2
+        if (count <= 0) return 0f
+        var sumSq = 0.0
+        var i = 0
+        while (i + 1 < length) {
+            val lo = buf[i].toInt() and 0xFF
+            val hi = buf[i + 1].toInt()
+            val sample = ((hi shl 8) or lo).toShort() / 32768.0
+            sumSq += sample * sample
+            i += 2
+        }
+        return sqrt(sumSq / count).toFloat()
+    }
+}

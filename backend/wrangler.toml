@@ -1,0 +1,24 @@
+name = "backrooms-vhs-backend"
+main = "worker.ts"
+compatibility_date = "2025-04-01"
+
+# Reemplaza database_id después de ejecutar: npx wrangler d1 create backrooms-vhs-db
+[[d1_databases]]
+binding = "DB"
+database_name = "backrooms-db"
+database_id = "5fe92bdd-5be1-4e56-982f-79942636a6d3"
+
+[[durable_objects.bindings]]
+name = "SECTOR_ROOM"
+class_name = "SectorRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SectorRoom"]
+
+[vars]
+GLOBAL_SEED = "199807"
+MIN_APP_VERSION = "1.3.0"
+# Configura los secretos reales en Cloudflare (NUNCA en este archivo):
+# npx wrangler secret put JWT_SECRET
+# npx wrangler secret put GOOGLE_WEB_CLIENT_ID
