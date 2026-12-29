@@ -28,6 +28,7 @@ import com.backrooms.vhs.ui.MultiplayerOverlay
 import com.backrooms.vhs.ui.GameOverOverlay
 import com.backrooms.vhs.ui.GameScreenMode
 import com.backrooms.vhs.ui.GameViewModel
+import com.backrooms.vhs.ui.InventoryOverlay
 import com.backrooms.vhs.ui.MainMenuOverlay
 import com.backrooms.vhs.ui.PauseOverlay
 import com.backrooms.vhs.ui.SaveSelectOverlay
@@ -119,6 +120,7 @@ private fun BackroomsAppRoot(
             GameScreenMode.SAVE_SELECT -> viewModel.exitToMenuWithoutSave()
             GameScreenMode.PAUSED,
             GameScreenMode.CRT,
+            GameScreenMode.INVENTORY,
             GameScreenMode.CRAFTING,
             GameScreenMode.MAP,
             GameScreenMode.STORAGE,
@@ -177,7 +179,7 @@ private fun BackroomsAppRoot(
                 onJump = viewModel::requestJump,
                 onHotbarSlotTap = viewModel::onHotbarSlotTap,
                 onToggleFlashlight = viewModel::toggleFlashlight,
-                onOpenInventory = viewModel::openCrafting,
+                onOpenInventory = viewModel::openInventory,
                 onOpenMap = viewModel::openMap,
                 onOpenPause = viewModel::openPause,
                 onInteractTarget = viewModel::interactWithTarget,
@@ -230,13 +232,21 @@ private fun BackroomsAppRoot(
                 onClose = viewModel::closeOverlay
             )
 
+            GameScreenMode.INVENTORY -> InventoryOverlay(
+                inventory = uiState.inventory,
+                creativeMode = uiState.settings.creativeMode,
+                onOpenCrafting = viewModel::openCrafting,
+                onUseSlot = viewModel::useInventorySlot,
+                onMoveOrSwap = viewModel::moveInventorySlot,
+                onSplitSlot = viewModel::splitInventorySlot,
+                onClose = viewModel::closeOverlay
+            )
+
             GameScreenMode.CRAFTING -> CraftingOverlay(
                 inventory = uiState.inventory,
                 creativeMode = uiState.settings.creativeMode,
                 onCraft = viewModel::craft,
-                onUseSlot = viewModel::useInventorySlot,
-                onMoveOrSwap = viewModel::moveInventorySlot,
-                onSplitSlot = viewModel::splitInventorySlot,
+                onOpenInventory = viewModel::openInventory,
                 onClose = viewModel::closeOverlay
             )
 

@@ -75,6 +75,7 @@ enum class GameScreenMode {
     PLAYING,
     PAUSED,
     CRT,
+    INVENTORY,
     CRAFTING,
     MAP,
     STORAGE,
@@ -593,8 +594,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         _uiState.update { it.copy(mode = GameScreenMode.PAUSED, previousMode = GameScreenMode.PLAYING, saveStatusText = null) }
     }
 
+    fun openInventory() {
+        val cur = _uiState.value.mode
+        if (cur != GameScreenMode.PLAYING && cur != GameScreenMode.CRAFTING) return
+        buildMode.exit()
+        pauseSimulation()
+        audioEngine.isPaused = true
+        _uiState.update { it.copy(mode = GameScreenMode.INVENTORY, previousMode = GameScreenMode.PLAYING) }
+    }
+
     fun openCrafting() {
-        if (_uiState.value.mode != GameScreenMode.PLAYING) return
+        val cur = _uiState.value.mode
+        if (cur != GameScreenMode.PLAYING && cur != GameScreenMode.INVENTORY) return
         buildMode.exit()
         pauseSimulation()
         audioEngine.isPaused = true
@@ -684,6 +695,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         val gz = Chunk.worldToCellCoord(playerState.z)
         mapManager.addManualMarker(level, gx, gz, kind, kind.label)
         refreshMapSnapshot(level)
+        saveOnlineMapNow()
         _uiState.update { it.copy(hasUnsavedChanges = true) }
         audioEngine.triggerCraftSound()
         showToast("Marca añadida: ${kind.label}")
@@ -693,6 +705,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         val level = chunkManager.currentLevel
         mapManager.removeMarker(level, id)
         refreshMapSnapshot(level)
+        saveOnlineMapNow()
         _uiState.update { it.copy(hasUnsavedChanges = true) }
     }
 
@@ -706,6 +719,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         val level = chunkManager.currentLevel
         mapManager.addSticker(level, worldX, worldZ, iconType, color, label)
         refreshMapSnapshot(level)
+        saveOnlineMapNow()
         _uiState.update { it.copy(hasUnsavedChanges = true) }
         audioEngine.triggerCraftSound()
     }
@@ -714,6 +728,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         val level = chunkManager.currentLevel
         if (mapManager.removeSticker(level, id)) {
             refreshMapSnapshot(level)
+            saveOnlineMapNow()
             _uiState.update { it.copy(hasUnsavedChanges = true) }
         }
     }
@@ -726,6 +741,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         val level = chunkManager.currentLevel
         if (mapManager.addStroke(level, color, strokeWidth, points) != null) {
             refreshMapSnapshot(level)
+            saveOnlineMapNow()
             _uiState.update { it.copy(hasUnsavedChanges = true) }
         }
     }
@@ -734,6 +750,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         val level = chunkManager.currentLevel
         if (mapManager.removeStroke(level, id)) {
             refreshMapSnapshot(level)
+            saveOnlineMapNow()
             _uiState.update { it.copy(hasUnsavedChanges = true) }
         }
     }
@@ -742,7 +759,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         val level = chunkManager.currentLevel
         if (mapManager.undoLastAnnotation(level)) {
             refreshMapSnapshot(level)
+            saveOnlineMapNow()
             _uiState.update { it.copy(hasUnsavedChanges = true) }
+        }
+    }
+
+    private fun saveOnlineMapNow() {
+        if (!_uiState.value.isCloudOnlineMode) return
+        val uid = _uiState.value.account.userId
+        if (uid.isNotBlank()) {
+            mapManager.saveOnlineExploredMap(uid)
         }
     }
 
@@ -1180,6 +1206,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             cloudStructureCoords.clear()
             cloudBoxVersions.clear()
             mapManager.resetForNewGame(199807L)
+            mapManager.loadOnlineExploredMap(sess.userId)
             chunkManager.reset(199807L, lvl)
 
             val isFreshAccount = (cloudState.posX == 20f && cloudState.posZ == 20f && cloudState.respawnBase == null)
@@ -1222,6 +1249,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 )
             }
             syncLocalHeldItem()
+            refreshMapSnapshot(lvl)
             syncCloudChunksAround(lvl, cx, cz)
             worldSyncClient.connectSectorRoom(
                 token = sess.token,
@@ -1249,6 +1277,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         } else null
         viewModelScope.launch(Dispatchers.IO) {
             val sess = authManager.ensureGuestSession().getOrNull() ?: return@launch
+            mapManager.saveOnlineExploredMap(sess.userId)
             val res = worldSyncClient.saveMyState(
                 token = sess.token,
                 level = lvl.id.toString(),
@@ -1370,7 +1399,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     fun onHostResume() {
         audioEngine.start()
         val mode = _uiState.value.mode
-        audioEngine.isPaused = (mode == GameScreenMode.CRAFTING || mode == GameScreenMode.STORAGE || mode == GameScreenMode.PAUSED || mode == GameScreenMode.CRT)
+        audioEngine.isPaused = (mode == GameScreenMode.INVENTORY || mode == GameScreenMode.CRAFTING || mode == GameScreenMode.STORAGE || mode == GameScreenMode.PAUSED || mode == GameScreenMode.CRT)
     }
 
     fun onHostPause() {

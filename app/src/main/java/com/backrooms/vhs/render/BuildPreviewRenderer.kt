@@ -77,7 +77,8 @@ class BuildPreviewRenderer {
 
         GLES30.glUseProgram(program)
         GLES30.glUniformMatrix4fv(uViewProj, 1, false, viewProjMatrix, 0)
-        GLES30.glUniform1f(uTime, simTimeSec)
+        val wrappedTime = (simTimeSec % 3600f).let { if (it.isFinite() && it >= 0f) it else 0f }
+        GLES30.glUniform1f(uTime, wrappedTime)
         GLES30.glEnableVertexAttribArray(0)
         GLES30.glEnableVertexAttribArray(1)
 
@@ -111,6 +112,7 @@ class BuildPreviewRenderer {
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
         GLES30.glEnable(GLES30.GL_CULL_FACE)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthMask(true)
         GLES30.glDisable(GLES30.GL_BLEND)
     }
@@ -260,7 +262,7 @@ void main() {
 }
 """
         private const val GHOST_FRAGMENT = """#version 300 es
-precision mediump float;
+precision highp float;
 in vec3 vNormal;
 in float vHeight;
 uniform vec4 uGhostColor;
@@ -268,8 +270,12 @@ uniform highp float uTime;
 out vec4 fragColor;
 void main() {
     float scan = 0.84 + 0.16 * sin(vHeight * 22.0 - uTime * 5.0);
-    float faceShade = 0.72 + 0.28 * abs(normalize(vNormal).y);
-    fragColor = vec4(uGhostColor.rgb * faceShade * scan, uGhostColor.a * scan);
+    float nLen = max(sqrt(max(dot(vNormal, vNormal), 0.0001)), 0.0001);
+    vec3 safeN = vNormal / nLen;
+    float faceShade = 0.72 + 0.28 * abs(safeN.y);
+    vec3 rgb = clamp(uGhostColor.rgb * faceShade * scan, 0.0, 1.0);
+    float a = clamp(uGhostColor.a * scan, 0.0, 1.0);
+    fragColor = vec4(rgb, a);
 }
 """
     }

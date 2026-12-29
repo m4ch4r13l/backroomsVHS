@@ -117,8 +117,8 @@ class BackroomsRenderer(
     private val callbacks: GameRenderCallbacks
 ) : GLSurfaceView.Renderer {
 
-    private val fboWidth = 480
-    private val fboHeight = 270
+    private var fboWidth = 480
+    private var fboHeight = 270
 
     private var fboId = 0
     private var fboColorTexId = 0
@@ -171,6 +171,7 @@ class BackroomsRenderer(
     private var uVhsVignette = 0
     private var uVhsDamage = 0
     private var uVhsTransition = 0
+    private var uVhsTexelSize = -1
 
     // Smoothed VHS post-process state (starts clean/calm)
     private var vhsSmoothedDistortion = 0.0f
@@ -325,11 +326,15 @@ class BackroomsRenderer(
         glAssetsReady = false
         warmupFramesLeft = 2
         initStep = 0
+        fboId = 0
+        fboColorTexId = 0
+        fboDepthRboId = 0
         fboReady = false
         sceneProgram = 0
         flareProgram = 0
         lineProgram = 0
         vhsProgram = 0
+        uVhsTexelSize = -1
         quadVbo = 0
         flareVbo = 0
         highlightVbo = 0
@@ -354,7 +359,40 @@ class BackroomsRenderer(
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         viewportWidth = width.coerceAtLeast(1)
         viewportHeight = height.coerceAtLeast(1)
-        Matrix.perspectiveM(projMatrix, 0, 72f, fboWidth.toFloat() / fboHeight.toFloat(), 0.08f, 52f)
+        Matrix.perspectiveM(projMatrix, 0, 72f, viewportWidth.toFloat() / viewportHeight.toFloat(), 0.08f, 52f)
+        if (glAssetsReady) {
+            recreateVhsFbo(viewportWidth, viewportHeight)
+        }
+    }
+
+    private fun wrappedTimeSec(): Float {
+        val t = simTimeSec % 3600f
+        return if (t.isFinite() && t >= 0f) t else 0f
+    }
+
+    private fun safeUniformFloat(v: Float, min: Float, max: Float, fallback: Float): Float {
+        return if (v.isFinite()) v.coerceIn(min, max) else fallback
+    }
+
+    private fun resetBaseGlState(w: Int, h: Int, clearR: Float, clearG: Float, clearB: Float) {
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(true)
+        GLES30.glColorMask(true, true, true, true)
+        GLES30.glEnable(GLES30.GL_CULL_FACE)
+        GLES30.glCullFace(GLES30.GL_BACK)
+        GLES30.glViewport(0, 0, w, h)
+        GLES30.glClearColor(clearR, clearG, clearB, 1.0f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+    }
+
+    private fun restoreOpaqueDepthState() {
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glDepthMask(true)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glEnable(GLES30.GL_CULL_FACE)
+        GLES30.glColorMask(true, true, true, true)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -362,9 +400,7 @@ class BackroomsRenderer(
         if (!glAssetsReady) {
             // Emit fast clear frames first so Android SurfaceSyncGroup completes in < 20ms.
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
-            GLES30.glClearColor(level.fogR, level.fogG, level.fogB, 1.0f)
-            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+            resetBaseGlState(viewportWidth, viewportHeight, level.fogR, level.fogG, level.fogB)
             if (warmupFramesLeft > 0) {
                 warmupFramesLeft--
                 lastFrameNs = System.nanoTime()
@@ -386,7 +422,7 @@ class BackroomsRenderer(
                     createEntityMesh()
                     createDoorMeshes()
                     buildPreviewRenderer.initGl()
-                    fboReady = createVhsFbo()
+                    recreateVhsFbo(viewportWidth, viewportHeight)
                     initStep = 2
                 }
 
@@ -399,6 +435,10 @@ class BackroomsRenderer(
             lastFrameNs = System.nanoTime()
             return
         }
+
+        // Strict baseline reset on screen framebuffer at start of every frame
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        resetBaseGlState(viewportWidth, viewportHeight, level.fogR, level.fogG, level.fogB)
 
         val now = System.nanoTime()
         val dt = ((now - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
@@ -446,32 +486,43 @@ class BackroomsRenderer(
         }
         lightManager.update(player.x, player.z, simTimeSec, chunkManager.getLoadedChunks(), flareLamps)
 
-        if (fboReady) {
+        val wrappedTime = wrappedTimeSec()
+        val useVhsFbo = fboReady && fboId != 0 && fboColorTexId != 0 && vhsProgram != 0
+        if (useVhsFbo) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
-            GLES30.glViewport(0, 0, fboWidth, fboHeight)
-            GLES30.glClearColor(activeLevel.fogR, activeLevel.fogG, activeLevel.fogB, 1.0f)
-            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+            resetBaseGlState(fboWidth, fboHeight, activeLevel.fogR, activeLevel.fogG, activeLevel.fogB)
             renderScene(activeLevel)
             renderChalkMarks(activeLevel)
-            buildPreviewRenderer.render(viewProjMatrix, simTimeSec, buildMode, buildMode.targetDismantleProp)
+            buildPreviewRenderer.render(viewProjMatrix, wrappedTime, buildMode, buildMode.targetDismantleProp)
+            restoreOpaqueDepthState()
             renderAdditiveFlares()
+            restoreOpaqueDepthState()
             renderFirstPersonViewmodel(activeLevel)
+            restoreOpaqueDepthState()
 
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
+            GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+            GLES30.glDisable(GLES30.GL_BLEND)
+            GLES30.glDisable(GLES30.GL_CULL_FACE)
             GLES30.glDisable(GLES30.GL_DEPTH_TEST)
-            renderVhsPostProcess(dt)
-            GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-        } else {
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glDepthMask(false)
+            GLES30.glColorMask(true, true, true, true)
             GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
             GLES30.glClearColor(activeLevel.fogR, activeLevel.fogG, activeLevel.fogB, 1.0f)
-            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            renderVhsPostProcess(dt, wrappedTime)
+            restoreOpaqueDepthState()
+        } else {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            resetBaseGlState(viewportWidth, viewportHeight, activeLevel.fogR, activeLevel.fogG, activeLevel.fogB)
             renderScene(activeLevel)
             renderChalkMarks(activeLevel)
-            buildPreviewRenderer.render(viewProjMatrix, simTimeSec, buildMode, buildMode.targetDismantleProp)
+            buildPreviewRenderer.render(viewProjMatrix, wrappedTime, buildMode, buildMode.targetDismantleProp)
+            restoreOpaqueDepthState()
             renderAdditiveFlares()
+            restoreOpaqueDepthState()
             renderFirstPersonViewmodel(activeLevel)
+            restoreOpaqueDepthState()
         }
 
         if (simTimeSec - lastHudPostSec > 0.06f) {
@@ -1308,7 +1359,7 @@ class BackroomsRenderer(
         GLES30.glUniform3f(uFogColor, level.fogR, level.fogG, level.fogB)
         GLES30.glUniform1f(uFogDensity, level.fogDensity)
         GLES30.glUniform3f(uAmbientColor, level.ambientR, level.ambientG, level.ambientB)
-        GLES30.glUniform1f(uTime, simTimeSec)
+        GLES30.glUniform1f(uTime, wrappedTimeSec())
         GLES30.glUniform1i(uLightCount, lightManager.activeLightCount)
         GLES30.glUniform4fv(uLightPosRadius, lightManager.maxLights, lightManager.lightPosRadius, 0)
         GLES30.glUniform4fv(uLightColorIntensity, lightManager.maxLights, lightManager.lightColorIntensity, 0)
@@ -1597,11 +1648,8 @@ class BackroomsRenderer(
 
             GLES30.glDisableVertexAttribArray(1); GLES30.glDisableVertexAttribArray(0)
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
-            GLES30.glEnable(GLES30.GL_CULL_FACE)
-            GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-            GLES30.glDepthMask(true)
-            GLES30.glDisable(GLES30.GL_BLEND)
         }
+        restoreOpaqueDepthState()
     }
 
     /**
@@ -1671,7 +1719,7 @@ class BackroomsRenderer(
         GLES30.glDisable(GLES30.GL_BLEND)
     }
 
-    private fun renderVhsPostProcess(dt: Float) {
+    private fun renderVhsPostProcess(dt: Float, wrappedTime: Float) {
         val level0Zone = chunkManager.getChunkZoneAt(player.x, player.z)
         val nearStableLamp = mapManager.isNearSafeLamp(chunkManager.currentLevel, player.x, player.z, 16.0f)
         val entityDist = if (isTitleMode || isCreativeMode) 999f else entity.distanceTo(player.x, player.z)
@@ -1751,14 +1799,18 @@ class BackroomsRenderer(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboColorTexId)
         GLES30.glUniform1i(uVhsTex, 0)
-        GLES30.glUniform1f(uVhsTime, simTimeSec)
-        GLES30.glUniform1f(uVhsDistortion, vhsSmoothedDistortion)
-        GLES30.glUniform1f(uVhsGrain, vhsSmoothedGrain)
-        GLES30.glUniform1f(uVhsScanline, vhsSmoothedScanline)
-        GLES30.glUniform1f(uVhsChroma, vhsSmoothedChroma)
-        GLES30.glUniform1f(uVhsVignette, vhsSmoothedVignette)
-        GLES30.glUniform1f(uVhsDamage, player.damageFlash)
-        GLES30.glUniform1f(uVhsTransition, finalNoise)
+        GLES30.glUniform1f(uVhsTime, wrappedTime)
+        GLES30.glUniform1f(uVhsDistortion, safeUniformFloat(vhsSmoothedDistortion, 0f, 1f, 0f))
+        GLES30.glUniform1f(uVhsGrain, safeUniformFloat(vhsSmoothedGrain, 0f, 0.24f, 0.02f))
+        GLES30.glUniform1f(uVhsScanline, safeUniformFloat(vhsSmoothedScanline, 0f, 0.25f, 0.04f))
+        GLES30.glUniform1f(uVhsChroma, safeUniformFloat(vhsSmoothedChroma, 0f, 0.0046f, 0.0004f))
+        GLES30.glUniform1f(uVhsVignette, safeUniformFloat(vhsSmoothedVignette, 0f, 0.60f, 0.14f))
+        GLES30.glUniform1f(uVhsDamage, safeUniformFloat(player.damageFlash, 0f, 1f, 0f))
+        GLES30.glUniform1f(uVhsTransition, safeUniformFloat(finalNoise, 0f, 1f, 0f))
+        if (uVhsTexelSize >= 0) {
+            val scale = max(1.0f, minOf(fboWidth / 240.0f, fboHeight / 135.0f))
+            GLES30.glUniform2f(uVhsTexelSize, scale / fboWidth.coerceAtLeast(1), scale / fboHeight.coerceAtLeast(1))
+        }
 
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, quadVbo)
         GLES30.glEnableVertexAttribArray(0); GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 16, 0)
@@ -1798,24 +1850,88 @@ class BackroomsRenderer(
         }
     }
 
-    private fun createVhsFbo(): Boolean {
-        val fbos = IntArray(1); GLES30.glGenFramebuffers(1, fbos, 0); fboId = fbos[0]
+    private fun destroyVhsFbo() {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        if (fboDepthRboId != 0) {
+            GLES30.glDeleteRenderbuffers(1, intArrayOf(fboDepthRboId), 0)
+            fboDepthRboId = 0
+        }
+        if (fboColorTexId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(fboColorTexId), 0)
+            fboColorTexId = 0
+        }
+        if (fboId != 0) {
+            GLES30.glDeleteFramebuffers(1, intArrayOf(fboId), 0)
+            fboId = 0
+        }
+        fboReady = false
+    }
+
+    private fun recreateVhsFbo(width: Int, height: Int) {
+        destroyVhsFbo()
+        fboReady = createVhsFbo(width, height)
+    }
+
+    private fun createVhsFbo(targetW: Int, targetH: Int): Boolean {
+        if (vhsProgram == 0) {
+            android.util.Log.w("BackroomsRenderer", "VHS shader unavailable; rendering directly to screen 0")
+            return false
+        }
+        val maxTex = IntArray(1)
+        val maxRbo = IntArray(1)
+        GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTex, 0)
+        GLES30.glGetIntegerv(GLES30.GL_MAX_RENDERBUFFER_SIZE, maxRbo, 0)
+        val limit = minOf(maxTex[0].coerceAtLeast(1), maxRbo[0].coerceAtLeast(1))
+        val w = targetW.coerceIn(1, limit)
+        val h = targetH.coerceIn(1, limit)
+        fboWidth = w
+        fboHeight = h
+
+        val fbos = IntArray(1)
+        GLES30.glGenFramebuffers(1, fbos, 0)
+        fboId = fbos[0]
+        if (fboId == 0) {
+            destroyVhsFbo()
+            return false
+        }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
-        val texs = IntArray(1); GLES30.glGenTextures(1, texs, 0); fboColorTexId = texs[0]
+
+        val texs = IntArray(1)
+        GLES30.glGenTextures(1, texs, 0)
+        fboColorTexId = texs[0]
+        if (fboColorTexId == 0) {
+            destroyVhsFbo()
+            return false
+        }
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboColorTexId)
-        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, fboWidth, fboHeight, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w, h, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, fboColorTexId, 0)
-        val rbos = IntArray(1); GLES30.glGenRenderbuffers(1, rbos, 0); fboDepthRboId = rbos[0]
+
+        val rbos = IntArray(1)
+        GLES30.glGenRenderbuffers(1, rbos, 0)
+        fboDepthRboId = rbos[0]
+        if (fboDepthRboId == 0) {
+            destroyVhsFbo()
+            return false
+        }
         GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, fboDepthRboId)
-        GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT16, fboWidth, fboHeight)
+        GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT16, w, h)
         GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_RENDERBUFFER, fboDepthRboId)
-        val ok = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE
+
+        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, 0)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        return ok
+        if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            android.util.Log.e("BackroomsRenderer", "VHS FBO incomplete (status=0x${Integer.toHexString(status)}) for ${w}x${h}; falling back to screen 0")
+            destroyVhsFbo()
+            return false
+        }
+        return true
     }
 
     private fun createFullscreenQuad() {
@@ -1908,5 +2024,6 @@ class BackroomsRenderer(
         uVhsVignette = GLES30.glGetUniformLocation(vhsProgram, "uVignette")
         uVhsDamage = GLES30.glGetUniformLocation(vhsProgram, "uDamageFlash")
         uVhsTransition = GLES30.glGetUniformLocation(vhsProgram, "uTransitionNoise")
+        uVhsTexelSize = GLES30.glGetUniformLocation(vhsProgram, "uTexelSize")
     }
 }

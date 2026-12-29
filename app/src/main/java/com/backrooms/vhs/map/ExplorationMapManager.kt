@@ -143,6 +143,35 @@ class ExplorationMapManager(private val context: Context) {
         mapVersion++
     }
 
+    /**
+     * Guarda únicamente las celdas exploradas y marcas manuales del modo Online
+     * separadas por usuario (las estructuras, puertas y cajas siempre vienen de la nube).
+     */
+    fun saveOnlineExploredMap(userId: String) {
+        if (userId.isBlank()) return
+        val key = "online_map_$userId"
+        val snapshot = try {
+            serializeOnlineExplored().toString()
+        } catch (_: Throwable) {
+            return
+        }
+        ioExecutor.execute {
+            prefs.edit().putString(key, snapshot).apply()
+        }
+    }
+
+    fun loadOnlineExploredMap(userId: String) {
+        if (userId.isBlank()) return
+        val raw = prefs.getString("online_map_$userId", null) ?: return
+        try {
+            val root = JSONObject(raw)
+            deserialize(root)
+            mapVersion++
+        } catch (_: Throwable) {
+            // Ignorar caché corrupto sin afectar la entrada Online
+        }
+    }
+
     private fun clearAll() {
         for (lvl in LevelType.entries) {
             visitedByLevel[lvl]?.clear()
@@ -228,16 +257,24 @@ class ExplorationMapManager(private val context: Context) {
             val gz = Chunk.worldToCellCoord(record.z)
             when (record.type) {
                 PropType.STABLE_LAMP -> markersByLevel[record.level]?.let { mList ->
-                    if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BASE, "REFUGIO", true))
+                    synchronized(mList) {
+                        if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BASE, "REFUGIO", true))
+                    }
                 }
                 PropType.MAP_BEACON -> markersByLevel[record.level]?.let { mList ->
-                    if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BEACON, "BALIZA", true))
+                    synchronized(mList) {
+                        if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BEACON, "BALIZA", true))
+                    }
                 }
                 PropType.CRT_DESK -> markersByLevel[record.level]?.let { mList ->
-                    if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BASE, "CRT", true))
+                    synchronized(mList) {
+                        if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BASE, "CRT", true))
+                    }
                 }
                 PropType.COT_BED -> markersByLevel[record.level]?.let { mList ->
-                    if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BASE, "CATRE", true))
+                    synchronized(mList) {
+                        if (mList.none { it.id == record.id }) mList.add(MapMarker(record.id, record.level, gx, gz, MarkerKind.BASE, "CATRE", true))
+                    }
                 }
                 else -> Unit
             }
@@ -611,6 +648,85 @@ class ExplorationMapManager(private val context: Context) {
     }
 
     private fun prefKey(seed: Long): String = "seed_$seed"
+
+    private fun serializeOnlineExplored(): JSONObject {
+        val root = JSONObject()
+        val levelsObj = JSONObject()
+        for (lvl in LevelType.entries) {
+            val lObj = JSONObject()
+            val visitedArr = JSONArray()
+            val visited = visitedByLevel[lvl]?.values
+            if (visited != null) {
+                for (c in visited) {
+                    val arr = JSONArray()
+                    arr.put(c.gx); arr.put(c.gz)
+                    arr.put(c.north.ordinal); arr.put(c.south.ordinal); arr.put(c.east.ordinal); arr.put(c.west.ordinal)
+                    arr.put(c.zoneType.ordinal)
+                    arr.put(if (c.isDark) 1 else 0)
+                    arr.put(if (c.hasTransition) 1 else 0)
+                    arr.put(if (c.hasDoor) 1 else 0)
+                    arr.put(if (c.hasSupply) 1 else 0)
+                    visitedArr.put(arr)
+                }
+            }
+            lObj.put("v", visitedArr)
+
+            val markersArr = JSONArray()
+            for (m in getMarkers(lvl)) {
+                if (m.isPhysicalBeacon) continue
+                val mo = JSONObject()
+                mo.put("id", m.id); mo.put("gx", m.gx); mo.put("gz", m.gz)
+                mo.put("k", m.kind.ordinal); mo.put("l", m.label); mo.put("b", false)
+                markersArr.put(mo)
+            }
+            lObj.put("m", markersArr)
+
+            val chalkArr = JSONArray()
+            for (cm in getChalkMarks(lvl)) {
+                val co = JSONObject()
+                co.put("id", cm.id); co.put("x", cm.x.toDouble()); co.put("y", cm.y.toDouble())
+                co.put("z", cm.z.toDouble()); co.put("yaw", cm.yawRad.toDouble()); co.put("w", cm.onWall)
+                chalkArr.put(co)
+            }
+            lObj.put("cm", chalkArr)
+
+            val stickersArr = JSONArray()
+            for (st in getStickers(lvl)) {
+                val so = JSONObject()
+                so.put("id", st.id)
+                so.put("x", ((st.worldX * 100f).roundToInt() / 100.0))
+                so.put("z", ((st.worldZ * 100f).roundToInt() / 100.0))
+                so.put("ic", st.iconType.name)
+                so.put("c", st.color.name)
+                if (!st.label.isNullOrBlank()) {
+                    so.put("l", st.label)
+                }
+                stickersArr.put(so)
+            }
+            lObj.put("st", stickersArr)
+
+            val strokesArr = JSONArray()
+            for (sk in getStrokes(lvl)) {
+                if (sk.points.size < 2) continue
+                val ko = JSONObject()
+                ko.put("id", sk.id)
+                ko.put("c", sk.color.name)
+                ko.put("w", ((sk.strokeWidth * 10f).roundToInt() / 10.0))
+                val ptsArr = JSONArray()
+                for (pt in sk.points) {
+                    ptsArr.put((pt.x * 100f).roundToInt() / 100.0)
+                    ptsArr.put((pt.z * 100f).roundToInt() / 100.0)
+                }
+                ko.put("p", ptsArr)
+                strokesArr.put(ko)
+            }
+            lObj.put("sk", strokesArr)
+
+            levelsObj.put(lvl.id.toString(), lObj)
+        }
+        root.put("levels", levelsObj)
+        return root
+    }
 
     private fun serialize(): JSONObject {
         val root = JSONObject()
