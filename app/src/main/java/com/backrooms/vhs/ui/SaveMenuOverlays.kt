@@ -125,6 +125,21 @@ fun MainMenuOverlay(
             }
         }
 
+        uiState.toastMessage?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.labelSmall,
+                color = VhsColors.AmberWarn,
+                maxLines = 2,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 64.dp, vertical = 4.dp)
+                    .background(VhsColors.BgVoid.copy(alpha = 0.90f), RoundedCornerShape(4.dp))
+                    .border(1.dp, VhsColors.AmberWarn.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+
         // Main menu panel anchored cleanly left over live Level 0 camera
         Column(
             modifier = Modifier
@@ -256,6 +271,7 @@ fun MainMenuOverlay(
                 ) {
                     OutlinedButton(
                         onClick = onEnterCloudOnline,
+                        enabled = !uiState.account.isBusy,
                         shape = RoundedCornerShape(4.dp),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                         modifier = Modifier
@@ -264,7 +280,7 @@ fun MainMenuOverlay(
                             .testTag("menu_cloud_online_btn")
                     ) {
                         Text(
-                            text = "MODO ONLINE",
+                            text = if (uiState.account.isBusy) "CARGANDO..." else "MODO ONLINE",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = VhsColors.GlitchMint,
                             maxLines = 1
@@ -289,6 +305,14 @@ fun MainMenuOverlay(
                             )
                         }
                     }
+                }
+                uiState.account.statusNote?.let { note ->
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        color = VhsColors.AmberWarn,
+                        maxLines = 3
+                    )
                 }
             }
         }

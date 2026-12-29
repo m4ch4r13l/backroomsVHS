@@ -1157,15 +1157,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     }
 
     fun enterCloudOnlineMode() {
+        if (_uiState.value.account.isBusy) return
         viewModelScope.launch {
+            authManager.setBusy(true, "Conectando con el servidor...")
             val sess = authManager.ensureGuestSession().getOrElse {
-                showToast(it.message ?: "Error al iniciar sesión Online")
+                val msg = it.message ?: "Error al iniciar sesión Online"
+                authManager.setBusy(false, msg)
+                showToast(msg)
                 return@launch
             }
             val cloudState = authManager.fetchCloudState().getOrElse {
-                showToast(it.message ?: "No se pudo descargar estado de la nube")
+                val msg = it.message ?: "No se pudo descargar estado de la nube"
+                authManager.setBusy(false, msg)
+                showToast(msg)
                 return@launch
             }
+            authManager.setBusy(false, null)
             val lvl = LevelType.entries.firstOrNull { it.id.toString() == cloudState.currentLevel }
                 ?: LevelType.LEVEL_0
             buildMode.exit()

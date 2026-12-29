@@ -120,7 +120,7 @@ class CloudflareSyncClient(
                     )
                 }
             } catch (e: Exception) {
-                fallback.createGuestSession(displayName)
+                Result.failure(Exception("Sin conexión con Cloudflare: ${e.message ?: "verifica tu internet"}"))
             }
         }
 
@@ -176,7 +176,7 @@ class CloudflareSyncClient(
                     Result.success(parsePlayerState(JSONObject(raw)))
                 }
             } catch (e: Exception) {
-                fallback.fetchMyState(token)
+                Result.failure(Exception("Sin conexión con Cloudflare: ${e.message ?: "verifica tu internet"}"))
             }
         }
 

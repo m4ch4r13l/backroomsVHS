@@ -77,10 +77,14 @@ class AuthManager(
      */
     suspend fun ensureGuestSession(preferredName: String = ""): Result<AccountSession> {
         val current = _session.value
-        if (current.token.isNotBlank() && current.userId.isNotBlank()) {
+        val isLocalPoisoned = syncClient.isRemoteConfigured && current.token == "local-guest-token"
+        if (!isLocalPoisoned && current.token.isNotBlank() && current.userId.isNotBlank()) {
             return Result.success(current)
         }
-        _session.value = current.copy(isBusy = true, statusNote = null)
+        if (isLocalPoisoned) {
+            clearSession()
+        }
+        _session.value = _session.value.copy(isBusy = true, statusNote = null)
         val result = syncClient.createGuestSession(preferredName)
         return result.fold(
             onSuccess = { auth ->
@@ -92,6 +96,20 @@ class AuthManager(
                 Result.failure(err)
             }
         )
+    }
+
+    fun setBusy(busy: Boolean, statusNote: String? = _session.value.statusNote) {
+        _session.value = _session.value.copy(isBusy = busy, statusNote = statusNote)
+    }
+
+    fun clearSession() {
+        prefs.edit()
+            .remove(KEY_USER_ID)
+            .remove(KEY_TOKEN)
+            .remove(KEY_DISPLAY_NAME)
+            .remove(KEY_IS_LINKED)
+            .apply()
+        _session.value = AccountSession(isRemoteBackend = syncClient.isRemoteConfigured)
     }
 
     /**
@@ -159,7 +177,17 @@ class AuthManager(
      */
     suspend fun fetchCloudState(): Result<ServerPlayerState> {
         val active = ensureGuestSession().getOrElse { return Result.failure(it) }
-        return syncClient.fetchMyState(active.token)
+        val res = syncClient.fetchMyState(active.token)
+        if (res.isFailure) {
+            val msg = res.exceptionOrNull()?.message.orEmpty()
+            // Si la sesión local de invitado expiró o fue rechazada, reintentar creando una nueva
+            if (!active.isLinked && (msg.contains("401") || msg.contains("404") || msg.contains("Sesión") || msg.contains("no encontrado"))) {
+                clearSession()
+                val renewed = ensureGuestSession().getOrElse { return Result.failure(it) }
+                return syncClient.fetchMyState(renewed.token)
+            }
+        }
+        return res
     }
 
     fun clearStatusNote() {
