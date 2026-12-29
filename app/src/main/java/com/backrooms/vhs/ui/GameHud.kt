@@ -454,8 +454,13 @@ fun ActiveGameHud(
                     HudMiniBar("BAT", hud.battery / 100f, VhsColors.AmberWarn)
                 }
 
-                // Compact Multiplayer badge + Active speaker indicator pills
-                if (mp.role != com.backrooms.vhs.network.NetworkRole.NONE) {
+                // Compact Multiplayer / Online badge + Voice & Radio controls
+                if (mp.role != com.backrooms.vhs.network.NetworkRole.NONE || mp.isCloudSectorActive) {
+                    val badgeText = when {
+                        mp.isCloudSectorActive -> "ONLINE ${mp.peerCount}"
+                        mp.role == com.backrooms.vhs.network.NetworkRole.HOST -> "HOST ${mp.peerCount}/${mp.maxPlayers}"
+                        else -> "LAN ${mp.peerCount}/${mp.maxPlayers}"
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -471,7 +476,7 @@ fun ActiveGameHud(
                                 .background(BackroomsUiTheme.AccentMint, CircleShape)
                         )
                         Text(
-                            text = "${if (mp.role == com.backrooms.vhs.network.NetworkRole.HOST) "HOST" else "LAN"} ${mp.peerCount}/${mp.maxPlayers}",
+                            text = badgeText,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                             color = BackroomsUiTheme.AccentMint
                         )

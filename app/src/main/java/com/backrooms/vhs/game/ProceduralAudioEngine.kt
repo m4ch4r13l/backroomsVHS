@@ -43,6 +43,9 @@ class ProceduralAudioEngine {
     var isPaused = true
 
     @Volatile
+    var voiceDucking = false
+
+    @Volatile
     private var burstType = 0 // 1=pickup/dismantle, 2=craft, 3=damage, 4=noclip
 
     @Volatile
@@ -152,7 +155,8 @@ class ProceduralAudioEngine {
 
         while (running) {
             val active = enabled && !isPaused
-            val vol = masterVolume.coerceIn(0f, 1f)
+            val duckFactor = if (voiceDucking) 0.58f else 1.0f
+            val vol = (masterVolume * duckFactor).coerceIn(0f, 1f)
             val humFreq = baseHumFreq.toDouble()
             val stat = staticIntensity.coerceIn(0f, 1f)
             val prox = entityProximity.coerceIn(0f, 1f)

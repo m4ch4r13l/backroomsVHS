@@ -61,7 +61,8 @@ data class MultiplayerUiSnapshot(
     val localSpeaking: Boolean = false,
     val radioPttHeld: Boolean = false,
     val radioChannel: Int = 1,
-    val activeSpeakers: List<ActiveSpeakerInfo> = emptyList()
+    val activeSpeakers: List<ActiveSpeakerInfo> = emptyList(),
+    val isCloudSectorActive: Boolean = false
 )
 
 /**
@@ -130,9 +131,17 @@ class MultiplayerSessionManager(
     val isHostOrOffline: Boolean
         get() = _uiState.value.role != NetworkRole.CLIENT
 
+    @Volatile private var externalVoiceSender: ((pcm: ByteArray, isRadio: Boolean, channel: Int, seq: Int) -> Unit)? = null
+    @Volatile private var externalSessionActive: Boolean = false
+
     val voiceManager = ProximityVoiceManager(
         onSendVoiceFrame = { pcm, isRadio, channel, seq ->
-            handleOutgoingVoice(pcm, isRadio, channel, seq)
+            val ext = externalVoiceSender
+            if (ext != null && externalSessionActive) {
+                ext(pcm, isRadio, channel, seq)
+            } else {
+                handleOutgoingVoice(pcm, isRadio, channel, seq)
+            }
         },
         onLocalVoiceActivity = { talking, isRadio ->
             _uiState.update { it.copy(localSpeaking = talking, radioPttHeld = isRadio && talking) }
@@ -141,6 +150,43 @@ class MultiplayerSessionManager(
             }
         }
     )
+
+    fun startExternalVoiceSession(
+        sender: (pcm: ByteArray, isRadio: Boolean, channel: Int, seq: Int) -> Unit
+    ) {
+        externalVoiceSender = sender
+        externalSessionActive = true
+        voiceManager.start(_uiState.value.hasMicPermission)
+        _uiState.update { it.copy(isCloudSectorActive = true) }
+    }
+
+    fun stopExternalVoiceSession() {
+        externalSessionActive = false
+        externalVoiceSender = null
+        if (!isSessionActive) {
+            voiceManager.stop()
+        }
+        _uiState.update {
+            it.copy(
+                isCloudSectorActive = false,
+                localSpeaking = false,
+                radioPttHeld = false,
+                activeSpeakers = if (isSessionActive) it.activeSpeakers else emptyList(),
+                peerCount = if (isSessionActive) it.peerCount else 1
+            )
+        }
+    }
+
+    fun updateCloudVoiceUi(peerCount: Int, activeSpeakers: List<ActiveSpeakerInfo>) {
+        if (!externalSessionActive) return
+        _uiState.update {
+            it.copy(
+                isCloudSectorActive = true,
+                peerCount = peerCount.coerceAtLeast(1),
+                activeSpeakers = activeSpeakers
+            )
+        }
+    }
 
     // --- Room Lifecycle ---
 
@@ -280,7 +326,7 @@ class MultiplayerSessionManager(
 
     fun setMicPermissionGranted(granted: Boolean) {
         _uiState.update { it.copy(hasMicPermission = granted) }
-        if (granted && isSessionActive) {
+        if (granted && (isSessionActive || externalSessionActive)) {
             voiceManager.ensureCaptureStarted(true)
         }
     }

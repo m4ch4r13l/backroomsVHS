@@ -6,12 +6,16 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
@@ -45,10 +49,69 @@ class ProximityVoiceManager(
         const val SAMPLE_RATE = 16000
         const val FRAME_SAMPLES = 480 // 30 ms at 16 kHz
         const val FRAME_BYTES = FRAME_SAMPLES * 2
-        const val FULL_VOL_DIST = 4.0f
-        const val MAX_HEAR_DIST = 18.0f
-        private const val VAD_RMS_THRESHOLD = 0.018f
-        private const val VAD_HANGOVER_FRAMES = 8 // ~240 ms hold after voice drops
+        const val FULL_VOL_DIST = 6.0f
+        const val MAX_HEAR_DIST = 24.0f
+        private const val VAD_RMS_THRESHOLD = 0.009f
+        private const val VAD_HANGOVER_FRAMES = 10 // ~300 ms hold after voice drops
+        private const val CAPTURE_PREAMP_GAIN = 2.8f
+        private const val PLAYBACK_PROX_GAIN = 2.4f
+        private const val PLAYBACK_RADIO_GAIN = 2.2f
+
+        /**
+         * Encodes 16-bit little-endian PCM mono into 8-bit ITU-T G.711 mu-law (2x smaller)
+         * for low-latency WebSocket voice relay in Online mode.
+         */
+        fun encodeMuLaw(pcmBytes: ByteArray): ByteArray {
+            val count = pcmBytes.size / 2
+            val out = ByteArray(count)
+            for (i in 0 until count) {
+                val lo = pcmBytes[i * 2].toInt() and 0xFF
+                val hi = pcmBytes[i * 2 + 1].toInt()
+                val sample = ((hi shl 8) or lo).toShort().toInt()
+                out[i] = linearToMuLaw(sample)
+            }
+            return out
+        }
+
+        /**
+         * Decodes 8-bit mu-law back into 16-bit little-endian PCM mono.
+         */
+        fun decodeMuLaw(muLaw: ByteArray): ByteArray {
+            val out = ByteArray(muLaw.size * 2)
+            for (i in muLaw.indices) {
+                val sample = muLawToLinear(muLaw[i])
+                out[i * 2] = (sample and 0xFF).toByte()
+                out[i * 2 + 1] = ((sample ushr 8) and 0xFF).toByte()
+            }
+            return out
+        }
+
+        private fun linearToMuLaw(sampleIn: Int): Byte {
+            val bias = 0x84
+            val clip = 32635
+            val sign = if (sampleIn < 0) 0x80 else 0
+            var sample = if (sampleIn < 0) -sampleIn else sampleIn
+            if (sample > clip) sample = clip
+            sample += bias
+            var exponent = 7
+            var expMask = 0x4000
+            while (exponent > 0 && (sample and expMask) == 0) {
+                exponent--
+                expMask = expMask ushr 1
+            }
+            val mantissa = (sample shr (exponent + 3)) and 0x0F
+            return (sign or (exponent shl 4) or mantissa).inv().toByte()
+        }
+
+        private fun muLawToLinear(uVal: Byte): Int {
+            val inv = uVal.toInt().inv() and 0xFF
+            val sign = inv and 0x80
+            val exponent = (inv and 0x70) shr 4
+            val mantissa = inv and 0x0F
+            var sample = ((mantissa shl 3) + 0x84) shl exponent
+            sample -= 0x84
+            return if (sign != 0) -sample else sample
+        }
     }
 
     private val running = AtomicBoolean(false)
@@ -69,6 +132,9 @@ class ProximityVoiceManager(
     private var playThread: Thread? = null
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
+    private var agc: AutomaticGainControl? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
 
     private class SpeakerQueue(
         val id: String,
@@ -129,6 +195,12 @@ class ProximityVoiceManager(
 
         try { recordThread?.interrupt() } catch (_: Throwable) {}
         recordThread = null
+        try { agc?.release() } catch (_: Throwable) {}
+        agc = null
+        try { noiseSuppressor?.release() } catch (_: Throwable) {}
+        noiseSuppressor = null
+        try { echoCanceler?.release() } catch (_: Throwable) {}
+        echoCanceler = null
         try {
             audioRecord?.stop()
             audioRecord?.release()
@@ -226,31 +298,63 @@ class ProximityVoiceManager(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(FRAME_BYTES * 2)
 
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf
-            )
-        } catch (_: Throwable) {
-            return
+        // Prefer VOICE_RECOGNITION / MIC over VOICE_COMMUNICATION to avoid aggressive VoIP
+        // speaker attenuation on Android handsets while keeping clean speech pickup.
+        val sourceOrder = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        )
+        var recorder: AudioRecord? = null
+        for (src in sourceOrder) {
+            val candidate = try {
+                AudioRecord(
+                    src,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf
+                )
+            } catch (_: Throwable) {
+                null
+            }
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                recorder = candidate
+                break
+            } else {
+                try { candidate?.release() } catch (_: Throwable) {}
+            }
         }
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            try { recorder.release() } catch (_: Throwable) {}
-            return
-        }
-        audioRecord = recorder
+        val activeRecorder = recorder ?: return
+        audioRecord = activeRecorder
+
+        val sessionId = activeRecorder.audioSessionId
+        try {
+            if (AutomaticGainControl.isAvailable()) {
+                agc = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+            }
+        } catch (_: Throwable) {}
+        try {
+            if (NoiseSuppressor.isAvailable()) {
+                noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+            }
+        } catch (_: Throwable) {}
+        try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+            }
+        } catch (_: Throwable) {}
 
         val thread = Thread({
             val pcmBuf = ByteArray(FRAME_BYTES)
+            var hpPrevX = 0f
+            var hpPrevY = 0f
             try {
-                recorder.startRecording()
+                activeRecorder.startRecording()
                 var prevTalking = false
                 var prevRadio = false
                 while (running.get()) {
-                    val read = recorder.read(pcmBuf, 0, FRAME_BYTES)
+                    val read = activeRecorder.read(pcmBuf, 0, FRAME_BYTES)
                     if (read <= 0) continue
 
                     val pttActive = radioPttHeld && hasRadioItem
@@ -265,7 +369,7 @@ class ProximityVoiceManager(
                         continue
                     }
 
-                    // Voice activity RMS gate for toggle mic; PTT transmits directly when held.
+                    // Voice activity RMS gate evaluated on raw signal with sensitive speech threshold.
                     val rms = computeRmsNormalized(pcmBuf, read)
                     val transmitting = if (pttActive) {
                         true
@@ -288,9 +392,25 @@ class ProximityVoiceManager(
                     }
 
                     if (transmitting) {
+                        // Gentle high-pass (~100 Hz) + software speech preamp + soft limiter
+                        val boosted = ByteArray(read)
+                        var i = 0
+                        while (i + 1 < read) {
+                            val lo = pcmBuf[i].toInt() and 0xFF
+                            val hi = pcmBuf[i + 1].toInt()
+                            val raw = ((hi shl 8) or lo).toShort() / 32768f
+                            val hp = 0.94f * (hpPrevY + raw - hpPrevX)
+                            hpPrevX = raw
+                            hpPrevY = hp
+                            val driven = hp * CAPTURE_PREAMP_GAIN
+                            val limited = (driven / (1f + abs(driven) * 0.55f)).coerceIn(-0.98f, 0.98f)
+                            val s = (limited * 32767f).toInt().toShort().toInt()
+                            boosted[i] = (s and 0xFF).toByte()
+                            boosted[i + 1] = ((s ushr 8) and 0xFF).toByte()
+                            i += 2
+                        }
                         val seq = (sequence++) and 0xFFFF
-                        val payload = if (read == FRAME_BYTES) pcmBuf.copyOf() else pcmBuf.copyOf(read)
-                        onSendVoiceFrame(payload, pttActive, radioChannel, seq)
+                        onSendVoiceFrame(boosted, pttActive, radioChannel, seq)
                     }
                 }
             } catch (_: Throwable) {
@@ -330,6 +450,9 @@ class ProximityVoiceManager(
         } catch (_: Throwable) {
             return
         }
+        try {
+            track.setVolume(AudioTrack.getMaxVolume())
+        } catch (_: Throwable) {}
         audioTrack = track
 
         val thread = Thread({
@@ -395,16 +518,16 @@ class ProximityVoiceManager(
                 q.hpPrevY = hp
                 val lp = q.lpPrevY + 0.42f * (hp - q.lpPrevY)
                 q.lpPrevY = lp
-                // Soft clipping drive for authentic walkie-talkie crunch
-                val driven = lp * 1.9f
-                val clipped = driven / (1f + abs(driven) * 0.85f)
+                // Soft clipping drive for authentic loud walkie-talkie crunch
+                val driven = lp * PLAYBACK_RADIO_GAIN
+                val clipped = driven / (1f + abs(driven) * 0.65f)
                 val noise = (rng.nextFloat() * 2f - 1f) * staticLevel
-                val sample = (clipped * 0.82f + noise).coerceIn(-0.98f, 0.98f)
+                val sample = (clipped * 0.94f + noise).coerceIn(-0.98f, 0.98f)
                 mixLeft[i] += sample
                 mixRight[i] += sample
             }
         } else {
-            // 3D Proximity Voice: 0–4m = 100%, 4–18m quadratic fade to 0%, stereo pan via local yaw.
+            // 3D Proximity Voice: 0–6m = 100%, 6–24m gentle falloff (pow 1.2), presence boost + soft limiter.
             if (frame.levelId != listenerLevelId) return
             val dx = frame.x - listenerX
             val dz = frame.z - listenerZ
@@ -415,20 +538,23 @@ class ProximityVoiceManager(
                 1.0f
             } else {
                 val t = ((dist - FULL_VOL_DIST) / (MAX_HEAR_DIST - FULL_VOL_DIST)).coerceIn(0f, 1f)
-                (1f - t) * (1f - t) // smooth quadratic falloff
+                (1f - t).toDouble().pow(1.2).toFloat()
             }
 
             // Right vector of local player camera: (cos yaw, sin yaw)
             val rx = cos(listenerYawRad)
             val rz = sin(listenerYawRad)
-            val panDot = if (dist > 0.2f) ((dx * rx + dz * rz) / dist).coerceIn(-1f, 1f) else 0f
-            val leftVol = gain * ((1f - panDot * 0.65f).coerceIn(0.25f, 1.0f))
-            val rightVol = gain * ((1f + panDot * 0.65f).coerceIn(0.25f, 1.0f))
+            val panDot = if (dist > 0.25f) ((dx * rx + dz * rz) / dist).coerceIn(-1f, 1f) else 0f
+            // Gentler stereo pan keeps voices audible in both ears on phone speakers
+            val leftVol = gain * ((1f - panDot * 0.45f).coerceIn(0.45f, 1.0f))
+            val rightVol = gain * ((1f + panDot * 0.45f).coerceIn(0.45f, 1.0f))
 
             for (i in 0 until FRAME_SAMPLES) {
-                val s = (frame.samples[i] / 32768f)
-                mixLeft[i] += s * leftVol
-                mixRight[i] += s * rightVol
+                val raw = frame.samples[i] / 32768f
+                val boosted = raw * PLAYBACK_PROX_GAIN
+                val clean = (boosted / (1f + abs(boosted) * 0.65f)).coerceIn(-0.98f, 0.98f)
+                mixLeft[i] += clean * leftVol
+                mixRight[i] += clean * rightVol
             }
         }
     }

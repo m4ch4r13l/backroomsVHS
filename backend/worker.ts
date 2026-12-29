@@ -1244,15 +1244,46 @@ export class SectorRoom {
 
     server.addEventListener("message", (event) => {
       try {
-        const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
+        const raw = String(event.data);
+        if (raw.length > 4096) return;
+        const msg = JSON.parse(raw) as Record<string, unknown>;
         const msgType = String(msg.type ?? "");
-        if (msgType === "pose") {
+        if (msgType === "ping") {
+          server.send(JSON.stringify({ type: "pong" }));
+        } else if (msgType === "pose") {
           meta.lastPose = msg;
           this.broadcast({ ...msg, userId, displayName }, server);
         } else if (msgType === "entity_state") {
           this.entityState = msg;
           this.broadcast({ ...msg, from: userId }, server);
         } else if (msgType === "voice_event" || msgType === "radio_event") {
+          this.broadcast({ ...msg, userId, displayName }, server);
+        } else if (msgType === "voice_frame") {
+          const data = typeof msg.data === "string" ? msg.data : "";
+          if (data.length > 0 && data.length <= 1600) {
+            this.broadcast(
+              {
+                type: "voice_frame",
+                userId,
+                displayName,
+                levelId: Number(msg.levelId ?? 0),
+                x: Number(msg.x ?? 0),
+                z: Number(msg.z ?? 0),
+                isRadio: Boolean(msg.isRadio),
+                channel: Number(msg.channel ?? 1),
+                inAnomaly: Boolean(msg.inAnomaly),
+                seq: Number(msg.seq ?? 0),
+                data,
+              },
+              server
+            );
+          }
+        } else if (
+          msgType === "structure_placed" ||
+          msgType === "structure_removed" ||
+          msgType === "door_state" ||
+          msgType === "container_looted"
+        ) {
           this.broadcast({ ...msg, userId, displayName }, server);
         }
       } catch {

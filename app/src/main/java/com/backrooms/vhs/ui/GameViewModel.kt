@@ -52,9 +52,11 @@ import com.backrooms.vhs.world.WorldProp
 import android.content.Context
 import com.backrooms.vhs.auth.AccountSession
 import com.backrooms.vhs.auth.AuthManager
+import com.backrooms.vhs.audio.ActiveSpeakerInfo
+import com.backrooms.vhs.network.CloudOnlineCallbacks
+import com.backrooms.vhs.network.CloudOnlineSession
 import com.backrooms.vhs.network.CloudRespawnBase
 import com.backrooms.vhs.network.InventoryActionIntent
-import com.backrooms.vhs.network.SectorRoomListener
 import com.backrooms.vhs.network.WorldSyncClient
 import com.backrooms.vhs.network.WorldSyncClientFactory
 import java.util.concurrent.ConcurrentHashMap
@@ -167,6 +169,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     @Volatile
     private var cloudLastPosSyncMs: Long = 0L
     @Volatile
+    private var cloudLastDeltaRefreshMs: Long = 0L
+    @Volatile
     private var cloudLastChunkX: Int = Int.MIN_VALUE
     @Volatile
     private var cloudLastChunkZ: Int = Int.MIN_VALUE
@@ -277,6 +281,62 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         }
     )
 
+    private val cloudOnlineSession: CloudOnlineSession = CloudOnlineSession(
+        syncClient = worldSyncClient,
+        voiceManager = multiplayer.voiceManager,
+        callbacks = object : CloudOnlineCallbacks {
+            override fun onRemoteStructurePlaced(record: PlacedStructureRecord, chunkX: Int, chunkZ: Int) {
+                cloudStructureCoords[record.id] = chunkX to chunkZ
+                chunkManager.applyRemoteStructurePlaced(record)
+                refreshMapSnapshot(record.level)
+            }
+
+            override fun onRemoteStructureRemoved(level: LevelType, structureId: String) {
+                cloudStructureCoords.remove(structureId)
+                chunkManager.applyRemoteStructureRemoved(level, structureId)
+                refreshMapSnapshot(level)
+            }
+
+            override fun onRemoteDoorToggled(level: LevelType, doorId: String, isOpen: Boolean) {
+                chunkManager.applyRemoteDoorState(level, doorId, isOpen)
+            }
+
+            override fun onRemoteContainerLooted(level: LevelType, propId: String) {
+                chunkManager.applyRemoteContainerLooted(level, propId)
+            }
+
+            override fun onRemoteVoiceFrame(
+                senderId: String,
+                levelId: Int,
+                x: Float,
+                z: Float,
+                isRadio: Boolean,
+                channel: Int,
+                inAnomaly: Boolean,
+                pcmBytes: ByteArray
+            ) {
+                multiplayer.voiceManager.enqueueRemoteVoice(
+                    senderId = senderId,
+                    levelId = levelId,
+                    x = x,
+                    z = z,
+                    isRadio = isRadio,
+                    channel = channel,
+                    senderInAnomaly = inAnomaly,
+                    pcmBytes = pcmBytes
+                )
+            }
+
+            override fun onPeerUiUpdate(peerCount: Int, activeSpeakers: List<ActiveSpeakerInfo>) {
+                multiplayer.updateCloudVoiceUi(peerCount, activeSpeakers)
+            }
+
+            override fun onToast(message: String) {
+                showToast(message)
+            }
+        }
+    )
+
     @Volatile
     private var lastObservedMapVersion = -1
     @Volatile
@@ -291,27 +351,44 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         audioEngine.isPaused = false
 
         renderer.onMultiplayerTick = { dt, localState, level, inAnomaly ->
-            val remotePlayers = multiplayer.tickFrame(dt, localState, level, inAnomaly, entityAI)
+            val lanRemotes = multiplayer.tickFrame(dt, localState, level, inAnomaly, entityAI)
             if (_uiState.value.isCloudOnlineMode && !renderer.isTitleMode && !renderer.isPaused) {
                 val cx = kotlin.math.floor(localState.x / Chunk.CHUNK_WORLD_SIZE).toInt()
                 val cz = kotlin.math.floor(localState.z / Chunk.CHUNK_WORLD_SIZE).toInt()
                 if (cx != cloudLastChunkX || cz != cloudLastChunkZ) {
                     cloudLastChunkX = cx
                     cloudLastChunkZ = cz
-                    syncCloudChunksAround(level, cx, cz)
+                    syncCloudChunksAround(level, cx, cz, forceRefresh = false)
+                    reconnectCloudSectorIfNeeded(level, cx, cz)
                 }
                 val nowMs = System.currentTimeMillis()
                 if (nowMs - cloudLastPosSyncMs >= 5000L) {
                     cloudLastPosSyncMs = nowMs
                     saveCloudPlayerState(showToastOnDone = false)
                 }
+                if (nowMs - cloudLastDeltaRefreshMs >= 10_000L) {
+                    cloudLastDeltaRefreshMs = nowMs
+                    syncCloudChunksAround(level, cx, cz, forceRefresh = true)
+                    reconnectCloudSectorIfNeeded(level, cx, cz)
+                }
+                val mpSnap = multiplayer.uiState.value
+                cloudOnlineSession.tickFrame(
+                    dt = dt,
+                    localState = localState,
+                    localLevel = level,
+                    inAnomaly = inAnomaly,
+                    isSpeaking = mpSnap.localSpeaking,
+                    isRadioTx = mpSnap.radioPttHeld && mpSnap.localSpeaking
+                )
+            } else {
+                lanRemotes
             }
-            remotePlayers
         }
         viewModelScope.launch {
             multiplayer.uiState.collect { mp ->
                 renderer.radioTransmitting = mp.radioPttHeld && mp.localSpeaking
                 renderer.radioReceiving = mp.activeSpeakers.any { it.isRadio }
+                audioEngine.voiceDucking = mp.activeSpeakers.isNotEmpty()
                 _uiState.update { it.copy(multiplayer = mp) }
             }
         }
@@ -397,7 +474,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 toastMessage = if (creative) "CREATIVO — Pruebas libres" else "NIVEL 0 — Explora y busca cintas VHS"
             )
         }
-        worldSyncClient.disconnectSectorRoom()
+        disconnectCloudOnlineSession()
         syncLocalHeldItem()
         viewModelScope.launch {
             prefsRepo.updateSeed(seed)
@@ -460,7 +537,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     toastMessage = "Cargada: ${meta.label}"
                 )
             }
-            worldSyncClient.disconnectSectorRoom()
+            disconnectCloudOnlineSession()
             syncLocalHeldItem()
             clearToastAfterDelay()
         }
@@ -537,7 +614,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     fun exitToMenuWithoutSave() {
         if (_uiState.value.isCloudOnlineMode) {
             saveCloudPlayerState(showToastOnDone = false)
-            worldSyncClient.disconnectSectorRoom()
+            disconnectCloudOnlineSession()
         }
         buildMode.exit()
         pauseSimulation()
@@ -1149,7 +1226,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     fun leaveMultiplayerRoom() {
         multiplayer.leaveSession("El anfitrión cerró la sala")
-        worldSyncClient.disconnectSectorRoom()
+        disconnectCloudOnlineSession()
         renderer.isEntityAuthoritative = true
         renderer.remotePlayers = emptyList()
         _uiState.update { it.copy(isCloudOnlineMode = false) }
@@ -1236,6 +1313,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             cloudLastChunkX = cx
             cloudLastChunkZ = cz
             cloudLastPosSyncMs = System.currentTimeMillis()
+            cloudLastDeltaRefreshMs = System.currentTimeMillis()
 
             _uiState.update {
                 it.copy(
@@ -1250,21 +1328,32 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             }
             syncLocalHeldItem()
             refreshMapSnapshot(lvl)
-            syncCloudChunksAround(lvl, cx, cz)
-            worldSyncClient.connectSectorRoom(
+            syncCloudChunksAround(lvl, cx, cz, forceRefresh = false)
+            multiplayer.startExternalVoiceSession { pcm, isRadio, channel, seq ->
+                cloudOnlineSession.broadcastVoiceFrame(pcm, isRadio, channel, seq)
+            }
+            cloudOnlineSession.connect(
                 token = sess.token,
-                level = lvl.id.toString(),
+                userId = sess.userId,
+                displayName = sess.displayName,
+                level = lvl,
                 chunkX = cx,
-                chunkZ = cz,
-                listener = object : SectorRoomListener {
-                    override fun onSectorConnected(roomKey: String) {
-                        showToast("Sector conectado: $roomKey")
-                    }
-                    override fun onSectorMessage(jsonPayload: String) = Unit
-                    override fun onSectorDisconnected(reason: String) = Unit
-                }
+                chunkZ = cz
             )
             clearToastAfterDelay()
+        }
+    }
+
+    private fun disconnectCloudOnlineSession() {
+        cloudOnlineSession.disconnect()
+        multiplayer.stopExternalVoiceSession()
+        renderer.remotePlayers = emptyList()
+    }
+
+    private fun reconnectCloudSectorIfNeeded(level: LevelType, cx: Int, cz: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val sess = authManager.ensureGuestSession().getOrNull() ?: return@launch
+            cloudOnlineSession.maybeReconnect(sess.token, level, cx, cz)
         }
     }
 
@@ -1298,15 +1387,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         }
     }
 
-    private fun syncCloudChunksAround(level: LevelType, centerCx: Int, centerCz: Int) {
+    private fun syncCloudChunksAround(level: LevelType, centerCx: Int, centerCz: Int, forceRefresh: Boolean = false) {
         val lvlStr = level.id.toString()
+        val radius = if (forceRefresh) 1 else 2
         val toFetch = ArrayList<Pair<Int, Int>>()
-        for (dx in -2..2) {
-            for (dz in -2..2) {
+        for (dx in -radius..radius) {
+            for (dz in -radius..radius) {
                 val cx = centerCx + dx
                 val cz = centerCz + dz
                 val key = "$lvlStr:$cx:$cz"
-                if (cloudLoadedChunks.add(key)) {
+                if (forceRefresh || cloudLoadedChunks.add(key)) {
+                    cloudLoadedChunks.add(key)
                     toFetch.add(cx to cz)
                 }
             }
@@ -1413,6 +1504,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     override fun onCleared() {
         super.onCleared()
         multiplayer.leaveSession("Juego cerrado")
+        disconnectCloudOnlineSession()
         audioEngine.stop()
         chunkManager.shutdown()
     }
@@ -1485,6 +1577,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                         propId = propId
                     )
                 )
+                if (res.ok) {
+                    cloudOnlineSession.broadcastContainerLooted(chunkManager.currentLevel, propId)
+                }
                 val summary = res.rewards.joinToString(" · ") { "+${it.amount} ${it.itemType}" }
                 applyCloudActionResult(
                     res = res,
@@ -1703,6 +1798,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         lastObservedLevel = level
         refreshMapSnapshot(level)
         multiplayer.notifyLevelChanged(level)
+        if (_uiState.value.isCloudOnlineMode) {
+            val cx = kotlin.math.floor(playerState.x / Chunk.CHUNK_WORLD_SIZE).toInt()
+            val cz = kotlin.math.floor(playerState.z / Chunk.CHUNK_WORLD_SIZE).toInt()
+            syncCloudChunksAround(level, cx, cz, forceRefresh = false)
+            reconnectCloudSectorIfNeeded(level, cx, cz)
+        }
         if (!renderer.isCreativeMode) {
             viewModelScope.launch { prefsRepo.recordRun(playerState.elapsedTimeSec.toInt(), level.id) }
         }
@@ -1720,6 +1821,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     override fun onDoorToggledSync(doorId: String, level: LevelType, isOpen: Boolean) {
         multiplayer.notifyDoorToggled(doorId, level, isOpen)
         if (_uiState.value.isCloudOnlineMode) {
+            cloudOnlineSession.broadcastDoorState(level, doorId, isOpen)
             val cx = kotlin.math.floor(playerState.x / Chunk.CHUNK_WORLD_SIZE).toInt()
             val cz = kotlin.math.floor(playerState.z / Chunk.CHUNK_WORLD_SIZE).toInt()
             viewModelScope.launch(Dispatchers.IO) {
@@ -1762,8 +1864,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                             consumeMode = "ITEM"
                         )
                     )
-                    if (res.ok && item == ItemType.STORAGE_CRATE) {
-                        cloudBoxVersions[record.id] = 1
+                    if (res.ok) {
+                        if (item == ItemType.STORAGE_CRATE) {
+                            cloudBoxVersions[record.id] = 1
+                        }
+                        cloudOnlineSession.broadcastStructurePlaced(record, cx, cz)
                     }
                     applyCloudActionResult(res)
                 }
@@ -1794,6 +1899,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                             structureId = structureId
                         )
                     )
+                    if (res.ok) {
+                        cloudOnlineSession.broadcastStructureRemoved(level, structureId)
+                    }
                     applyCloudActionResult(res)
                 }
             }
