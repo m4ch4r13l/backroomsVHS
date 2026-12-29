@@ -85,6 +85,7 @@ fun MainMenuOverlay(
     onOpenSettings: () -> Unit,
     onOpenMultiplayer: () -> Unit = {},
     onLinkGoogle: () -> Unit = {},
+    onSignOutGoogle: () -> Unit = {},
     onEnterCloudOnline: () -> Unit = {},
     onSeedChanged: (String) -> Unit,
     onRandomSeed: () -> Unit
@@ -301,6 +302,25 @@ fun MainMenuOverlay(
                                 text = if (uiState.account.isBusy) "CONECTANDO..." else "VINCULAR CON GOOGLE",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                 color = VhsColors.PhosphorWhite,
+                                maxLines = 1
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onSignOutGoogle,
+                            enabled = !uiState.account.isBusy,
+                            shape = RoundedCornerShape(4.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, VhsColors.RecRed.copy(alpha = 0.8f)),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("menu_sign_out_google_btn")
+                        ) {
+                            Text(
+                                text = "CERRAR SESIÓN",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                color = VhsColors.RecRed,
                                 maxLines = 1
                             )
                         }

@@ -8,6 +8,7 @@ import com.backrooms.vhs.game.EntityBehavior
 import com.backrooms.vhs.game.FurniturePosture
 import com.backrooms.vhs.game.ItemType
 import com.backrooms.vhs.game.PlayerVisualState
+import com.backrooms.vhs.game.SavedSettings
 import com.backrooms.vhs.world.LevelType
 import com.backrooms.vhs.world.PropType
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,7 +63,8 @@ data class MultiplayerUiSnapshot(
     val radioPttHeld: Boolean = false,
     val radioChannel: Int = 1,
     val activeSpeakers: List<ActiveSpeakerInfo> = emptyList(),
-    val isCloudSectorActive: Boolean = false
+    val isCloudSectorActive: Boolean = false,
+    val isCloudWsConnected: Boolean = false
 )
 
 /**
@@ -169,6 +171,7 @@ class MultiplayerSessionManager(
         _uiState.update {
             it.copy(
                 isCloudSectorActive = false,
+                isCloudWsConnected = false,
                 localSpeaking = false,
                 radioPttHeld = false,
                 activeSpeakers = if (isSessionActive) it.activeSpeakers else emptyList(),
@@ -177,16 +180,43 @@ class MultiplayerSessionManager(
         }
     }
 
-    fun updateCloudVoiceUi(peerCount: Int, activeSpeakers: List<ActiveSpeakerInfo>) {
+    fun updateCloudVoiceUi(
+        peerCount: Int,
+        activeSpeakers: List<ActiveSpeakerInfo>,
+        wsConnected: Boolean = false
+    ) {
         if (!externalSessionActive) return
         _uiState.update {
             it.copy(
                 isCloudSectorActive = true,
+                isCloudWsConnected = wsConnected,
                 peerCount = peerCount.coerceAtLeast(1),
                 activeSpeakers = activeSpeakers
             )
         }
     }
+
+    fun applyMicSettings(settings: SavedSettings) {
+        val sourceChanged = voiceManager.micSourceMode != settings.micSourceMode
+        voiceManager.micSourceMode = settings.micSourceMode
+        voiceManager.micGain = settings.micGain
+        voiceManager.voicePlaybackGain = settings.voicePlaybackGain
+        voiceManager.micVadThreshold = settings.micVadThreshold
+        voiceManager.micAlwaysTransmit = settings.micAlwaysTransmit
+        if (sourceChanged) {
+            voiceManager.restartCaptureForSettings(_uiState.value.hasMicPermission)
+        }
+    }
+
+    fun startMicTest(enableLoopback: Boolean) {
+        voiceManager.startMicTest(enableLoopback)
+    }
+
+    fun stopMicTest() {
+        voiceManager.stopMicTest()
+    }
+
+    fun getMicInputLevel(): Float = voiceManager.lastInputLevel
 
     // --- Room Lifecycle ---
 

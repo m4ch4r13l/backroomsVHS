@@ -448,9 +448,7 @@ class CloudflareSyncClient(
         listener: SectorRoomListener
     ) {
         disconnectSectorRoom()
-        val regionX = floor(chunkX / 4.0).toInt()
-        val regionZ = floor(chunkZ / 4.0).toInt()
-        val roomKey = "$level:$regionX:$regionZ"
+        val roomKey = "level:$level"
         val wsScheme = if (baseUrl.startsWith("https://")) "wss://" else "ws://"
         val hostPart = baseUrl.removePrefix("https://").removePrefix("http://")
         val wsUrl = "$wsScheme$hostPart/sector/ws?level=$level&chunkX=$chunkX&chunkZ=$chunkZ"
@@ -788,9 +786,7 @@ class LocalMockSyncClient : WorldSyncClient {
         chunkZ: Int,
         listener: SectorRoomListener
     ) {
-        val rx = floor(chunkX / 4.0).toInt()
-        val rz = floor(chunkZ / 4.0).toInt()
-        listener.onSectorConnected("$level:$rx:$rz (local)")
+        listener.onSectorConnected("level:$level (local)")
     }
 
     override fun sendSectorMessage(jsonPayload: String) = Unit

@@ -1,6 +1,7 @@
 package com.backrooms.vhs.auth
 
 import android.content.Context
+import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
@@ -110,6 +111,24 @@ class AuthManager(
             .remove(KEY_IS_LINKED)
             .apply()
         _session.value = AccountSession(isRemoteBackend = syncClient.isRemoteConfigured)
+    }
+
+    /**
+     * Cierra la sesión de Google vinculada, limpia el estado de Credential Manager
+     * y deja la app lista para iniciar con otra cuenta o como invitado.
+     */
+    suspend fun signOutGoogle(activityContext: Context) {
+        try {
+            val credentialManager = CredentialManager.create(activityContext)
+            credentialManager.clearCredentialState(ClearCredentialStateRequest())
+        } catch (_: Throwable) {
+            // Ignorar si Credential Manager no tiene credenciales cacheadas
+        }
+        clearSession()
+        _session.value = _session.value.copy(
+            isBusy = false,
+            statusNote = "Sesión de Google cerrada"
+        )
     }
 
     /**

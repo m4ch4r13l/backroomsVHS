@@ -1,6 +1,7 @@
 package com.backrooms.vhs.network
 
 import android.util.Base64
+import android.util.Log
 import com.backrooms.vhs.audio.ActiveSpeakerInfo
 import com.backrooms.vhs.audio.ProximityVoiceManager
 import com.backrooms.vhs.game.BuildModeManager
@@ -32,13 +33,13 @@ interface CloudOnlineCallbacks {
         inAnomaly: Boolean,
         pcmBytes: ByteArray
     )
-    fun onPeerUiUpdate(peerCount: Int, activeSpeakers: List<ActiveSpeakerInfo>)
+    fun onPeerUiUpdate(peerCount: Int, activeSpeakers: List<ActiveSpeakerInfo>, wsConnected: Boolean)
     fun onToast(message: String)
 }
 
 /**
  * Manages real-time Online player avatars, structure/door/loot sync, and compressed mu-law
- * proximity/radio voice over Cloudflare Durable Object SectorRoom WebSockets (4x4 chunks).
+ * proximity/radio voice over Cloudflare Durable Object SectorRoom WebSockets (level-wide).
  */
 class CloudOnlineSession(
     private val syncClient: WorldSyncClient,
@@ -82,6 +83,10 @@ class CloudOnlineSession(
     @Volatile private var lastPoseSendMs: Long = 0L
     @Volatile private var lastUiRefreshMs: Long = 0L
     @Volatile private var lastConnectAttemptMs: Long = 0L
+    @Volatile private var lastDisconnectToastMs: Long = 0L
+    @Volatile private var lastLocalState: PlayerVisualState? = null
+    @Volatile private var lastLocalSpeaking: Boolean = false
+    @Volatile private var lastLocalRadioTx: Boolean = false
     @Volatile private var voiceSeq: Int = 0
 
     val isActive: Boolean get() = active
@@ -95,9 +100,7 @@ class CloudOnlineSession(
         chunkX: Int,
         chunkZ: Int
     ) {
-        val rx = kotlin.math.floor(chunkX / 4.0).toInt()
-        val rz = kotlin.math.floor(chunkZ / 4.0).toInt()
-        val targetRoom = "${level.id}:$rx:$rz"
+        val targetRoom = "level:${level.id}"
         active = true
         localUserId = userId
         localDisplayName = displayName
@@ -108,6 +111,8 @@ class CloudOnlineSession(
         lastConnectAttemptMs = System.currentTimeMillis()
         connected = false
         peers.clear()
+        Log.i("CloudOnline", "Connecting SectorRoom $targetRoom as $displayName ($userId)")
+        callbacks.onPeerUiUpdate(peerCount = 1, activeSpeakers = emptyList(), wsConnected = false)
         syncClient.connectSectorRoom(token, level.id.toString(), chunkX, chunkZ, this)
     }
 
@@ -118,9 +123,7 @@ class CloudOnlineSession(
         chunkZ: Int
     ) {
         if (!active) return
-        val rx = kotlin.math.floor(chunkX / 4.0).toInt()
-        val rz = kotlin.math.floor(chunkZ / 4.0).toInt()
-        val targetRoom = "${level.id}:$rx:$rz"
+        val targetRoom = "level:${level.id}"
         val now = System.currentTimeMillis()
         if (targetRoom != currentRoomKey) {
             connect(token, localUserId, localDisplayName, level, chunkX, chunkZ)
@@ -133,8 +136,37 @@ class CloudOnlineSession(
         active = false
         connected = false
         currentRoomKey = ""
+        lastLocalState = null
         peers.clear()
         syncClient.disconnectSectorRoom()
+    }
+
+    private fun sendPoseNow() {
+        if (!active || !connected) return
+        val st = lastLocalState ?: return
+        lastPoseSendMs = System.currentTimeMillis()
+        var flags = 0
+        if (st.isMoving) flags = flags or UdpPlayerPose.FLAG_MOVING
+        if (st.isRunning) flags = flags or UdpPlayerPose.FLAG_RUNNING
+        if (st.isCrouching) flags = flags or UdpPlayerPose.FLAG_CROUCHING
+        if (st.isJumping) flags = flags or UdpPlayerPose.FLAG_JUMPING
+        if (st.flashlightOn) flags = flags or UdpPlayerPose.FLAG_FLASHLIGHT
+        if (lastLocalSpeaking) flags = flags or UdpPlayerPose.FLAG_SPEAKING
+        if (lastLocalRadioTx) flags = flags or UdpPlayerPose.FLAG_RADIO_TX
+
+        val obj = JSONObject()
+            .put("type", "pose")
+            .put("levelId", localLevelId)
+            .put("x", st.x.toDouble())
+            .put("y", st.y.toDouble())
+            .put("z", st.z.toDouble())
+            .put("yaw", st.yaw.toDouble())
+            .put("pitch", st.pitch.toDouble())
+            .put("flags", flags)
+            .put("eq", st.equippedItem?.ordinal ?: -1)
+            .put("posture", st.posture.ordinal)
+            .put("seatY", st.seatY.toDouble())
+        syncClient.sendSectorMessage(obj.toString())
     }
 
     fun tickFrame(
@@ -149,35 +181,16 @@ class CloudOnlineSession(
         localX = localState.x
         localZ = localState.z
         localInAnomaly = inAnomaly
+        lastLocalState = localState
+        lastLocalSpeaking = isSpeaking
+        lastLocalRadioTx = isRadioTx
 
         if (!active) return emptyList()
 
         val now = System.currentTimeMillis()
         // Send pose ~12.5 Hz while connected to Cloudflare SectorRoom
         if (connected && now - lastPoseSendMs >= 80L) {
-            lastPoseSendMs = now
-            var flags = 0
-            if (localState.isMoving) flags = flags or UdpPlayerPose.FLAG_MOVING
-            if (localState.isRunning) flags = flags or UdpPlayerPose.FLAG_RUNNING
-            if (localState.isCrouching) flags = flags or UdpPlayerPose.FLAG_CROUCHING
-            if (localState.isJumping) flags = flags or UdpPlayerPose.FLAG_JUMPING
-            if (localState.flashlightOn) flags = flags or UdpPlayerPose.FLAG_FLASHLIGHT
-            if (isSpeaking) flags = flags or UdpPlayerPose.FLAG_SPEAKING
-            if (isRadioTx) flags = flags or UdpPlayerPose.FLAG_RADIO_TX
-
-            val obj = JSONObject()
-                .put("type", "pose")
-                .put("levelId", localLevel.id)
-                .put("x", localState.x.toDouble())
-                .put("y", localState.y.toDouble())
-                .put("z", localState.z.toDouble())
-                .put("yaw", localState.yaw.toDouble())
-                .put("pitch", localState.pitch.toDouble())
-                .put("flags", flags)
-                .put("eq", localState.equippedItem?.ordinal ?: -1)
-                .put("posture", localState.posture.ordinal)
-                .put("seatY", localState.seatY.toDouble())
-            syncClient.sendSectorMessage(obj.toString())
+            sendPoseNow()
         }
 
         // Prune stale peers and refresh HUD pills (~5 Hz)
@@ -185,7 +198,11 @@ class CloudOnlineSession(
             lastUiRefreshMs = now
             peers.entries.removeIf { (_, p) -> now - p.lastHeardMs > 18_000L }
             val speakers = voiceManager.getActiveSpeakers { id -> peers[id]?.name ?: "Explorador" }
-            callbacks.onPeerUiUpdate(peerCount = 1 + peers.size, activeSpeakers = speakers)
+            callbacks.onPeerUiUpdate(
+                peerCount = 1 + peers.size,
+                activeSpeakers = speakers,
+                wsConnected = connected
+            )
         }
 
         val lerpT = (dt * 10f).coerceIn(0f, 1f)
@@ -289,11 +306,21 @@ class CloudOnlineSession(
     override fun onSectorConnected(roomKey: String) {
         connected = true
         currentRoomKey = roomKey
+        Log.i("CloudOnline", "SectorRoom connected: $roomKey")
+        sendPoseNow()
+        callbacks.onPeerUiUpdate(peerCount = 1 + peers.size, activeSpeakers = emptyList(), wsConnected = true)
         callbacks.onToast("Online conectado: $roomKey")
     }
 
     override fun onSectorDisconnected(reason: String) {
         connected = false
+        Log.w("CloudOnline", "SectorRoom disconnected: $reason")
+        callbacks.onPeerUiUpdate(peerCount = 1 + peers.size, activeSpeakers = emptyList(), wsConnected = false)
+        val now = System.currentTimeMillis()
+        if (active && now - lastDisconnectToastMs >= 10_000L) {
+            lastDisconnectToastMs = now
+            callbacks.onToast("Sala Online reconectando... ($reason)")
+        }
     }
 
     override fun onSectorMessage(jsonPayload: String) {
@@ -313,6 +340,7 @@ class CloudOnlineSession(
                         peer.lastHeardMs = System.currentTimeMillis()
                         p.optJSONObject("pose")?.let { applyPoseToPeer(peer, it) }
                     }
+                    sendPoseNow()
                 }
                 "peer_joined" -> {
                     val uid = obj.optString("userId")
@@ -322,6 +350,7 @@ class CloudOnlineSession(
                         this.name = name
                         lastHeardMs = System.currentTimeMillis()
                     }
+                    sendPoseNow()
                     callbacks.onToast("$name entró al sector")
                 }
                 "peer_left" -> {
@@ -405,8 +434,8 @@ class CloudOnlineSession(
                     )
                 }
             }
-        } catch (_: Exception) {
-            // Ignore malformed sector messages safely
+        } catch (e: Exception) {
+            Log.w("CloudOnline", "Error parsing sector message: ${e.message}")
         }
     }
 

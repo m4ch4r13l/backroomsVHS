@@ -327,8 +327,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 )
             }
 
-            override fun onPeerUiUpdate(peerCount: Int, activeSpeakers: List<ActiveSpeakerInfo>) {
-                multiplayer.updateCloudVoiceUi(peerCount, activeSpeakers)
+            override fun onPeerUiUpdate(
+                peerCount: Int,
+                activeSpeakers: List<ActiveSpeakerInfo>,
+                wsConnected: Boolean
+            ) {
+                multiplayer.updateCloudVoiceUi(peerCount, activeSpeakers, wsConnected)
             }
 
             override fun onToast(message: String) {
@@ -418,6 +422,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 if (chunkManager.minExitDist != saved.minExitDist) {
                     chunkManager.setMinExitDist(saved.minExitDist, playerState.x, playerState.z)
                 }
+                multiplayer.applyMicSettings(saved)
                 _uiState.update { state ->
                     val seedText = if (state.mode == GameScreenMode.TITLE) saved.seed.toString() else state.seedInput
                     state.copy(settings = saved, seedInput = seedText)
@@ -1174,6 +1179,43 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         }
     }
 
+    fun updateMicSettings(
+        sourceMode: Int,
+        micGain: Float,
+        voicePlaybackGain: Float,
+        vadThreshold: Float,
+        alwaysTransmit: Boolean
+    ) {
+        val next = _uiState.value.settings.copy(
+            micSourceMode = sourceMode.coerceIn(0, 2),
+            micGain = micGain.coerceIn(1.0f, 8.0f),
+            voicePlaybackGain = voicePlaybackGain.coerceIn(1.0f, 6.0f),
+            micVadThreshold = vadThreshold.coerceIn(0.002f, 0.04f),
+            micAlwaysTransmit = alwaysTransmit
+        )
+        _uiState.update { it.copy(settings = next) }
+        multiplayer.applyMicSettings(next)
+        viewModelScope.launch {
+            prefsRepo.updateMicSettings(
+                sourceMode = next.micSourceMode,
+                micGain = next.micGain,
+                voicePlaybackGain = next.voicePlaybackGain,
+                vadThreshold = next.micVadThreshold,
+                alwaysTransmit = next.micAlwaysTransmit
+            )
+        }
+    }
+
+    fun startMicTest(enableLoopback: Boolean) {
+        multiplayer.startMicTest(enableLoopback)
+    }
+
+    fun stopMicTest() {
+        multiplayer.stopMicTest()
+    }
+
+    fun getMicInputLevel(): Float = multiplayer.getMicInputLevel()
+
     private fun syncLocalHeldItem() {
         val inv = _uiState.value.inventory
         renderer.localEquippedItem = inv.slotAt(inv.selectedHotbarIndex)?.item?.type
@@ -1256,6 +1298,35 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     showToast(err.message ?: "No se pudo vincular con Google")
                 }
             )
+        }
+    }
+
+    fun signOutGoogle(activityContext: Context) {
+        val wasCloudOnline = _uiState.value.isCloudOnlineMode
+        if (wasCloudOnline) {
+            saveCloudPlayerState(showToastOnDone = false)
+            disconnectCloudOnlineSession()
+        }
+        viewModelScope.launch {
+            authManager.signOutGoogle(activityContext)
+            if (wasCloudOnline) {
+                buildMode.exit()
+                pauseSimulation()
+                renderer.isTitleMode = true
+                renderer.isPaused = false
+                renderer.isGameOver = false
+                audioEngine.isPaused = false
+                _uiState.update {
+                    it.copy(
+                        mode = GameScreenMode.TITLE,
+                        previousMode = GameScreenMode.TITLE,
+                        isCloudOnlineMode = false,
+                        hasUnsavedChanges = false,
+                        saveStatusText = null
+                    )
+                }
+            }
+            showToast("Sesión de Google cerrada")
         }
     }
 

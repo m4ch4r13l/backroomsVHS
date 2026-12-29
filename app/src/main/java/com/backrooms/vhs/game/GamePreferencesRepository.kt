@@ -22,7 +22,12 @@ data class SavedSettings(
     val audioVolume: Float = 0.65f,
     val lookSensitivity: Float = 1.0f,
     val minExitDist: Int = 100,
-    val creativeMode: Boolean = false
+    val creativeMode: Boolean = false,
+    val micSourceMode: Int = 0,        // 0=MIC, 1=VOICE_RECOGNITION, 2=VOICE_COMMUNICATION
+    val micGain: Float = 3.5f,         // 1.0x..8.0x software capture preamp
+    val voicePlaybackGain: Float = 2.8f, // 1.0x..6.0x incoming voice boost
+    val micVadThreshold: Float = 0.008f, // 0.002..0.04 RMS trigger threshold
+    val micAlwaysTransmit: Boolean = false
 )
 
 class GamePreferencesRepository(private val context: Context) {
@@ -35,6 +40,11 @@ class GamePreferencesRepository(private val context: Context) {
         val LOOK_SENSITIVITY = floatPreferencesKey("look_sensitivity")
         val MIN_EXIT_DIST = intPreferencesKey("min_exit_dist")
         val CREATIVE_MODE = booleanPreferencesKey("creative_mode")
+        val MIC_SOURCE_MODE = intPreferencesKey("mic_source_mode")
+        val MIC_GAIN = floatPreferencesKey("mic_gain")
+        val VOICE_PLAYBACK_GAIN = floatPreferencesKey("voice_playback_gain")
+        val MIC_VAD_THRESHOLD = floatPreferencesKey("mic_vad_threshold")
+        val MIC_ALWAYS_TRANSMIT = booleanPreferencesKey("mic_always_transmit")
     }
 
     val settingsFlow: Flow<SavedSettings> = context.backroomsDataStore.data.map { prefs ->
@@ -46,7 +56,12 @@ class GamePreferencesRepository(private val context: Context) {
             audioVolume = prefs[Keys.AUDIO_VOLUME] ?: 0.65f,
             lookSensitivity = prefs[Keys.LOOK_SENSITIVITY] ?: 1.0f,
             minExitDist = (prefs[Keys.MIN_EXIT_DIST] ?: 100).coerceIn(1, 200),
-            creativeMode = prefs[Keys.CREATIVE_MODE] ?: false
+            creativeMode = prefs[Keys.CREATIVE_MODE] ?: false,
+            micSourceMode = (prefs[Keys.MIC_SOURCE_MODE] ?: 0).coerceIn(0, 2),
+            micGain = (prefs[Keys.MIC_GAIN] ?: 3.5f).coerceIn(1.0f, 8.0f),
+            voicePlaybackGain = (prefs[Keys.VOICE_PLAYBACK_GAIN] ?: 2.8f).coerceIn(1.0f, 6.0f),
+            micVadThreshold = (prefs[Keys.MIC_VAD_THRESHOLD] ?: 0.008f).coerceIn(0.002f, 0.04f),
+            micAlwaysTransmit = prefs[Keys.MIC_ALWAYS_TRANSMIT] ?: false
         )
     }
 
@@ -91,6 +106,22 @@ class GamePreferencesRepository(private val context: Context) {
     suspend fun updateCreativeMode(enabled: Boolean) {
         context.backroomsDataStore.edit { prefs ->
             prefs[Keys.CREATIVE_MODE] = enabled
+        }
+    }
+
+    suspend fun updateMicSettings(
+        sourceMode: Int,
+        micGain: Float,
+        voicePlaybackGain: Float,
+        vadThreshold: Float,
+        alwaysTransmit: Boolean
+    ) {
+        context.backroomsDataStore.edit { prefs ->
+            prefs[Keys.MIC_SOURCE_MODE] = sourceMode.coerceIn(0, 2)
+            prefs[Keys.MIC_GAIN] = micGain.coerceIn(1.0f, 8.0f)
+            prefs[Keys.VOICE_PLAYBACK_GAIN] = voicePlaybackGain.coerceIn(1.0f, 6.0f)
+            prefs[Keys.MIC_VAD_THRESHOLD] = vadThreshold.coerceIn(0.002f, 0.04f)
+            prefs[Keys.MIC_ALWAYS_TRANSMIT] = alwaysTransmit
         }
     }
 }

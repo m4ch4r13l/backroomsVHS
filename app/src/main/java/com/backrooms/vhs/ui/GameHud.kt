@@ -77,10 +77,14 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -456,7 +460,10 @@ fun ActiveGameHud(
 
                 // Compact Multiplayer / Online badge + Voice & Radio controls
                 if (mp.role != com.backrooms.vhs.network.NetworkRole.NONE || mp.isCloudSectorActive) {
+                    val isOnlineSyncing = mp.isCloudSectorActive && !mp.isCloudWsConnected
+                    val badgeColor = if (isOnlineSyncing) BackroomsUiTheme.AccentAmber else BackroomsUiTheme.AccentMint
                     val badgeText = when {
+                        mp.isCloudSectorActive && !mp.isCloudWsConnected -> "SYNC..."
                         mp.isCloudSectorActive -> "ONLINE ${mp.peerCount}"
                         mp.role == com.backrooms.vhs.network.NetworkRole.HOST -> "HOST ${mp.peerCount}/${mp.maxPlayers}"
                         else -> "LAN ${mp.peerCount}/${mp.maxPlayers}"
@@ -466,19 +473,19 @@ fun ActiveGameHud(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier
                             .background(BackroomsUiTheme.PanelBg.copy(alpha = 0.85f), BackroomsUiTheme.ChipShape)
-                            .border(1.dp, BackroomsUiTheme.AccentMint.copy(alpha = 0.65f), BackroomsUiTheme.ChipShape)
+                            .border(1.dp, badgeColor.copy(alpha = 0.65f), BackroomsUiTheme.ChipShape)
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                             .testTag("hud_mp_badge")
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(7.dp)
-                                .background(BackroomsUiTheme.AccentMint, CircleShape)
+                                .background(badgeColor, CircleShape)
                         )
                         Text(
                             text = badgeText,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = BackroomsUiTheme.AccentMint
+                            color = badgeColor
                         )
                     }
 
@@ -944,9 +951,48 @@ fun SettingsOverlay(
     onMinExitDistChanged: (Int) -> Unit,
     onCreativeModeChanged: (Boolean) -> Unit,
     onDebugRemotePlayerChanged: (Boolean) -> Unit,
+    onMicSettingsChanged: (Int, Float, Float, Float, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onMicPermissionResult: (Boolean) -> Unit = {},
+    onStartMicTest: (Boolean) -> Unit = {},
+    onStopMicTest: () -> Unit = {},
+    onGetMicLevel: () -> Float = { 0f },
     onLinkGoogle: () -> Unit = {},
+    onSignOutGoogle: () -> Unit = {},
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
+    var micTesting by remember { mutableStateOf(false) }
+    var micLoopback by remember { mutableStateOf(false) }
+    var micLevel by remember { mutableFloatStateOf(0f) }
+
+    val micTestPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        onMicPermissionResult(granted)
+        if (granted) {
+            micTesting = true
+            onStartMicTest(micLoopback)
+        }
+    }
+
+    LaunchedEffect(micTesting, micLoopback) {
+        if (micTesting) {
+            onStartMicTest(micLoopback)
+            while (true) {
+                micLevel = onGetMicLevel().coerceIn(0f, 1f)
+                delay(60L)
+            }
+        } else {
+            micLevel = 0f
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            onStopMicTest()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1115,6 +1161,253 @@ fun SettingsOverlay(
                 }
             }
 
+            // Configuración de Micrófono / Chat de Voz
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(VhsColors.BgVoid.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                    .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Mic,
+                            contentDescription = null,
+                            tint = VhsColors.MustardYellow,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "CHAT DE VOZ / MICRÓFONO",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VhsColors.MustardYellow
+                        )
+                    }
+                    Text(
+                        text = "${(micLevel * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (micLevel >= uiState.settings.micVadThreshold) VhsColors.GlitchMint else VhsColors.MutedText
+                    )
+                }
+
+                Text(
+                    text = "Modo de entrada:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VhsColors.MutedText
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val modes = listOf(0 to "MIC", 1 to "RECON.", 2 to "VOZ")
+                    modes.forEach { (modeId, label) ->
+                        val selected = uiState.settings.micSourceMode == modeId
+                        OutlinedButton(
+                            onClick = {
+                                onMicSettingsChanged(
+                                    modeId,
+                                    uiState.settings.micGain,
+                                    uiState.settings.voicePlaybackGain,
+                                    uiState.settings.micVadThreshold,
+                                    uiState.settings.micAlwaysTransmit
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (selected) VhsColors.GlitchMint.copy(alpha = 0.22f) else Color.Transparent,
+                                contentColor = if (selected) VhsColors.GlitchMint else VhsColors.PhosphorWhite
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("mic_source_mode_$modeId")
+                        ) {
+                            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                }
+
+                Column {
+                    Text(
+                        text = "Ganancia de micrófono: ${"%.1f".format(uiState.settings.micGain)}×",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.MutedText
+                    )
+                    Slider(
+                        value = uiState.settings.micGain,
+                        valueRange = 1.0f..8.0f,
+                        onValueChange = {
+                            onMicSettingsChanged(
+                                uiState.settings.micSourceMode,
+                                it,
+                                uiState.settings.voicePlaybackGain,
+                                uiState.settings.micVadThreshold,
+                                uiState.settings.micAlwaysTransmit
+                            )
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = VhsColors.GlitchMint,
+                            activeTrackColor = VhsColors.GlitchMint
+                        ),
+                        modifier = Modifier.testTag("mic_gain_slider")
+                    )
+                }
+
+                Column {
+                    Text(
+                        text = "Volumen de voz (otros): ${"%.1f".format(uiState.settings.voicePlaybackGain)}×",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.MutedText
+                    )
+                    Slider(
+                        value = uiState.settings.voicePlaybackGain,
+                        valueRange = 1.0f..6.0f,
+                        onValueChange = {
+                            onMicSettingsChanged(
+                                uiState.settings.micSourceMode,
+                                uiState.settings.micGain,
+                                it,
+                                uiState.settings.micVadThreshold,
+                                uiState.settings.micAlwaysTransmit
+                            )
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = VhsColors.MustardYellow,
+                            activeTrackColor = VhsColors.MustardYellow
+                        ),
+                        modifier = Modifier.testTag("voice_playback_gain_slider")
+                    )
+                }
+
+                Column {
+                    val vadLabel = when {
+                        uiState.settings.micVadThreshold <= 0.01f -> "Alta"
+                        uiState.settings.micVadThreshold <= 0.022f -> "Media"
+                        else -> "Baja"
+                    }
+                    Text(
+                        text = "Sensibilidad (VAD): $vadLabel (${"%.3f".format(uiState.settings.micVadThreshold)})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.MutedText
+                    )
+                    Slider(
+                        value = uiState.settings.micVadThreshold,
+                        valueRange = 0.002f..0.04f,
+                        onValueChange = {
+                            onMicSettingsChanged(
+                                uiState.settings.micSourceMode,
+                                uiState.settings.micGain,
+                                uiState.settings.voicePlaybackGain,
+                                it,
+                                uiState.settings.micAlwaysTransmit
+                            )
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = VhsColors.AmberWarn,
+                            activeTrackColor = VhsColors.AmberWarn
+                        ),
+                        modifier = Modifier.testTag("mic_vad_slider")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Enviar siempre (sin filtro)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VhsColors.PhosphorWhite
+                    )
+                    Switch(
+                        checked = uiState.settings.micAlwaysTransmit,
+                        onCheckedChange = {
+                            onMicSettingsChanged(
+                                uiState.settings.micSourceMode,
+                                uiState.settings.micGain,
+                                uiState.settings.voicePlaybackGain,
+                                uiState.settings.micVadThreshold,
+                                it
+                            )
+                        },
+                        modifier = Modifier.testTag("mic_always_tx_toggle")
+                    )
+                }
+
+                LinearProgressIndicator(
+                    progress = { micLevel },
+                    color = if (micLevel > 0.85f) VhsColors.RecRed else VhsColors.GlitchMint,
+                    trackColor = VhsColors.BorderMuted.copy(alpha = 0.4f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .testTag("mic_level_meter")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (micTesting) {
+                                micTesting = false
+                                onStopMicTest()
+                            } else {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    onMicPermissionResult(true)
+                                    micTesting = true
+                                } else {
+                                    micTestPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (micTesting) VhsColors.GlitchMint.copy(alpha = 0.22f) else Color.Transparent,
+                            contentColor = if (micTesting) VhsColors.GlitchMint else VhsColors.PhosphorWhite
+                        ),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(48.dp)
+                            .testTag("mic_test_btn")
+                    ) {
+                        Text(
+                            text = if (micTesting) "DETENER PRUEBA" else "PROBAR MIC",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { micLoopback = !micLoopback },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (micLoopback) VhsColors.AmberWarn.copy(alpha = 0.22f) else Color.Transparent,
+                            contentColor = if (micLoopback) VhsColors.AmberWarn else VhsColors.MutedText
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("mic_loopback_btn")
+                    ) {
+                        Text(
+                            text = if (micLoopback) "ECO: SÍ" else "ECO: NO",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
             // Cuenta Cloud (Invitado / Vinculado con Google)
             Column(
                 modifier = Modifier
@@ -1144,6 +1437,14 @@ fun SettingsOverlay(
                         color = VhsColors.MutedText
                     )
                 }
+                uiState.account.statusNote?.let { note ->
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.AmberWarn,
+                        maxLines = 3
+                    )
+                }
                 if (!uiState.account.isLinked) {
                     OutlinedButton(
                         onClick = onLinkGoogle,
@@ -1158,6 +1459,23 @@ fun SettingsOverlay(
                             text = if (uiState.account.isBusy) "CONECTANDO..." else "VINCULAR CON GOOGLE",
                             style = MaterialTheme.typography.labelSmall,
                             color = VhsColors.PhosphorWhite
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onSignOutGoogle,
+                        enabled = !uiState.account.isBusy,
+                        shape = RoundedCornerShape(4.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, VhsColors.RecRed.copy(alpha = 0.8f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_sign_out_google_btn")
+                    ) {
+                        Text(
+                            text = "CERRAR SESIÓN DE GOOGLE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VhsColors.RecRed
                         )
                     }
                 }

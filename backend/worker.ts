@@ -527,20 +527,29 @@ async function requireAuth(request: Request, env: Env): Promise<SessionPayload |
 
 async function verifyGoogleIdToken(
   idToken: string,
-  expectedClientId: string
-): Promise<{ sub: string; name: string; email?: string } | null> {
-  if (!idToken || !expectedClientId) return null;
+  expectedClientIdRaw: string
+): Promise<{ profile?: { sub: string; name: string; email?: string }; error?: string }> {
+  const expectedClientId = (expectedClientIdRaw ?? "").trim();
+  if (!idToken) return { error: "Falta idToken de Google" };
+  if (!expectedClientId) return { error: "GOOGLE_WEB_CLIENT_ID no está configurado en el servidor" };
   const resp = await fetch(
     `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`
   );
-  if (!resp.ok) return null;
-  const data = (await resp.json()) as Record<string, string>;
-  if (data.aud !== expectedClientId) return null;
-  if (data.email_verified !== "true") return null;
-  const sub = data.sub;
-  if (!sub) return null;
-  const name = (data.name || data.given_name || data.email?.split("@")[0] || "Explorador").slice(0, 32);
-  return { sub, name, email: data.email };
+  if (!resp.ok) return { error: "Google rechazó el token (expirado o inválido)" };
+  const data = (await resp.json()) as Record<string, unknown>;
+  const aud = String(data.aud ?? "").trim();
+  if (aud !== expectedClientId) {
+    return {
+      error: `GOOGLE_WEB_CLIENT_ID no coincide en Cloudflare (app: ${aud.slice(0, 20)}..., servidor: ${expectedClientId.slice(0, 20)}...)`,
+    };
+  }
+  const emailVerified = data.email_verified === true || String(data.email_verified) === "true";
+  if (!emailVerified) return { error: "El correo de Google no está verificado" };
+  const sub = String(data.sub ?? "");
+  if (!sub) return { error: "El token de Google no incluye identificador de usuario" };
+  const email = typeof data.email === "string" ? data.email : undefined;
+  const rawName = String(data.name || data.given_name || email?.split("@")[0] || "Explorador");
+  return { profile: { sub, name: rawName.slice(0, 32), email } };
 }
 
 // --- Helpers D1 ---
@@ -645,8 +654,11 @@ export default {
         const body = (await request.json().catch(() => ({}))) as { idToken?: string };
         if (!body.idToken) return json({ error: "Falta idToken de Google" }, 400);
 
-        const googleProfile = await verifyGoogleIdToken(body.idToken, env.GOOGLE_WEB_CLIENT_ID);
-        if (!googleProfile) return json({ error: "Token de Google inválido" }, 401);
+        const verification = await verifyGoogleIdToken(body.idToken, env.GOOGLE_WEB_CLIENT_ID);
+        if (!verification.profile) {
+          return json({ error: verification.error ?? "Token de Google inválido" }, 401);
+        }
+        const googleProfile = verification.profile;
 
         const existing = await env.DB.prepare("SELECT * FROM users WHERE google_sub = ?")
           .bind(googleProfile.sub)
@@ -809,23 +821,20 @@ export default {
         return handleInventoryAction(request, env, session, appVersion);
       }
 
-      // 7. WebSocket de sector 4x4 chunks (Durable Object SectorRoom)
+      // 7. WebSocket de nivel compartido (Durable Object SectorRoom)
+      // Se agrupa por nivel para que ningún jugador desaparezca al cruzar el borde de x=0/z=0 o entre chunks vecinos.
       if (request.method === "GET" && path === "/sector/ws") {
         const level = url.searchParams.get("level") ?? "0";
         const gateErr = checkLevelVersionGate(level, appVersion);
         if (gateErr) return json({ error: gateErr, code: "UPDATE_REQUIRED" }, 426);
-        const chunkX = parseInt(url.searchParams.get("chunkX") ?? "0", 10) || 0;
-        const chunkZ = parseInt(url.searchParams.get("chunkZ") ?? "0", 10) || 0;
-        const regionX = Math.floor(chunkX / REGION_CHUNKS);
-        const regionZ = Math.floor(chunkZ / REGION_CHUNKS);
-        const roomKey = `${level}:${regionX}:${regionZ}`;
+        const roomKey = `level:${level}`;
         const id = env.SECTOR_ROOM.idFromName(roomKey);
         const stub = env.SECTOR_ROOM.get(id);
         const forwardUrl = new URL(request.url);
         forwardUrl.searchParams.set("userId", session.sub);
         forwardUrl.searchParams.set("displayName", session.name);
         forwardUrl.searchParams.set("roomKey", roomKey);
-        return stub.fetch(new Request(forwardUrl.toString(), request));
+        return stub.fetch(forwardUrl.toString(), request);
       }
 
       return json({ error: "Ruta no encontrada" }, 404);

@@ -152,6 +152,7 @@ private fun BackroomsAppRoot(
                 onOpenSettings = viewModel::openSettings,
                 onOpenMultiplayer = viewModel::openMultiplayer,
                 onLinkGoogle = { viewModel.linkAccountWithGoogle(localContext) },
+                onSignOutGoogle = { viewModel.signOutGoogle(localContext) },
                 onEnterCloudOnline = viewModel::enterCloudOnlineMode,
                 onSeedChanged = viewModel::onSeedInputChanged,
                 onRandomSeed = viewModel::randomizeSeedText
@@ -286,7 +287,13 @@ private fun BackroomsAppRoot(
                 onMinExitDistChanged = viewModel::updateMinExitDist,
                 onCreativeModeChanged = viewModel::updateCreativeMode,
                 onDebugRemotePlayerChanged = viewModel::updateDebugRemotePlayer,
+                onMicSettingsChanged = viewModel::updateMicSettings,
+                onMicPermissionResult = viewModel::onMicPermissionResult,
+                onStartMicTest = viewModel::startMicTest,
+                onStopMicTest = viewModel::stopMicTest,
+                onGetMicLevel = viewModel::getMicInputLevel,
                 onLinkGoogle = { viewModel.linkAccountWithGoogle(localContext) },
+                onSignOutGoogle = { viewModel.signOutGoogle(localContext) },
                 onClose = viewModel::closeOverlay
             )
 
