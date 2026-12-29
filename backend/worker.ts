@@ -17,6 +17,7 @@ export interface Env {
   GOOGLE_WEB_CLIENT_ID: string;
   GLOBAL_SEED?: string;
   MIN_APP_VERSION?: string;
+  RADIO_SALT?: string;
 }
 
 interface SessionPayload {
@@ -1210,19 +1211,182 @@ async function handleInventoryAction(
   return json({ ok: false, message: `Acción desconocida: ${action}` }, 400);
 }
 
-// --- Durable Object: SectorRoom ("$level:$regionX:$regionZ", bloques 4x4 chunks) ---
+// --- Durable Object: SectorRoom ("level:$level", filtrado estricto de radio en servidor) ---
+
+const PROXIMITY_RADIUS = 24.0;
+const PROXIMITY_HYSTERESIS_EXIT = 25.5; // +1.5 m para evitar parpadeo en el borde
+const MAX_VOICE_RAW_LEN = 4096;
+const MAX_VOICE_B64_LEN = 1600;
+const FLAG_RADIO_TX = 64;
+const OPEN_MIN_MHZ = 88.0;
+const OPEN_MAX_MHZ = 108.0;
+const OPEN_STEP_MHZ = 0.5;
+const OPEN_TUNE_MIN_INTERVAL_MS = 250;
+const OPEN_TUNE_WINDOW_MS = 5000;
+const OPEN_TUNE_MAX_PER_WINDOW = 8;
+const PRIVATE_TUNE_MIN_INTERVAL_MS = 1000;
+const PRIVATE_TUNE_WINDOW_MS = 15000;
+const PRIVATE_TUNE_MAX_PER_WINDOW = 4;
+const BASE64_RE = /^[A-Za-z0-9+/=]+$/;
+const PRIVATE_CODE_RE = /^\d{6}$/;
+
+type RadioBand = "OPEN" | "PRIVATE";
 
 interface PeerMeta {
   userId: string;
   displayName: string;
+  levelId: number;
+  x: number;
+  z: number;
   lastPose?: Record<string, unknown>;
+  radioEnabled: boolean;
+  band: RadioBand;
+  channelKey: string; // SHA-256 con salt de servidor; jamás se envía a clientes
+  lastTuneOpenMs: number;
+  openTuneWindowStartMs: number;
+  openTuneCount: number;
+  lastTunePrivateMs: number;
+  privateTuneWindowStartMs: number;
+  privateTuneCount: number;
+}
+
+interface RadioAuditStats {
+  sentRadioFrames: number;
+  sentProximityFrames: number;
+  droppedFreqMismatch: number;
+  dedupedAsProximity: number;
+}
+
+function normalizeOpenMhz(raw: number): number {
+  const clamped = Math.min(OPEN_MAX_MHZ, Math.max(OPEN_MIN_MHZ, raw));
+  const steps = Math.round((clamped - OPEN_MIN_MHZ) / OPEN_STEP_MHZ);
+  return Math.round((OPEN_MIN_MHZ + steps * OPEN_STEP_MHZ) * 10) / 10;
+}
+
+function stripRadioTxFlag(pose: Record<string, unknown>): Record<string, unknown> {
+  const rawFlags = Number(pose.flags ?? 0);
+  if (!Number.isFinite(rawFlags) || (rawFlags & FLAG_RADIO_TX) === 0) return pose;
+  return { ...pose, flags: rawFlags & ~FLAG_RADIO_TX };
 }
 
 export class SectorRoom {
   private sessions = new Map<WebSocket, PeerMeta>();
+  private pairProximityMode = new Map<string, boolean>();
   private entityState: Record<string, unknown> | null = null;
+  private radioSalt: string | null = null;
+  private radioSaltPromise: Promise<string> | null = null;
+  private stats: RadioAuditStats = {
+    sentRadioFrames: 0,
+    sentProximityFrames: 0,
+    droppedFreqMismatch: 0,
+    dedupedAsProximity: 0,
+  };
 
-  constructor(private state: DurableObjectState) {}
+  constructor(private state: DurableObjectState, private env: Env) {}
+
+  private async ensureRadioSalt(): Promise<string> {
+    if (this.radioSalt) return this.radioSalt;
+    if (this.radioSaltPromise) return this.radioSaltPromise;
+    this.radioSaltPromise = (async () => {
+      const envSalt = (this.env.RADIO_SALT ?? "").trim();
+      if (envSalt.length >= 8) {
+        this.radioSalt = envSalt;
+        return envSalt;
+      }
+      const stored = await this.state.storage.get<string>("radio_salt");
+      if (stored && stored.length >= 16) {
+        this.radioSalt = stored;
+        return stored;
+      }
+      const bytes = new Uint8Array(24);
+      crypto.getRandomValues(bytes);
+      const generated = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      await this.state.storage.put("radio_salt", generated);
+      this.radioSalt = generated;
+      return generated;
+    })();
+    return this.radioSaltPromise;
+  }
+
+  private async computeChannelKey(band: RadioBand, canonicalValue: string): Promise<string> {
+    const salt = await this.ensureRadioSalt();
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      encoder.encode(`${salt}|${band}|${canonicalValue}`)
+    );
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  private persistAttachment(ws: WebSocket, meta: PeerMeta) {
+    try {
+      const maybeWs = ws as WebSocket & { serializeAttachment?: (v: unknown) => void };
+      maybeWs.serializeAttachment?.({
+        userId: meta.userId,
+        displayName: meta.displayName,
+        levelId: meta.levelId,
+        x: meta.x,
+        z: meta.z,
+        radioEnabled: meta.radioEnabled,
+        band: meta.band,
+        channelKey: meta.channelKey,
+      });
+    } catch {
+      // Compatible con runtimes sin Hibernation attachment API
+    }
+  }
+
+  private restoreMetaFromAttachment(ws: WebSocket, fallbackId: string, fallbackName: string, levelId: number): PeerMeta {
+    try {
+      const maybeWs = ws as WebSocket & { deserializeAttachment?: () => unknown };
+      const att = maybeWs.deserializeAttachment?.() as Partial<PeerMeta> | undefined;
+      if (att && typeof att.userId === "string") {
+        return {
+          userId: att.userId,
+          displayName: typeof att.displayName === "string" ? att.displayName : fallbackName,
+          levelId: Number.isFinite(Number(att.levelId)) ? Number(att.levelId) : levelId,
+          x: Number.isFinite(Number(att.x)) ? Number(att.x) : 0,
+          z: Number.isFinite(Number(att.z)) ? Number(att.z) : 0,
+          radioEnabled: Boolean(att.radioEnabled),
+          band: att.band === "PRIVATE" ? "PRIVATE" : "OPEN",
+          channelKey: typeof att.channelKey === "string" ? att.channelKey : "",
+          lastTuneOpenMs: 0,
+          openTuneWindowStartMs: 0,
+          openTuneCount: 0,
+          lastTunePrivateMs: 0,
+          privateTuneWindowStartMs: 0,
+          privateTuneCount: 0,
+        };
+      }
+    } catch {
+      // Ignorar si no existe attachment previo
+    }
+    return {
+      userId: fallbackId,
+      displayName: fallbackName,
+      levelId,
+      x: 0,
+      z: 0,
+      radioEnabled: false,
+      band: "OPEN",
+      channelKey: "",
+      lastTuneOpenMs: 0,
+      openTuneWindowStartMs: 0,
+      openTuneCount: 0,
+      lastTunePrivateMs: 0,
+      privateTuneWindowStartMs: 0,
+      privateTuneCount: 0,
+    };
+  }
+
+  private clearPairStatesFor(userId: string) {
+    const prefix = `${userId}->`;
+    const suffix = `->${userId}`;
+    for (const key of this.pairProximityMode.keys()) {
+      if (key.startsWith(prefix) || key.endsWith(suffix)) {
+        this.pairProximityMode.delete(key);
+      }
+    }
+  }
 
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade") !== "websocket") {
@@ -1231,21 +1395,34 @@ export class SectorRoom {
     const url = new URL(request.url);
     const userId = url.searchParams.get("userId") ?? crypto.randomUUID();
     const displayName = url.searchParams.get("displayName") ?? "Explorador";
+    const levelParam = Number(url.searchParams.get("level") ?? 0);
+    const initialLevel = Number.isFinite(levelParam) ? levelParam : 0;
+
+    // Inicializar salt persistente antes de recibir mensajes de sintonía
+    const defaultChannelKey = await this.computeChannelKey("OPEN", "92.5");
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
     server.accept();
-    const meta: PeerMeta = { userId, displayName };
+    const meta = this.restoreMetaFromAttachment(server, userId, displayName, initialLevel);
+    if (!meta.channelKey) {
+      meta.channelKey = defaultChannelKey;
+    }
     this.sessions.set(server, meta);
+    this.persistAttachment(server, meta);
 
-    // Enviar estado actual de compañeros y entidad local del sector
+    // Enviar estado actual de compañeros y entidad local del nivel (sin channelKey ni PIN)
     server.send(
       JSON.stringify({
         type: "sector_welcome",
         peers: Array.from(this.sessions.values())
           .filter((p) => p.userId !== userId)
-          .map((p) => ({ userId: p.userId, displayName: p.displayName, pose: p.lastPose })),
+          .map((p) => ({
+            userId: p.userId,
+            displayName: p.displayName,
+            pose: p.lastPose ? stripRadioTxFlag(p.lastPose) : undefined,
+          })),
         entity: this.entityState,
       })
     );
@@ -1254,39 +1431,34 @@ export class SectorRoom {
     server.addEventListener("message", (event) => {
       try {
         const raw = String(event.data);
-        if (raw.length > 4096) return;
+        if (raw.length > MAX_VOICE_RAW_LEN) return;
         const msg = JSON.parse(raw) as Record<string, unknown>;
         const msgType = String(msg.type ?? "");
         if (msgType === "ping") {
           server.send(JSON.stringify({ type: "pong" }));
+        } else if (msgType === "radio_stats") {
+          server.send(JSON.stringify({ type: "radio_stats", ...this.stats }));
+        } else if (msgType === "radio_tune") {
+          void this.handleRadioTune(server, meta, msg);
         } else if (msgType === "pose") {
-          meta.lastPose = msg;
-          this.broadcast({ ...msg, userId, displayName }, server);
+          const safePose = stripRadioTxFlag(msg);
+          const lx = Number(msg.x);
+          const lz = Number(msg.z);
+          const lvl = Number(msg.levelId);
+          if (Number.isFinite(lx)) meta.x = lx;
+          if (Number.isFinite(lz)) meta.z = lz;
+          if (Number.isFinite(lvl)) meta.levelId = lvl;
+          meta.lastPose = safePose;
+          this.broadcast({ ...safePose, userId, displayName }, server);
         } else if (msgType === "entity_state") {
           this.entityState = msg;
           this.broadcast({ ...msg, from: userId }, server);
-        } else if (msgType === "voice_event" || msgType === "radio_event") {
+        } else if (msgType === "radio_activity") {
+          this.handleRadioActivity(server, meta, msg);
+        } else if (msgType === "voice_event") {
           this.broadcast({ ...msg, userId, displayName }, server);
         } else if (msgType === "voice_frame") {
-          const data = typeof msg.data === "string" ? msg.data : "";
-          if (data.length > 0 && data.length <= 1600) {
-            this.broadcast(
-              {
-                type: "voice_frame",
-                userId,
-                displayName,
-                levelId: Number(msg.levelId ?? 0),
-                x: Number(msg.x ?? 0),
-                z: Number(msg.z ?? 0),
-                isRadio: Boolean(msg.isRadio),
-                channel: Number(msg.channel ?? 1),
-                inAnomaly: Boolean(msg.inAnomaly),
-                seq: Number(msg.seq ?? 0),
-                data,
-              },
-              server
-            );
-          }
+          this.handleVoiceFrame(server, meta, msg);
         } else if (
           msgType === "structure_placed" ||
           msgType === "structure_removed" ||
@@ -1302,12 +1474,249 @@ export class SectorRoom {
 
     const cleanup = () => {
       this.sessions.delete(server);
+      this.clearPairStatesFor(userId);
       this.broadcast({ type: "peer_left", userId }, server);
     };
     server.addEventListener("close", cleanup);
     server.addEventListener("error", cleanup);
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async handleRadioTune(ws: WebSocket, meta: PeerMeta, msg: Record<string, unknown>) {
+    const now = Date.now();
+    const enabled = Boolean(msg.enabled);
+    const band: RadioBand = msg.band === "PRIVATE" ? "PRIVATE" : "OPEN";
+
+    // Rate limit más estricto en banda PRIVATE para frenar fuerza bruta sobre 6 dígitos
+    if (band === "PRIVATE" && enabled) {
+      if (now - meta.lastTunePrivateMs < PRIVATE_TUNE_MIN_INTERVAL_MS) {
+        ws.send(
+          JSON.stringify({
+            type: "radio_tune_ack",
+            ok: false,
+            code: "RATE_LIMITED",
+            retryAfterMs: PRIVATE_TUNE_MIN_INTERVAL_MS - (now - meta.lastTunePrivateMs),
+          })
+        );
+        return;
+      }
+      if (now - meta.privateTuneWindowStartMs > PRIVATE_TUNE_WINDOW_MS) {
+        meta.privateTuneWindowStartMs = now;
+        meta.privateTuneCount = 0;
+      }
+      if (meta.privateTuneCount >= PRIVATE_TUNE_MAX_PER_WINDOW) {
+        ws.send(
+          JSON.stringify({
+            type: "radio_tune_ack",
+            ok: false,
+            code: "RATE_LIMITED",
+            retryAfterMs: PRIVATE_TUNE_WINDOW_MS - (now - meta.privateTuneWindowStartMs),
+          })
+        );
+        return;
+      }
+      meta.lastTunePrivateMs = now;
+      meta.privateTuneCount++;
+    } else {
+      if (now - meta.lastTuneOpenMs < OPEN_TUNE_MIN_INTERVAL_MS) {
+        ws.send(
+          JSON.stringify({
+            type: "radio_tune_ack",
+            ok: false,
+            code: "RATE_LIMITED",
+            retryAfterMs: OPEN_TUNE_MIN_INTERVAL_MS - (now - meta.lastTuneOpenMs),
+          })
+        );
+        return;
+      }
+      if (now - meta.openTuneWindowStartMs > OPEN_TUNE_WINDOW_MS) {
+        meta.openTuneWindowStartMs = now;
+        meta.openTuneCount = 0;
+      }
+      if (meta.openTuneCount >= OPEN_TUNE_MAX_PER_WINDOW) {
+        ws.send(
+          JSON.stringify({
+            type: "radio_tune_ack",
+            ok: false,
+            code: "RATE_LIMITED",
+            retryAfterMs: OPEN_TUNE_WINDOW_MS - (now - meta.openTuneWindowStartMs),
+          })
+        );
+        return;
+      }
+      meta.lastTuneOpenMs = now;
+      meta.openTuneCount++;
+    }
+
+    if (!enabled) {
+      meta.radioEnabled = false;
+      this.persistAttachment(ws, meta);
+      ws.send(JSON.stringify({ type: "radio_tune_ack", ok: true, enabled: false, band: meta.band }));
+      return;
+    }
+
+    if (band === "PRIVATE") {
+      const code = String(msg.privateCode ?? "").trim();
+      if (!PRIVATE_CODE_RE.test(code)) {
+        ws.send(JSON.stringify({ type: "radio_tune_ack", ok: false, code: "INVALID_CODE" }));
+        return;
+      }
+      meta.band = "PRIVATE";
+      meta.radioEnabled = true;
+      meta.channelKey = await this.computeChannelKey("PRIVATE", code);
+      this.persistAttachment(ws, meta);
+      ws.send(JSON.stringify({ type: "radio_tune_ack", ok: true, enabled: true, band: "PRIVATE" }));
+      return;
+    }
+
+    const rawMhz = Number(msg.openMhz ?? 92.5);
+    if (!Number.isFinite(rawMhz)) {
+      ws.send(JSON.stringify({ type: "radio_tune_ack", ok: false, code: "INVALID_FREQ" }));
+      return;
+    }
+    const normalizedMhz = normalizeOpenMhz(rawMhz);
+    meta.band = "OPEN";
+    meta.radioEnabled = true;
+    meta.channelKey = await this.computeChannelKey("OPEN", normalizedMhz.toFixed(1));
+    this.persistAttachment(ws, meta);
+    ws.send(
+      JSON.stringify({
+        type: "radio_tune_ack",
+        ok: true,
+        enabled: true,
+        band: "OPEN",
+        openMhz: normalizedMhz,
+      })
+    );
+  }
+
+  private handleRadioActivity(senderWs: WebSocket, sender: PeerMeta, msg: Record<string, unknown>) {
+    // Filtrado estricto: jamás revelar quién está hablando en un canal privado a otros canales
+    if (!sender.radioEnabled || !sender.channelKey) return;
+    const talking = Boolean(msg.isSpeakingOnRadio);
+    const payload = JSON.stringify({
+      type: "radio_activity",
+      userId: sender.userId,
+      displayName: sender.displayName,
+      isSpeakingOnRadio: talking,
+    });
+    for (const [rxWs, rxMeta] of this.sessions.entries()) {
+      if (rxWs === senderWs || rxMeta.userId === sender.userId) continue;
+      if (!rxMeta.radioEnabled || rxMeta.channelKey !== sender.channelKey) continue;
+      try {
+        rxWs.send(payload);
+      } catch {
+        this.sessions.delete(rxWs);
+      }
+    }
+  }
+
+  private handleVoiceFrame(senderWs: WebSocket, sender: PeerMeta, msg: Record<string, unknown>) {
+    const data = typeof msg.data === "string" ? msg.data : "";
+    if (data.length === 0 || data.length > MAX_VOICE_B64_LEN || !BASE64_RE.test(data)) return;
+
+    const levelId = Number(msg.levelId ?? sender.levelId);
+    const x = Number(msg.x ?? sender.x);
+    const z = Number(msg.z ?? sender.z);
+    const seq = Number(msg.seq ?? 0);
+    const timestampMs = Number(msg.timestampMs ?? Date.now());
+    if (
+      !Number.isFinite(levelId) ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(z) ||
+      !Number.isFinite(seq) ||
+      !Number.isFinite(timestampMs)
+    ) {
+      return;
+    }
+
+    sender.levelId = levelId;
+    sender.x = x;
+    sender.z = z;
+
+    // TODO: Validar hasRadioItem contra el inventario autoritativo de D1 cuando SectorRoom cargue inventario por sesión.
+    const isRadioTx = Boolean(msg.isRadio) && sender.radioEnabled && sender.channelKey.length > 0;
+    const inAnomaly = Boolean(msg.inAnomaly);
+    const normalizedSeq = ((Math.trunc(seq) % 65536) + 65536) % 65536;
+
+    for (const [rxWs, rxMeta] of this.sessions.entries()) {
+      // Sin loopback hacia el propio emisor
+      if (rxWs === senderWs || rxMeta.userId === sender.userId) continue;
+
+      const sameLevel = rxMeta.levelId === levelId;
+      const pairKey = `${sender.userId}->${rxMeta.userId}`;
+      const wasInProx = this.pairProximityMode.get(pairKey) ?? false;
+
+      let inProximity = false;
+      if (sameLevel) {
+        const dx = rxMeta.x - x;
+        const dz = rxMeta.z - z;
+        const dist = Math.hypot(dx, dz);
+        inProximity = wasInProx ? dist <= PROXIMITY_HYSTERESIS_EXIT : dist <= PROXIMITY_RADIUS;
+      }
+      this.pairProximityMode.set(pairKey, inProximity);
+
+      const sameFreq =
+        isRadioTx &&
+        rxMeta.radioEnabled &&
+        rxMeta.channelKey.length > 0 &&
+        rxMeta.channelKey === sender.channelKey;
+
+      if (inProximity) {
+        // Prioridad proximidad: UN solo frame PROXIMITY (sin segundo frame RADIO)
+        // No se envía channel, band, freq, pin ni channelKey.
+        const out = JSON.stringify({
+          type: "voice_frame",
+          userId: sender.userId,
+          displayName: sender.displayName,
+          levelId,
+          x,
+          z,
+          isRadio: false,
+          delivery: "PROXIMITY",
+          alsoOnRadio: sameFreq,
+          inAnomaly,
+          seq: normalizedSeq,
+          timestampMs,
+          data,
+        });
+        try {
+          rxWs.send(out);
+          this.stats.sentProximityFrames++;
+          if (isRadioTx) this.stats.dedupedAsProximity++;
+        } catch {
+          this.sessions.delete(rxWs);
+        }
+      } else if (isRadioTx) {
+        // Alcance por nivel en SectorRoom; solo reenviar RADIO si coinciden radioEnabled y channelKey
+        if (sameFreq && sameLevel) {
+          const out = JSON.stringify({
+            type: "voice_frame",
+            userId: sender.userId,
+            displayName: sender.displayName,
+            levelId,
+            x,
+            z,
+            isRadio: true,
+            delivery: "RADIO",
+            alsoOnRadio: false,
+            inAnomaly,
+            seq: normalizedSeq,
+            timestampMs,
+            data,
+          });
+          try {
+            rxWs.send(out);
+            this.stats.sentRadioFrames++;
+          } catch {
+            this.sessions.delete(rxWs);
+          }
+        } else {
+          this.stats.droppedFreqMismatch++;
+        }
+      }
+    }
   }
 
   private broadcast(payload: unknown, exclude?: WebSocket) {

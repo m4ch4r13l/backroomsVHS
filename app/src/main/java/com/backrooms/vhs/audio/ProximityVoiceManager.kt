@@ -27,7 +27,7 @@ data class ActiveSpeakerInfo(
     val id: String,
     val name: String,
     val isRadio: Boolean,
-    val channel: Int
+    val alsoOnRadio: Boolean = false
 )
 
 /**
@@ -37,25 +37,49 @@ data class ActiveSpeakerInfo(
  * Audio format:
  *   - Capture: 16 kHz, PCM 16-bit mono, 480 samples/frame (30 ms) with voice activity gate.
  *   - Playback: single stereo AudioTrack mixer (16 kHz, PCM 16-bit stereo) supporting
- *     simultaneous speakers, 3D distance attenuation (0–4 m = 100%, 4–18 m quadratic fade,
- *     >18 m or different level = silent), stereo left/right panning, and retro VHS
- *     walkie-talkie DSP (band-pass approximation, soft clip, and dynamic anomaly static).
+ *     simultaneous speakers, 3D distance attenuation (0–6 m = 100%, 6–24 m fade,
+ *     >24 m or different level = silent), stereo left/right panning, modular seq/timestamp
+ *     anti-echo deduplication (PROXIMITY > RADIO), per-peer mute, PTT clicks, and retro VHS
+ *     walkie-talkie DSP.
  */
 class ProximityVoiceManager(
-    private val onSendVoiceFrame: (pcmBytes: ByteArray, isRadio: Boolean, channel: Int, sequence: Int) -> Unit,
-    private val onLocalVoiceActivity: (isTalking: Boolean, isRadio: Boolean) -> Unit
+    private val onSendVoiceFrame: (pcmBytes: ByteArray, isRadioTx: Boolean, sequence: Int, timestampMs: Long) -> Unit,
+    private val onLocalVoiceActivity: (isTalking: Boolean, isRadioTx: Boolean) -> Unit
 ) {
     companion object {
         const val SAMPLE_RATE = 16000
         const val FRAME_SAMPLES = 480 // 30 ms at 16 kHz
         const val FRAME_BYTES = FRAME_SAMPLES * 2
         const val FULL_VOL_DIST = 6.0f
-        const val MAX_HEAR_DIST = 24.0f
-        private const val VAD_RMS_THRESHOLD = 0.009f
+        const val PROXIMITY_RADIUS = 24.0f
+        const val PROXIMITY_HYSTERESIS_EXIT = 25.5f // +1.5 m hysteresis
+        const val MAX_HEAR_DIST = PROXIMITY_RADIUS
         private const val VAD_HANGOVER_FRAMES = 10 // ~300 ms hold after voice drops
-        private const val CAPTURE_PREAMP_GAIN = 2.8f
-        private const val PLAYBACK_PROX_GAIN = 2.4f
-        private const val PLAYBACK_RADIO_GAIN = 2.2f
+        private const val DEDUP_RING_SIZE = 32
+        private const val DEDUP_TIME_WINDOW_MS = 150L
+        private const val DEDUP_COLLISION_MS = 120L
+
+        /**
+         * Modular distance on uint16 sequence numbers (0..65535) supporting 65535 -> 0 wrap.
+         */
+        fun seqModularDistance(a: Int, b: Int): Int {
+            val diff = ((a - b) and 0xFFFF)
+            return if (diff > 32768) 65536 - diff else diff
+        }
+
+        /**
+         * Helper computing walkie-talkie static intensity (ready for cross-level relays/tests).
+         */
+        fun computeRadioStaticLevel(
+            distance: Float,
+            sameLevel: Boolean,
+            inAnomaly: Boolean,
+            entityNear: Float
+        ): Float {
+            val distStatic = if (!sameLevel) 0.11f else ((distance - 40f) / 140f).coerceIn(0f, 0.08f)
+            return (0.045f + distStatic + (if (inAnomaly) 0.14f else 0f) + entityNear * 0.10f)
+                .coerceAtMost(0.36f)
+        }
 
         /**
          * Encodes 16-bit little-endian PCM mono into 8-bit ITU-T G.711 mu-law (2x smaller)
@@ -115,10 +139,18 @@ class ProximityVoiceManager(
     }
 
     private val running = AtomicBoolean(false)
+    @Volatile var localPlayerId: String = ""
     @Volatile var micEnabled: Boolean = false
     @Volatile var radioPttHeld: Boolean = false
     @Volatile var hasRadioItem: Boolean = false
-    @Volatile var radioChannel: Int = 1
+    @Volatile var radioEnabled: Boolean = true
+    @Volatile private var mutedPeerIds: Set<String> = emptySet()
+
+    fun setMutedPeers(ids: Set<String>) {
+        mutedPeerIds = ids
+    }
+
+    fun isPeerMuted(id: String): Boolean = mutedPeerIds.contains(id)
 
     // User-tunable microphone & voice playback settings (synced from SettingsOverlay / DataStore)
     @Volatile var micSourceMode: Int = 0           // 0=MIC, 1=VOICE_RECOGNITION, 2=VOICE_COMMUNICATION
@@ -149,6 +181,12 @@ class ProximityVoiceManager(
     private var noiseSuppressor: NoiseSuppressor? = null
     private var echoCanceler: AcousticEchoCanceler? = null
 
+    private class DedupEntry(
+        var seq: Int = -1,
+        var timestampMs: Long = 0L,
+        var wasProximity: Boolean = false
+    )
+
     private class SpeakerQueue(
         val id: String,
         val frames: ArrayDeque<QueuedFrame> = ArrayDeque()
@@ -156,9 +194,12 @@ class ProximityVoiceManager(
         var hpPrevX = 0f
         var hpPrevY = 0f
         var lpPrevY = 0f
+        val dedupRing = Array(DEDUP_RING_SIZE) { DedupEntry() }
+        var dedupCursor = 0
         @Volatile var lastActiveMs = 0L
         @Volatile var lastIsRadio = false
-        @Volatile var lastChannel = 1
+        @Volatile var lastAlsoOnRadio = false
+        @Volatile var lastRadioBurstActive = false
     }
 
     private class QueuedFrame(
@@ -167,19 +208,41 @@ class ProximityVoiceManager(
         val x: Float,
         val z: Float,
         val isRadio: Boolean,
-        val radioChannel: Int,
-        val senderInAnomaly: Boolean
+        val alsoOnRadio: Boolean,
+        val senderInAnomaly: Boolean,
+        val seq: Int,
+        val timestampMs: Long
     )
 
     private val speakers = ConcurrentHashMap<String, SpeakerQueue>()
     private val mixLeft = FloatArray(FRAME_SAMPLES)
     private val mixRight = FloatArray(FRAME_SAMPLES)
-    private val outInterleaved = ShortArray(FRAME_SAMPLES * 2)
     private val outBytes = ByteArray(FRAME_SAMPLES * 4)
     private val rng = Random(2026)
 
+    // Pending short synthesized walkie-talkie click (open/close squelch)
+    @Volatile private var pendingClickSamples: ShortArray? = null
+    private var clickCursor = 0
+
     @Volatile private var sequence = 0
     private var vadHangover = 0
+
+    fun playPttClick(isOpen: Boolean) {
+        val len = 360 // ~22.5 ms at 16 kHz
+        val buf = ShortArray(len)
+        val f0 = if (isOpen) 1320.0 else 880.0
+        val f1 = if (isOpen) 1760.0 else 580.0
+        for (i in 0 until len) {
+            val t = i.toDouble() / len
+            val env = (1.0 - t) * (if (i < 24) i / 24.0 else 1.0)
+            val freq = f0 + (f1 - f0) * t
+            val tone = sin(2.0 * Math.PI * freq * (i.toDouble() / SAMPLE_RATE))
+            val tick = (rng.nextFloat() * 2f - 1f) * 0.25f
+            buf[i] = ((tone * 0.42 + tick) * env * 18000.0).toInt().toShort()
+        }
+        clickCursor = 0
+        pendingClickSamples = buf
+    }
 
     @SuppressLint("MissingPermission")
     fun start(hasRecordPermission: Boolean) {
@@ -276,7 +339,9 @@ class ProximityVoiceManager(
     }
 
     /**
-     * Enqueues a decoded incoming UDP voice packet from a remote player.
+     * Enqueues a decoded incoming voice packet (server already filtered radio frequencies).
+     * Applies safety-net anti-echo deduplication prioritizing PROXIMITY over RADIO within
+     * a 32-sequence modular ring / ~150 ms timestamp window, plus per-peer mute & loopback guard.
      */
     fun enqueueRemoteVoice(
         senderId: String,
@@ -284,20 +349,29 @@ class ProximityVoiceManager(
         x: Float,
         z: Float,
         isRadio: Boolean,
-        channel: Int,
+        alsoOnRadio: Boolean,
         senderInAnomaly: Boolean,
-        pcmBytes: ByteArray
+        pcmBytes: ByteArray,
+        seq: Int = -1,
+        timestampMs: Long = System.currentTimeMillis()
     ) {
         if (!running.get()) return
-        // Radio packets only play if local player carries a Radio on the same channel.
+        val isLocalTest = senderId == "_local_test_"
+        if (!isLocalTest) {
+            // Never play our own audio back (no loopback)
+            if (localPlayerId.isNotEmpty() && senderId == localPlayerId) return
+            // Respect quick individual mute (even inside open frequencies)
+            if (mutedPeerIds.contains(senderId)) return
+        }
+
         if (isRadio) {
-            if (!hasRadioItem || channel != radioChannel) return
+            if (!hasRadioItem || !radioEnabled) return
         } else {
-            // Proximity packets outside the same level or max range are discarded early.
             if (levelId != listenerLevelId) return
             val dx = x - listenerX
             val dz = z - listenerZ
-            if (dx * dx + dz * dz > (MAX_HEAR_DIST + 2f) * (MAX_HEAR_DIST + 2f)) return
+            val maxR = PROXIMITY_HYSTERESIS_EXIT + 2f
+            if (dx * dx + dz * dz > maxR * maxR) return
         }
 
         val sampleCount = (pcmBytes.size / 2).coerceAtMost(FRAME_SAMPLES)
@@ -309,10 +383,50 @@ class ProximityVoiceManager(
         }
 
         val q = speakers.getOrPut(senderId) { SpeakerQueue(senderId) }
-        q.lastActiveMs = System.currentTimeMillis()
-        q.lastIsRadio = isRadio
-        q.lastChannel = channel
+        val now = System.currentTimeMillis()
+        val normSeq = if (seq >= 0) seq and 0xFFFF else -1
+
+        // Safety-net deduplication: modular seq distance + timestamp window
+        var discardAsDuplicate = false
         synchronized(q.frames) {
+            if (!isLocalTest && normSeq >= 0) {
+                for (entry in q.dedupRing) {
+                    if (entry.seq < 0) continue
+                    val dtMs = abs(timestampMs - entry.timestampMs)
+                    val sameSeq = seqModularDistance(normSeq, entry.seq) == 0
+                    val nearInTime = dtMs <= DEDUP_COLLISION_MS
+                    if (sameSeq || (nearInTime && entry.wasProximity != !isRadio && dtMs <= DEDUP_TIME_WINDOW_MS)) {
+                        if (isRadio && entry.wasProximity) {
+                            // PROXIMITY already arrived -> discard duplicate RADIO frame
+                            discardAsDuplicate = true
+                            break
+                        } else if (!isRadio && !entry.wasProximity && sameSeq) {
+                            // PROXIMITY arrived after RADIO -> remove queued RADIO duplicate
+                            q.frames.removeAll { it.isRadio && it.seq == entry.seq }
+                            entry.wasProximity = true
+                        }
+                    }
+                }
+                if (!discardAsDuplicate) {
+                    val slot = q.dedupRing[q.dedupCursor]
+                    slot.seq = normSeq
+                    slot.timestampMs = timestampMs
+                    slot.wasProximity = !isRadio
+                    q.dedupCursor = (q.dedupCursor + 1) % DEDUP_RING_SIZE
+                }
+            }
+            if (discardAsDuplicate) return
+
+            // Subtle RX walkie-talkie click when starting a new radio burst (or alsoOnRadio)
+            val isRadioActivity = isRadio || alsoOnRadio
+            if (isRadioActivity && (!q.lastRadioBurstActive || now - q.lastActiveMs > 450L)) {
+                playPttClick(isOpen = true)
+            }
+            q.lastRadioBurstActive = isRadioActivity
+            q.lastActiveMs = now
+            q.lastIsRadio = isRadio
+            q.lastAlsoOnRadio = alsoOnRadio
+
             if (q.frames.size > 10) {
                 q.frames.removeFirst() // Cap jitter buffer latency (~300 ms max)
             }
@@ -323,8 +437,10 @@ class ProximityVoiceManager(
                     x = x,
                     z = z,
                     isRadio = isRadio,
-                    radioChannel = channel,
-                    senderInAnomaly = senderInAnomaly
+                    alsoOnRadio = alsoOnRadio,
+                    senderInAnomaly = senderInAnomaly,
+                    seq = normSeq,
+                    timestampMs = timestampMs
                 )
             )
         }
@@ -334,13 +450,15 @@ class ProximityVoiceManager(
         val now = System.currentTimeMillis()
         val result = ArrayList<ActiveSpeakerInfo>()
         for ((id, q) in speakers) {
+            if (id == "_local_test_") continue
+            if (mutedPeerIds.contains(id)) continue
             if (now - q.lastActiveMs < 420L) {
                 result.add(
                     ActiveSpeakerInfo(
                         id = id,
                         name = nameLookup(id),
                         isRadio = q.lastIsRadio,
-                        channel = q.lastChannel
+                        alsoOnRadio = q.lastAlsoOnRadio
                     )
                 )
             }
@@ -426,7 +544,7 @@ class ProximityVoiceManager(
                     val read = activeRecorder.read(pcmBuf, 0, FRAME_BYTES)
                     if (read <= 0) continue
 
-                    val pttActive = radioPttHeld && hasRadioItem
+                    val pttActive = radioPttHeld && hasRadioItem && radioEnabled
                     val testing = micTestActive
                     val wantCapture = pttActive || micEnabled || testing
                     if (!wantCapture) {
@@ -471,7 +589,7 @@ class ProximityVoiceManager(
                             x = listenerX,
                             z = listenerZ,
                             isRadio = false,
-                            channel = radioChannel,
+                            alsoOnRadio = false,
                             senderInAnomaly = false,
                             pcmBytes = boosted
                         )
@@ -496,6 +614,9 @@ class ProximityVoiceManager(
                         else -> false
                     }
 
+                    if (pttActive != prevRadio) {
+                        playPttClick(isOpen = pttActive)
+                    }
                     if (transmitting != prevTalking || pttActive != prevRadio) {
                         prevTalking = transmitting
                         prevRadio = pttActive
@@ -504,7 +625,7 @@ class ProximityVoiceManager(
 
                     if (transmitting && !startedForTestOnly) {
                         val seq = (sequence++) and 0xFFFF
-                        onSendVoiceFrame(boosted, pttActive, radioChannel, seq)
+                        onSendVoiceFrame(boosted, pttActive, seq, System.currentTimeMillis())
                     }
                 }
             } catch (_: Throwable) {
@@ -574,6 +695,21 @@ class ProximityVoiceManager(
                         mixSpeakerFrame(q, frame)
                     }
 
+                    // Mix synthesized PTT click if active
+                    val click = pendingClickSamples
+                    if (click != null) {
+                        anyMixed = true
+                        for (i in 0 until FRAME_SAMPLES) {
+                            if (clickCursor >= click.size) {
+                                pendingClickSamples = null
+                                break
+                            }
+                            val s = click[clickCursor++] / 32768f
+                            mixLeft[i] += s
+                            mixRight[i] += s
+                        }
+                    }
+
                     if (!anyMixed) {
                         // Gentle sleep saves CPU when nobody is speaking.
                         Thread.sleep(15)
@@ -598,11 +734,17 @@ class ProximityVoiceManager(
 
     private fun mixSpeakerFrame(q: SpeakerQueue, frame: QueuedFrame) {
         if (frame.isRadio) {
-            // Global radio across levels with walkie-talkie filter + dynamic anomaly/entity static!
+            // Walkie-talkie bandpass + distance/level/anomaly/entity interference helper
+            val dx = frame.x - listenerX
+            val dz = frame.z - listenerZ
+            val dist = sqrt(dx * dx + dz * dz)
             val entityNear = ((18f - entityDistanceToListener) / 18f).coerceIn(0f, 1f)
-            val staticLevel = (0.045f +
-                (if (listenerInAnomaly || frame.senderInAnomaly) 0.14f else 0f) +
-                entityNear * 0.10f).coerceAtMost(0.32f)
+            val staticLevel = computeRadioStaticLevel(
+                distance = dist,
+                sameLevel = frame.levelId == listenerLevelId,
+                inAnomaly = listenerInAnomaly || frame.senderInAnomaly,
+                entityNear = entityNear
+            )
 
             for (i in 0 until FRAME_SAMPLES) {
                 val raw = frame.samples[i] / 32768f
@@ -627,7 +769,7 @@ class ProximityVoiceManager(
             val dx = frame.x - listenerX
             val dz = frame.z - listenerZ
             val dist = sqrt(dx * dx + dz * dz)
-            if (dist >= MAX_HEAR_DIST) return
+            if (dist >= PROXIMITY_HYSTERESIS_EXIT) return
 
             val gain = if (dist <= FULL_VOL_DIST) {
                 1.0f

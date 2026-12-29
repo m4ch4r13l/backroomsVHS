@@ -193,7 +193,11 @@ private fun BackroomsAppRoot(
                 onMicPermissionResult = viewModel::onMicPermissionResult,
                 onToggleMic = viewModel::toggleMic,
                 onRadioPttChange = viewModel::setRadioPtt,
-                onCycleRadioChannel = viewModel::cycleRadioChannel
+                onToggleRadioPower = viewModel::toggleRadioPower,
+                onTuneRadio = viewModel::tuneRadio,
+                onSaveRadioFavorite = viewModel::saveRadioFavorite,
+                onApplyRadioFavorite = viewModel::applyRadioFavorite,
+                onToggleMutePeer = viewModel::toggleMutePeer
             )
 
             GameScreenMode.PAUSED -> PauseOverlay(

@@ -84,6 +84,7 @@ interface NetworkTransport {
     fun broadcastTcp(message: TcpMessage, excludeClientId: String? = null)
 
     fun sendUdpToHost(data: ByteArray)
+    fun sendUdpToClient(clientId: String, data: ByteArray): Boolean
     fun broadcastUdp(data: ByteArray, excludeClientId: String? = null)
 
     fun bindClientUdpEndpoint(clientId: String, ip: String, udpPort: Int)

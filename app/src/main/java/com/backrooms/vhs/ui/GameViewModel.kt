@@ -311,8 +311,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 x: Float,
                 z: Float,
                 isRadio: Boolean,
-                channel: Int,
+                alsoOnRadio: Boolean,
                 inAnomaly: Boolean,
+                seq: Int,
+                timestampMs: Long,
                 pcmBytes: ByteArray
             ) {
                 multiplayer.voiceManager.enqueueRemoteVoice(
@@ -321,18 +323,27 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     x = x,
                     z = z,
                     isRadio = isRadio,
-                    channel = channel,
+                    alsoOnRadio = alsoOnRadio,
                     senderInAnomaly = inAnomaly,
-                    pcmBytes = pcmBytes
+                    pcmBytes = pcmBytes,
+                    seq = seq,
+                    timestampMs = timestampMs
                 )
+            }
+
+            override fun onVoiceNoiseAt(x: Float, z: Float, radius: Float) {
+                if (renderer.isEntityAuthoritative) {
+                    renderer.emitNoiseEvent(x, z, radius)
+                }
             }
 
             override fun onPeerUiUpdate(
                 peerCount: Int,
+                peers: List<com.backrooms.vhs.network.NetPeerSummary>,
                 activeSpeakers: List<ActiveSpeakerInfo>,
                 wsConnected: Boolean
             ) {
-                multiplayer.updateCloudVoiceUi(peerCount, activeSpeakers, wsConnected)
+                multiplayer.updateCloudVoiceUi(peerCount, activeSpeakers, wsConnected, peers)
             }
 
             override fun onToast(message: String) {
@@ -1400,9 +1411,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             syncLocalHeldItem()
             refreshMapSnapshot(lvl)
             syncCloudChunksAround(lvl, cx, cz, forceRefresh = false)
-            multiplayer.startExternalVoiceSession { pcm, isRadio, channel, seq ->
-                cloudOnlineSession.broadcastVoiceFrame(pcm, isRadio, channel, seq)
-            }
+            multiplayer.startExternalVoiceSession(
+                sender = { pcm, isRadioTx, seq, ts ->
+                    cloudOnlineSession.broadcastVoiceFrame(pcm, isRadioTx, seq, ts)
+                },
+                onRadioTune = { enabled, freq ->
+                    cloudOnlineSession.sendRadioTune(enabled, freq)
+                },
+                onRadioActivity = { speaking ->
+                    cloudOnlineSession.sendRadioActivity(speaking)
+                }
+            )
             cloudOnlineSession.connect(
                 token = sess.token,
                 userId = sess.userId,
@@ -1551,9 +1570,26 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         multiplayer.setRadioPtt(held)
     }
 
-    fun cycleRadioChannel() {
-        multiplayer.cycleRadioChannel()
-        showToast("Radio: Canal C${multiplayer.uiState.value.radioChannel}")
+    fun toggleRadioPower() {
+        multiplayer.toggleRadioPower()
+        val on = multiplayer.uiState.value.radioEnabled
+        showToast(if (on) "Radio encendido" else "Radio apagado")
+    }
+
+    fun tuneRadio(freq: com.backrooms.vhs.audio.RadioFrequency) {
+        multiplayer.tuneRadio(freq)
+    }
+
+    fun saveRadioFavorite(slot: Int) {
+        multiplayer.saveRadioFavorite(slot)
+    }
+
+    fun applyRadioFavorite(slot: Int) {
+        multiplayer.applyRadioFavorite(slot)
+    }
+
+    fun toggleMutePeer(peerId: String) {
+        multiplayer.toggleMutePeer(peerId)
     }
 
     // --- Lifecycle ---

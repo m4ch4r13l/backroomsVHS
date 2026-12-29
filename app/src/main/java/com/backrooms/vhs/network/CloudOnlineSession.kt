@@ -4,6 +4,8 @@ import android.util.Base64
 import android.util.Log
 import com.backrooms.vhs.audio.ActiveSpeakerInfo
 import com.backrooms.vhs.audio.ProximityVoiceManager
+import com.backrooms.vhs.audio.RadioBand
+import com.backrooms.vhs.audio.RadioFrequency
 import com.backrooms.vhs.game.BuildModeManager
 import com.backrooms.vhs.game.FurniturePosture
 import com.backrooms.vhs.game.ItemType
@@ -29,11 +31,19 @@ interface CloudOnlineCallbacks {
         x: Float,
         z: Float,
         isRadio: Boolean,
-        channel: Int,
+        alsoOnRadio: Boolean,
         inAnomaly: Boolean,
+        seq: Int,
+        timestampMs: Long,
         pcmBytes: ByteArray
     )
-    fun onPeerUiUpdate(peerCount: Int, activeSpeakers: List<ActiveSpeakerInfo>, wsConnected: Boolean)
+    fun onVoiceNoiseAt(x: Float, z: Float, radius: Float)
+    fun onPeerUiUpdate(
+        peerCount: Int,
+        peers: List<NetPeerSummary>,
+        activeSpeakers: List<ActiveSpeakerInfo>,
+        wsConnected: Boolean
+    )
     fun onToast(message: String)
 }
 
@@ -87,6 +97,11 @@ class CloudOnlineSession(
     @Volatile private var lastLocalState: PlayerVisualState? = null
     @Volatile private var lastLocalSpeaking: Boolean = false
     @Volatile private var lastLocalRadioTx: Boolean = false
+    @Volatile private var pendingRadioEnabled: Boolean = true
+    @Volatile private var pendingRadioFreq: RadioFrequency = RadioFrequency()
+    @Volatile private var lastLocalNoiseMs: Long = 0L
+    private val lastPeerNoiseMs = ConcurrentHashMap<String, Long>()
+    private val filteredRadioSpeakers = ConcurrentHashMap<String, Long>()
     @Volatile private var voiceSeq: Int = 0
 
     val isActive: Boolean get() = active
@@ -105,6 +120,7 @@ class CloudOnlineSession(
         localUserId = userId
         localDisplayName = displayName
         localLevelId = level.id
+        voiceManager.localPlayerId = userId
         if (connected && currentRoomKey == targetRoom) return
 
         currentRoomKey = targetRoom
@@ -112,7 +128,7 @@ class CloudOnlineSession(
         connected = false
         peers.clear()
         Log.i("CloudOnline", "Connecting SectorRoom $targetRoom as $displayName ($userId)")
-        callbacks.onPeerUiUpdate(peerCount = 1, activeSpeakers = emptyList(), wsConnected = false)
+        callbacks.onPeerUiUpdate(peerCount = 1, peers = emptyList(), activeSpeakers = emptyList(), wsConnected = false)
         syncClient.connectSectorRoom(token, level.id.toString(), chunkX, chunkZ, this)
     }
 
@@ -151,8 +167,8 @@ class CloudOnlineSession(
         if (st.isCrouching) flags = flags or UdpPlayerPose.FLAG_CROUCHING
         if (st.isJumping) flags = flags or UdpPlayerPose.FLAG_JUMPING
         if (st.flashlightOn) flags = flags or UdpPlayerPose.FLAG_FLASHLIGHT
-        if (lastLocalSpeaking) flags = flags or UdpPlayerPose.FLAG_SPEAKING
-        if (lastLocalRadioTx) flags = flags or UdpPlayerPose.FLAG_RADIO_TX
+        if (lastLocalSpeaking && !lastLocalRadioTx) flags = flags or UdpPlayerPose.FLAG_SPEAKING
+        // Never include FLAG_RADIO_TX in global pose broadcasts (protects private frequencies)
 
         val obj = JSONObject()
             .put("type", "pose")
@@ -198,8 +214,10 @@ class CloudOnlineSession(
             lastUiRefreshMs = now
             peers.entries.removeIf { (_, p) -> now - p.lastHeardMs > 18_000L }
             val speakers = voiceManager.getActiveSpeakers { id -> peers[id]?.name ?: "Explorador" }
+            val summaries = peers.map { (id, p) -> NetPeerSummary(id, p.name, p.levelId) }
             callbacks.onPeerUiUpdate(
                 peerCount = 1 + peers.size,
+                peers = summaries,
                 activeSpeakers = speakers,
                 wsConnected = connected
             )
@@ -240,7 +258,31 @@ class CloudOnlineSession(
 
     // --- Outbound real-time broadcasts ---
 
-    fun broadcastVoiceFrame(pcmBytes: ByteArray, isRadio: Boolean, channel: Int, seq: Int) {
+    fun sendRadioTune(enabled: Boolean, freq: RadioFrequency) {
+        pendingRadioEnabled = enabled
+        pendingRadioFreq = freq
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "radio_tune")
+            .put("enabled", enabled)
+            .put("band", freq.band.wire)
+        if (freq.band == RadioBand.OPEN) {
+            obj.put("openMhz", RadioFrequency.normalizeOpenMhz(freq.openMhz).toDouble())
+        } else {
+            obj.put("privateCode", RadioFrequency.normalizePrivateCode(freq.privateCode))
+        }
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun sendRadioActivity(isSpeakingOnRadio: Boolean) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "radio_activity")
+            .put("isSpeakingOnRadio", isSpeakingOnRadio)
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun broadcastVoiceFrame(pcmBytes: ByteArray, isRadioTx: Boolean, seq: Int, timestampMs: Long) {
         if (!active || !connected) return
         val muLaw = ProximityVoiceManager.encodeMuLaw(pcmBytes)
         val b64 = Base64.encodeToString(muLaw, Base64.NO_WRAP)
@@ -249,12 +291,19 @@ class CloudOnlineSession(
             .put("levelId", localLevelId)
             .put("x", localX.toDouble())
             .put("z", localZ.toDouble())
-            .put("isRadio", isRadio)
-            .put("channel", channel)
+            .put("isRadio", isRadioTx)
             .put("inAnomaly", localInAnomaly)
             .put("seq", seq)
+            .put("timestampMs", timestampMs)
             .put("data", b64)
         syncClient.sendSectorMessage(obj.toString())
+
+        // Rate-limited entity noise at local emitter position (no duplicate spam per 30 ms frame)
+        val now = System.currentTimeMillis()
+        if (now - lastLocalNoiseMs >= 650L) {
+            lastLocalNoiseMs = now
+            callbacks.onVoiceNoiseAt(localX, localZ, if (isRadioTx) 12f else 15f)
+        }
     }
 
     fun broadcastStructurePlaced(record: PlacedStructureRecord, chunkX: Int, chunkZ: Int) {
@@ -307,15 +356,18 @@ class CloudOnlineSession(
         connected = true
         currentRoomKey = roomKey
         Log.i("CloudOnline", "SectorRoom connected: $roomKey")
+        sendRadioTune(pendingRadioEnabled, pendingRadioFreq)
         sendPoseNow()
-        callbacks.onPeerUiUpdate(peerCount = 1 + peers.size, activeSpeakers = emptyList(), wsConnected = true)
+        val summaries = peers.map { (id, p) -> NetPeerSummary(id, p.name, p.levelId) }
+        callbacks.onPeerUiUpdate(peerCount = 1 + peers.size, peers = summaries, activeSpeakers = emptyList(), wsConnected = true)
         callbacks.onToast("Online conectado: $roomKey")
     }
 
     override fun onSectorDisconnected(reason: String) {
         connected = false
         Log.w("CloudOnline", "SectorRoom disconnected: $reason")
-        callbacks.onPeerUiUpdate(peerCount = 1 + peers.size, activeSpeakers = emptyList(), wsConnected = false)
+        val summaries = peers.map { (id, p) -> NetPeerSummary(id, p.name, p.levelId) }
+        callbacks.onPeerUiUpdate(peerCount = 1 + peers.size, peers = summaries, activeSpeakers = emptyList(), wsConnected = false)
         val now = System.currentTimeMillis()
         if (active && now - lastDisconnectToastMs >= 10_000L) {
             lastDisconnectToastMs = now
@@ -410,26 +462,69 @@ class CloudOnlineSession(
                     val propId = obj.optString("propId")
                     if (propId.isNotBlank()) callbacks.onRemoteContainerLooted(lvl, propId)
                 }
+                "radio_tune_ack" -> {
+                    val ok = obj.optBoolean("ok", false)
+                    val code = obj.optString("c", obj.optString("code", ""))
+                    if (!ok) {
+                        val msg = when (code) {
+                            "RATE_LIMITED" -> "Espera un momento antes de cambiar de frecuencia"
+                            "INVALID_CODE" -> "Código privado inválido (6 dígitos)"
+                            else -> "Sintonía rechazada por el servidor"
+                        }
+                        callbacks.onToast(msg)
+                    }
+                }
+                "radio_activity" -> {
+                    val uid = obj.optString("userId")
+                    if (uid.isBlank() || uid == localUserId) return
+                    val speaking = obj.optBoolean("isSpeakingOnRadio", false)
+                    if (speaking) {
+                        filteredRadioSpeakers[uid] = System.currentTimeMillis()
+                    } else {
+                        filteredRadioSpeakers.remove(uid)
+                    }
+                }
                 "voice_frame" -> {
                     val uid = obj.optString("userId")
                     if (uid.isBlank() || uid == localUserId) return
                     val name = obj.optString("displayName", "Explorador")
-                    peers.getOrPut(uid) { OnlinePeer(name = name, levelId = obj.optInt("levelId", localLevelId)) }.apply {
+                    val px = obj.optDouble("x", 0.0).toFloat()
+                    val pz = obj.optDouble("z", 0.0).toFloat()
+                    val lvlId = obj.optInt("levelId", localLevelId)
+                    peers.getOrPut(uid) { OnlinePeer(name = name, levelId = lvlId) }.apply {
                         this.name = name
                         lastHeardMs = System.currentTimeMillis()
                     }
                     val b64 = obj.optString("data")
-                    if (b64.isBlank()) return
+                    if (b64.isBlank() || b64.length > 1600) return
                     val muLaw = Base64.decode(b64, Base64.DEFAULT)
                     val pcm = ProximityVoiceManager.decodeMuLaw(muLaw)
+                    val delivery = VoiceDelivery.fromWire(obj.optString("delivery"))
+                    val isRadioDelivery = delivery == VoiceDelivery.RADIO
+                    val alsoOnRadio = obj.optBoolean("alsoOnRadio", false)
+                    val seq = obj.optInt("seq", -1)
+                    val ts = obj.optLong("timestampMs", System.currentTimeMillis())
+
+                    // Rate-limited entity noise if speaker is nearby in same level
+                    if (lvlId == localLevelId) {
+                        val now = System.currentTimeMillis()
+                        val prev = lastPeerNoiseMs[uid] ?: 0L
+                        if (now - prev >= 650L) {
+                            lastPeerNoiseMs[uid] = now
+                            callbacks.onVoiceNoiseAt(px, pz, if (isRadioDelivery) 12f else 15f)
+                        }
+                    }
+
                     callbacks.onRemoteVoiceFrame(
                         senderId = uid,
-                        levelId = obj.optInt("levelId", localLevelId),
-                        x = obj.optDouble("x", 0.0).toFloat(),
-                        z = obj.optDouble("z", 0.0).toFloat(),
-                        isRadio = obj.optBoolean("isRadio", false),
-                        channel = obj.optInt("channel", 1),
+                        levelId = lvlId,
+                        x = px,
+                        z = pz,
+                        isRadio = isRadioDelivery,
+                        alsoOnRadio = alsoOnRadio,
                         inAnomaly = obj.optBoolean("inAnomaly", false),
+                        seq = seq,
+                        timestampMs = ts,
                         pcmBytes = pcm
                     )
                 }

@@ -1,8 +1,12 @@
 package com.backrooms.vhs.network
 
 import android.content.Context
+import android.util.Log
 import com.backrooms.vhs.audio.ActiveSpeakerInfo
 import com.backrooms.vhs.audio.ProximityVoiceManager
+import com.backrooms.vhs.audio.RadioBand
+import com.backrooms.vhs.audio.RadioFrequency
+import com.backrooms.vhs.audio.RadioPreferences
 import com.backrooms.vhs.game.EntityAI
 import com.backrooms.vhs.game.EntityBehavior
 import com.backrooms.vhs.game.FurniturePosture
@@ -15,9 +19,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
+import kotlin.math.sqrt
 
 /**
  * Callbacks linking [MultiplayerSessionManager] back to the game engine / ViewModel.
@@ -61,10 +69,20 @@ data class MultiplayerUiSnapshot(
     val hasMicPermission: Boolean = false,
     val localSpeaking: Boolean = false,
     val radioPttHeld: Boolean = false,
-    val radioChannel: Int = 1,
+    val radioEnabled: Boolean = true,
+    val radioFrequency: RadioFrequency = RadioFrequency(),
+    val radioFavorites: List<RadioFrequency?> = listOf(null, null, null),
+    val mutedPeerIds: Set<String> = emptySet(),
     val activeSpeakers: List<ActiveSpeakerInfo> = emptyList(),
     val isCloudSectorActive: Boolean = false,
     val isCloudWsConnected: Boolean = false
+)
+
+data class RadioAuditStats(
+    val sentRadioFrames: Long,
+    val sentProximityFrames: Long,
+    val droppedFreqMismatch: Long,
+    val dedupedAsProximity: Long
 )
 
 /**
@@ -79,7 +97,6 @@ class MultiplayerSessionManager(
     private class InterpolatedPeer(
         var name: String,
         var levelId: Int,
-        var radioChannel: Int,
         var targetX: Float = 0f,
         var targetY: Float = 0f,
         var targetZ: Float = 0f,
@@ -99,12 +116,47 @@ class MultiplayerSessionManager(
         var lastHeardMs: Long = System.currentTimeMillis()
     )
 
+    private class HostRadioPeerState(
+        @Volatile var radioEnabled: Boolean = false,
+        @Volatile var hasRadioItem: Boolean = false,
+        @Volatile var band: RadioBand = RadioBand.OPEN,
+        @Volatile var channelKey: String = "",
+        var lastTuneOpenMs: Long = 0L,
+        var openWindowStartMs: Long = 0L,
+        var openWindowCount: Int = 0,
+        var lastTunePrivateMs: Long = 0L,
+        var privateWindowStartMs: Long = 0L,
+        var privateWindowCount: Int = 0
+    )
+
     val localPlayerId: String = "p_${UUID.randomUUID().toString().take(8)}"
+    private val radioPrefs = RadioPreferences(context.applicationContext)
     private val transport: LanTransport = LanTransport(context.applicationContext)
     val signalingClient: SignalingClient = DirectSignalingClient()
 
     private val peers = ConcurrentHashMap<String, InterpolatedPeer>()
-    private val _uiState = MutableStateFlow(MultiplayerUiSnapshot())
+    private val hostRadioStates = ConcurrentHashMap<String, HostRadioPeerState>()
+    private val pairProximityMode = ConcurrentHashMap<String, Boolean>()
+    private val sentRadioFrames = AtomicLong(0L)
+    private val sentProximityFrames = AtomicLong(0L)
+    private val droppedFreqMismatch = AtomicLong(0L)
+    private val dedupedAsProximity = AtomicLong(0L)
+    private val hostSessionSalt: String = ByteArray(24).let { buf ->
+        SecureRandom().nextBytes(buf)
+        buf.joinToString("") { "%02x".format(it) }
+    }
+    private val lastNoiseByPeerMs = ConcurrentHashMap<String, Long>()
+
+    @Volatile private var cloudRadioTuneSender: ((enabled: Boolean, freq: RadioFrequency) -> Unit)? = null
+    @Volatile private var cloudRadioActivitySender: ((isSpeakingOnRadio: Boolean) -> Unit)? = null
+
+    private val _uiState = MutableStateFlow(
+        MultiplayerUiSnapshot(
+            radioEnabled = radioPrefs.loadLastEnabled(),
+            radioFrequency = radioPrefs.loadLastFrequency(),
+            radioFavorites = radioPrefs.loadFavorites()
+        )
+    )
     val uiState: StateFlow<MultiplayerUiSnapshot> = _uiState.asStateFlow()
 
     @Volatile var localPlayerName: String = "Explorador"
@@ -133,38 +185,66 @@ class MultiplayerSessionManager(
     val isHostOrOffline: Boolean
         get() = _uiState.value.role != NetworkRole.CLIENT
 
-    @Volatile private var externalVoiceSender: ((pcm: ByteArray, isRadio: Boolean, channel: Int, seq: Int) -> Unit)? = null
+    @Volatile private var externalVoiceSender: ((pcm: ByteArray, isRadioTx: Boolean, seq: Int, timestampMs: Long) -> Unit)? = null
     @Volatile private var externalSessionActive: Boolean = false
 
     val voiceManager = ProximityVoiceManager(
-        onSendVoiceFrame = { pcm, isRadio, channel, seq ->
+        onSendVoiceFrame = { pcm, isRadioTx, seq, ts ->
             val ext = externalVoiceSender
             if (ext != null && externalSessionActive) {
-                ext(pcm, isRadio, channel, seq)
+                ext(pcm, isRadioTx, seq, ts)
             } else {
-                handleOutgoingVoice(pcm, isRadio, channel, seq)
+                handleOutgoingVoice(pcm, isRadioTx, seq, ts)
             }
         },
-        onLocalVoiceActivity = { talking, isRadio ->
-            _uiState.update { it.copy(localSpeaking = talking, radioPttHeld = isRadio && talking) }
+        onLocalVoiceActivity = { talking, isRadioTx ->
+            _uiState.update { it.copy(localSpeaking = talking, radioPttHeld = isRadioTx && talking) }
+            if (externalSessionActive) {
+                cloudRadioActivitySender?.invoke(talking && isRadioTx)
+            } else if (isSessionActive) {
+                if (transport.role == NetworkRole.HOST) {
+                    relayHostRadioActivity(localPlayerId, talking && isRadioTx)
+                } else {
+                    transport.sendTcpToHost(TcpMessage.RadioActivity(localPlayerId, talking && isRadioTx))
+                }
+            }
             if (talking && _uiState.value.role == NetworkRole.HOST) {
-                bridge.onVoiceNoiseAt(localX, localZ, if (isRadio) 12f else 15f)
+                bridge.onVoiceNoiseAt(localX, localZ, if (isRadioTx) 12f else 15f)
             }
         }
+    ).apply {
+        localPlayerId = this@MultiplayerSessionManager.localPlayerId
+        radioEnabled = _uiState.value.radioEnabled
+    }
+
+    fun getRadioAuditStats(): RadioAuditStats = RadioAuditStats(
+        sentRadioFrames = sentRadioFrames.get(),
+        sentProximityFrames = sentProximityFrames.get(),
+        droppedFreqMismatch = droppedFreqMismatch.get(),
+        dedupedAsProximity = dedupedAsProximity.get()
     )
 
     fun startExternalVoiceSession(
-        sender: (pcm: ByteArray, isRadio: Boolean, channel: Int, seq: Int) -> Unit
+        sender: (pcm: ByteArray, isRadioTx: Boolean, seq: Int, timestampMs: Long) -> Unit,
+        onRadioTune: ((enabled: Boolean, freq: RadioFrequency) -> Unit)? = null,
+        onRadioActivity: ((isSpeakingOnRadio: Boolean) -> Unit)? = null
     ) {
         externalVoiceSender = sender
+        cloudRadioTuneSender = onRadioTune
+        cloudRadioActivitySender = onRadioActivity
         externalSessionActive = true
+        voiceManager.radioEnabled = _uiState.value.radioEnabled
         voiceManager.start(_uiState.value.hasMicPermission)
+        onRadioTune?.invoke(_uiState.value.radioEnabled, _uiState.value.radioFrequency)
         _uiState.update { it.copy(isCloudSectorActive = true) }
     }
 
     fun stopExternalVoiceSession() {
         externalSessionActive = false
         externalVoiceSender = null
+        cloudRadioTuneSender = null
+        cloudRadioActivitySender = null
+        voiceManager.localPlayerId = localPlayerId
         if (!isSessionActive) {
             voiceManager.stop()
         }
@@ -183,7 +263,8 @@ class MultiplayerSessionManager(
     fun updateCloudVoiceUi(
         peerCount: Int,
         activeSpeakers: List<ActiveSpeakerInfo>,
-        wsConnected: Boolean = false
+        wsConnected: Boolean = false,
+        cloudPeers: List<NetPeerSummary> = emptyList()
     ) {
         if (!externalSessionActive) return
         _uiState.update {
@@ -191,6 +272,7 @@ class MultiplayerSessionManager(
                 isCloudSectorActive = true,
                 isCloudWsConnected = wsConnected,
                 peerCount = peerCount.coerceAtLeast(1),
+                peers = cloudPeers,
                 activeSpeakers = activeSpeakers
             )
         }
@@ -230,7 +312,11 @@ class MultiplayerSessionManager(
         this.localPlayerName = playerName.trim().ifBlank { "Host" }.take(16)
         this.maxPlayers = maxPlayers.coerceIn(2, 4)
         peers.clear()
+        hostRadioStates.clear()
+        pairProximityMode.clear()
         remoteEntityInitialized = false
+        voiceManager.localPlayerId = localPlayerId
+        syncLocalHostRadioState()
 
         val ok = transport.startHost(
             roomName = this.roomName,
@@ -368,19 +454,76 @@ class MultiplayerSessionManager(
     }
 
     fun setRadioPtt(held: Boolean) {
-        voiceManager.radioPttHeld = held
-        _uiState.update { it.copy(radioPttHeld = held && it.hasMicPermission) }
+        val active = held && _uiState.value.radioEnabled && voiceManager.hasRadioItem
+        voiceManager.radioPttHeld = active
+        _uiState.update { it.copy(radioPttHeld = active && it.hasMicPermission) }
     }
 
-    fun cycleRadioChannel() {
-        val next = (voiceManager.radioChannel % 4) + 1
-        voiceManager.radioChannel = next
-        _uiState.update { it.copy(radioChannel = next) }
-        if (isSessionActive) {
-            val msg = TcpMessage.RadioChannelUpdate(localPlayerId, next)
-            if (transport.role == NetworkRole.HOST) transport.broadcastTcp(msg)
-            else transport.sendTcpToHost(msg)
+    fun toggleRadioPower() {
+        val nextEnabled = !_uiState.value.radioEnabled
+        radioPrefs.saveLastEnabled(nextEnabled)
+        voiceManager.radioEnabled = nextEnabled
+        if (!nextEnabled) {
+            voiceManager.radioPttHeld = false
         }
+        _uiState.update { it.copy(radioEnabled = nextEnabled, radioPttHeld = if (!nextEnabled) false else it.radioPttHeld) }
+        dispatchRadioTune(nextEnabled, _uiState.value.radioFrequency)
+    }
+
+    fun tuneRadio(freq: RadioFrequency) {
+        val normalized = when (freq.band) {
+            RadioBand.OPEN -> freq.copy(openMhz = RadioFrequency.normalizeOpenMhz(freq.openMhz))
+            RadioBand.PRIVATE -> {
+                val clean = RadioFrequency.normalizePrivateCode(freq.privateCode)
+                if (!RadioFrequency.isValidPrivateCode(clean)) {
+                    bridge.onToast("El código privado debe tener 6 dígitos")
+                    return
+                }
+                freq.copy(privateCode = clean)
+            }
+        }
+        radioPrefs.saveLastFrequency(normalized)
+        _uiState.update { it.copy(radioFrequency = normalized) }
+        dispatchRadioTune(_uiState.value.radioEnabled, normalized)
+    }
+
+    fun saveRadioFavorite(slot: Int) {
+        if (slot !in 0 until RadioPreferences.FAVORITE_SLOTS) return
+        val current = _uiState.value.radioFrequency
+        radioPrefs.saveFavorite(slot, current)
+        val updated = radioPrefs.loadFavorites()
+        _uiState.update { it.copy(radioFavorites = updated) }
+        bridge.onToast("Favorito ${slot + 1} guardado: ${current.shortLabel()}")
+    }
+
+    fun applyRadioFavorite(slot: Int) {
+        val fav = _uiState.value.radioFavorites.getOrNull(slot) ?: run {
+            bridge.onToast("Favorito ${slot + 1} vacío")
+            return
+        }
+        if (!_uiState.value.radioEnabled) {
+            radioPrefs.saveLastEnabled(true)
+            voiceManager.radioEnabled = true
+            _uiState.update { it.copy(radioEnabled = true) }
+        }
+        tuneRadio(fav)
+        bridge.onToast("Sintonizado: ${fav.shortLabel()}")
+    }
+
+    fun toggleMutePeer(peerId: String) {
+        if (peerId.isBlank() || peerId == localPlayerId) return
+        val next = _uiState.value.mutedPeerIds.toMutableSet()
+        val muted = if (next.contains(peerId)) {
+            next.remove(peerId)
+            false
+        } else {
+            next.add(peerId)
+            true
+        }
+        voiceManager.setMutedPeers(next)
+        _uiState.update { it.copy(mutedPeerIds = next) }
+        val name = peers[peerId]?.name ?: "Jugador"
+        bridge.onToast(if (muted) "$name silenciado" else "$name desilenciado")
     }
 
     fun setHasRadioItem(hasRadio: Boolean) {
@@ -389,6 +532,50 @@ class MultiplayerSessionManager(
             voiceManager.radioPttHeld = false
             _uiState.update { it.copy(radioPttHeld = false) }
         }
+        if (isSessionActive) {
+            dispatchRadioTune(_uiState.value.radioEnabled, _uiState.value.radioFrequency)
+        }
+    }
+
+    private fun dispatchRadioTune(enabled: Boolean, freq: RadioFrequency) {
+        if (externalSessionActive) {
+            cloudRadioTuneSender?.invoke(enabled, freq)
+        }
+        if (!isSessionActive) return
+        if (transport.role == NetworkRole.HOST) {
+            syncLocalHostRadioState()
+        } else {
+            transport.sendTcpToHost(
+                TcpMessage.RadioTune(
+                    playerId = localPlayerId,
+                    enabled = enabled,
+                    band = freq.band.wire,
+                    openMhz = freq.openMhz,
+                    privateCode = if (freq.band == RadioBand.PRIVATE) freq.privateCode else "",
+                    hasRadioItem = voiceManager.hasRadioItem
+                )
+            )
+        }
+    }
+
+    private fun syncLocalHostRadioState() {
+        val freq = _uiState.value.radioFrequency
+        val enabled = _uiState.value.radioEnabled && voiceManager.hasRadioItem
+        val canonical = when (freq.band) {
+            RadioBand.OPEN -> "%.1f".format(RadioFrequency.normalizeOpenMhz(freq.openMhz))
+            RadioBand.PRIVATE -> RadioFrequency.normalizePrivateCode(freq.privateCode)
+        }
+        val state = hostRadioStates.getOrPut(localPlayerId) { HostRadioPeerState() }
+        state.radioEnabled = enabled
+        state.hasRadioItem = voiceManager.hasRadioItem
+        state.band = freq.band
+        state.channelKey = if (canonical.isNotEmpty()) computeChannelKey(freq.band, canonical) else ""
+    }
+
+    private fun computeChannelKey(band: RadioBand, canonicalValue: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val digest = md.digest("$hostSessionSalt|${band.wire}|$canonicalValue".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     // --- Reliable World Event Broadcasts ---
@@ -463,8 +650,8 @@ class MultiplayerSessionManager(
             if (localState.isCrouching) flags = flags or UdpPlayerPose.FLAG_CROUCHING
             if (localState.isJumping) flags = flags or UdpPlayerPose.FLAG_JUMPING
             if (localState.flashlightOn) flags = flags or UdpPlayerPose.FLAG_FLASHLIGHT
-            if (_uiState.value.localSpeaking) flags = flags or UdpPlayerPose.FLAG_SPEAKING
-            if (_uiState.value.radioPttHeld) flags = flags or UdpPlayerPose.FLAG_RADIO_TX
+            if (_uiState.value.localSpeaking && !_uiState.value.radioPttHeld) flags = flags or UdpPlayerPose.FLAG_SPEAKING
+            // Never leak FLAG_RADIO_TX inside global pose broadcasts
 
             val pkt = UdpPacketCodec.encodePose(
                 UdpPlayerPose(
@@ -553,25 +740,193 @@ class MultiplayerSessionManager(
         return out
     }
 
-    private fun handleOutgoingVoice(pcm: ByteArray, isRadio: Boolean, channel: Int, seq: Int) {
+    private fun handleOutgoingVoice(pcm: ByteArray, isRadioTx: Boolean, seq: Int, timestampMs: Long) {
         if (!isSessionActive) return
-        val pkt = UdpPacketCodec.encodeVoice(
-            UdpVoiceFrame(
+        if (transport.role == NetworkRole.HOST) {
+            syncLocalHostRadioState()
+            relayVoiceFromHost(
                 senderId = localPlayerId,
                 levelId = localLevelId,
                 x = localX,
                 z = localZ,
-                isRadio = isRadio,
-                radioChannel = channel,
+                isRadioTx = isRadioTx,
                 inAnomaly = localInAnomaly,
-                sequence = seq,
+                seq = seq,
+                timestampMs = timestampMs,
                 pcmBytes = pcm
             )
-        )
-        if (transport.role == NetworkRole.HOST) {
-            transport.broadcastUdp(pkt)
         } else {
+            val pkt = UdpPacketCodec.encodeVoice(
+                UdpVoiceFrame(
+                    senderId = localPlayerId,
+                    levelId = localLevelId,
+                    x = localX,
+                    z = localZ,
+                    isRadioTx = isRadioTx,
+                    delivery = if (isRadioTx) VoiceDelivery.RADIO else VoiceDelivery.PROXIMITY,
+                    alsoOnRadio = false,
+                    inAnomaly = localInAnomaly,
+                    sequence = seq,
+                    timestampMs = timestampMs,
+                    pcmBytes = pcm
+                )
+            )
             transport.sendUdpToHost(pkt)
+        }
+    }
+
+    private fun relayVoiceFromHost(
+        senderId: String,
+        levelId: Int,
+        x: Float,
+        z: Float,
+        isRadioTx: Boolean,
+        inAnomaly: Boolean,
+        seq: Int,
+        timestampMs: Long,
+        pcmBytes: ByteArray
+    ) {
+        val senderMeta = hostRadioStates[senderId]
+        val senderCanRadio = isRadioTx && senderMeta != null && senderMeta.hasRadioItem &&
+            senderMeta.radioEnabled && senderMeta.channelKey.isNotEmpty()
+
+        // 1. Deliver to every connected client with strict server-side filtering + hysteresis dedup
+        for ((rxId, rxPeer) in peers) {
+            if (rxId == senderId) continue
+            val rxMeta = hostRadioStates[rxId]
+            val sameLevel = rxPeer.levelId == levelId
+            val pairKey = "$senderId->$rxId"
+            val wasInProx = pairProximityMode[pairKey] ?: false
+            val inProximity = if (sameLevel && rxPeer.initialized) {
+                val dx = rxPeer.targetX - x
+                val dz = rxPeer.targetZ - z
+                val dist = sqrt(dx * dx + dz * dz)
+                if (wasInProx) dist <= ProximityVoiceManager.PROXIMITY_HYSTERESIS_EXIT
+                else dist <= ProximityVoiceManager.PROXIMITY_RADIUS
+            } else false
+            pairProximityMode[pairKey] = inProximity
+
+            val sameFreq = senderCanRadio && rxMeta != null && rxMeta.hasRadioItem &&
+                rxMeta.radioEnabled && rxMeta.channelKey.isNotEmpty() &&
+                rxMeta.channelKey == senderMeta!!.channelKey
+
+            if (inProximity) {
+                val pkt = UdpPacketCodec.encodeVoice(
+                    UdpVoiceFrame(
+                        senderId = senderId,
+                        levelId = levelId,
+                        x = x,
+                        z = z,
+                        isRadioTx = false,
+                        delivery = VoiceDelivery.PROXIMITY,
+                        alsoOnRadio = sameFreq,
+                        inAnomaly = inAnomaly,
+                        sequence = seq,
+                        timestampMs = timestampMs,
+                        pcmBytes = pcmBytes
+                    )
+                )
+                if (transport.sendUdpToClient(rxId, pkt)) {
+                    sentProximityFrames.incrementAndGet()
+                    if (senderCanRadio) dedupedAsProximity.incrementAndGet()
+                }
+            } else if (senderCanRadio) {
+                if (sameFreq) {
+                    val pkt = UdpPacketCodec.encodeVoice(
+                        UdpVoiceFrame(
+                            senderId = senderId,
+                            levelId = levelId,
+                            x = x,
+                            z = z,
+                            isRadioTx = true,
+                            delivery = VoiceDelivery.RADIO,
+                            alsoOnRadio = false,
+                            inAnomaly = inAnomaly,
+                            sequence = seq,
+                            timestampMs = timestampMs,
+                            pcmBytes = pcmBytes
+                        )
+                    )
+                    if (transport.sendUdpToClient(rxId, pkt)) {
+                        sentRadioFrames.incrementAndGet()
+                    }
+                } else {
+                    droppedFreqMismatch.incrementAndGet()
+                }
+            }
+        }
+
+        // 2. Host itself as receiver (never loopback to self!)
+        if (senderId != localPlayerId) {
+            val hostMeta = hostRadioStates[localPlayerId]
+            val sameLevel = localLevelId == levelId
+            val pairKey = "$senderId->$localPlayerId"
+            val wasInProx = pairProximityMode[pairKey] ?: false
+            val inProximity = if (sameLevel) {
+                val dx = localX - x
+                val dz = localZ - z
+                val dist = sqrt(dx * dx + dz * dz)
+                if (wasInProx) dist <= ProximityVoiceManager.PROXIMITY_HYSTERESIS_EXIT
+                else dist <= ProximityVoiceManager.PROXIMITY_RADIUS
+            } else false
+            pairProximityMode[pairKey] = inProximity
+
+            val sameFreq = senderCanRadio && hostMeta != null && hostMeta.hasRadioItem &&
+                hostMeta.radioEnabled && hostMeta.channelKey.isNotEmpty() &&
+                hostMeta.channelKey == senderMeta!!.channelKey
+
+            if (inProximity) {
+                sentProximityFrames.incrementAndGet()
+                if (senderCanRadio) dedupedAsProximity.incrementAndGet()
+                voiceManager.enqueueRemoteVoice(
+                    senderId = senderId,
+                    levelId = levelId,
+                    x = x,
+                    z = z,
+                    isRadio = false,
+                    alsoOnRadio = sameFreq,
+                    senderInAnomaly = inAnomaly,
+                    pcmBytes = pcmBytes,
+                    seq = seq,
+                    timestampMs = timestampMs
+                )
+            } else if (senderCanRadio) {
+                if (sameFreq) {
+                    sentRadioFrames.incrementAndGet()
+                    voiceManager.enqueueRemoteVoice(
+                        senderId = senderId,
+                        levelId = levelId,
+                        x = x,
+                        z = z,
+                        isRadio = true,
+                        alsoOnRadio = false,
+                        senderInAnomaly = inAnomaly,
+                        pcmBytes = pcmBytes,
+                        seq = seq,
+                        timestampMs = timestampMs
+                    )
+                } else {
+                    droppedFreqMismatch.incrementAndGet()
+                }
+            }
+        }
+
+        // Lightweight audit log every ~100 drops or radio frames
+        val dropped = droppedFreqMismatch.get()
+        if (dropped > 0 && dropped % 100L == 0L) {
+            Log.d("RadioAudit", "LAN Host stats=${getRadioAuditStats()}")
+        }
+    }
+
+    private fun relayHostRadioActivity(senderId: String, speakingOnRadio: Boolean) {
+        val senderMeta = hostRadioStates[senderId] ?: return
+        if (!senderMeta.radioEnabled || senderMeta.channelKey.isEmpty()) return
+        val msg = TcpMessage.RadioActivity(senderId, speakingOnRadio)
+        for ((rxId, _) in peers) {
+            if (rxId == senderId) continue
+            val rxMeta = hostRadioStates[rxId] ?: continue
+            if (!rxMeta.radioEnabled || rxMeta.channelKey != senderMeta.channelKey) continue
+            transport.sendTcpToClient(rxId, msg)
         }
     }
 
@@ -592,18 +947,23 @@ class MultiplayerSessionManager(
                 }
                 val newPeer = InterpolatedPeer(
                     name = message.playerName,
-                    levelId = bridge.getCurrentLevel().id,
-                    radioChannel = 1
+                    levelId = bridge.getCurrentLevel().id
                 )
                 peers[cid] = newPeer
+                hostRadioStates[cid] = HostRadioPeerState(
+                    radioEnabled = false,
+                    hasRadioItem = false,
+                    band = RadioBand.OPEN,
+                    channelKey = computeChannelKey(RadioBand.OPEN, "92.5")
+                )
                 transport.bindClientUdpEndpoint(cid, "", message.udpPort)
 
-                // Send complete authoritative world snapshot to the joining client
+                // Send complete authoritative world snapshot to the joining client (no channelKey/freq)
                 val existingSummaries = ArrayList<NetPeerSummary>(peers.size + 1)
-                existingSummaries.add(NetPeerSummary(localPlayerId, localPlayerName, bridge.getCurrentLevel().id, voiceManager.radioChannel))
+                existingSummaries.add(NetPeerSummary(localPlayerId, localPlayerName, bridge.getCurrentLevel().id))
                 for ((pid, p) in peers) {
                     if (pid != cid) {
-                        existingSummaries.add(NetPeerSummary(pid, p.name, p.levelId, p.radioChannel))
+                        existingSummaries.add(NetPeerSummary(pid, p.name, p.levelId))
                     }
                 }
                 val welcome = TcpMessage.WelcomeSnapshot(
@@ -620,7 +980,7 @@ class MultiplayerSessionManager(
                 transport.sendTcpToClient(cid, welcome)
 
                 // Announce new player to everyone else
-                val summary = NetPeerSummary(cid, message.playerName, bridge.getCurrentLevel().id, 1)
+                val summary = NetPeerSummary(cid, message.playerName, bridge.getCurrentLevel().id)
                 transport.broadcastTcp(TcpMessage.PlayerJoined(summary), excludeClientId = cid)
                 refreshPeerUi()
                 bridge.onToast("${message.playerName} se unió a la sala")
@@ -632,9 +992,11 @@ class MultiplayerSessionManager(
                 peers.clear()
                 for (summary in message.peers) {
                     if (summary.id == localPlayerId) continue
-                    peers[summary.id] = InterpolatedPeer(summary.name, summary.levelId, summary.radioChannel)
+                    peers[summary.id] = InterpolatedPeer(summary.name, summary.levelId)
                 }
+                voiceManager.localPlayerId = localPlayerId
                 voiceManager.start(_uiState.value.hasMicPermission)
+                dispatchRadioTune(_uiState.value.radioEnabled, _uiState.value.radioFrequency)
                 _uiState.update {
                     it.copy(
                         connectionState = MultiplayerConnectionState.CONNECTED,
@@ -659,7 +1021,7 @@ class MultiplayerSessionManager(
 
             is TcpMessage.PlayerJoined -> {
                 if (message.peer.id == localPlayerId) return
-                peers[message.peer.id] = InterpolatedPeer(message.peer.name, message.peer.levelId, message.peer.radioChannel)
+                peers[message.peer.id] = InterpolatedPeer(message.peer.name, message.peer.levelId)
                 refreshPeerUi()
                 bridge.onToast("${message.peer.name} se unió")
             }
@@ -712,12 +1074,86 @@ class MultiplayerSessionManager(
                 refreshPeerUi()
             }
 
-            is TcpMessage.RadioChannelUpdate -> {
-                peers[message.playerId]?.radioChannel = message.channel
-                if (transport.role == NetworkRole.HOST) {
-                    transport.broadcastTcp(message, excludeClientId = senderId)
+            is TcpMessage.RadioTune -> {
+                if (transport.role != NetworkRole.HOST) return
+                val cid = senderId ?: message.playerId
+                val st = hostRadioStates.getOrPut(cid) { HostRadioPeerState() }
+                val now = System.currentTimeMillis()
+                val band = RadioBand.fromWire(message.band)
+
+                if (band == RadioBand.PRIVATE && message.enabled) {
+                    if (now - st.lastTunePrivateMs < 1000L) {
+                        transport.sendTcpToClient(cid, TcpMessage.RadioTuneAck(false, st.radioEnabled, st.band.wire, code = "RATE_LIMITED", retryAfterMs = 1000L - (now - st.lastTunePrivateMs)))
+                        return
+                    }
+                    if (now - st.privateWindowStartMs > 15_000L) {
+                        st.privateWindowStartMs = now
+                        st.privateWindowCount = 0
+                    }
+                    if (st.privateWindowCount >= 4) {
+                        transport.sendTcpToClient(cid, TcpMessage.RadioTuneAck(false, st.radioEnabled, st.band.wire, code = "RATE_LIMITED", retryAfterMs = 15_000L - (now - st.privateWindowStartMs)))
+                        return
+                    }
+                    st.lastTunePrivateMs = now
+                    st.privateWindowCount++
+                } else {
+                    if (now - st.lastTuneOpenMs < 250L) {
+                        transport.sendTcpToClient(cid, TcpMessage.RadioTuneAck(false, st.radioEnabled, st.band.wire, code = "RATE_LIMITED", retryAfterMs = 250L - (now - st.lastTuneOpenMs)))
+                        return
+                    }
+                    if (now - st.openWindowStartMs > 5_000L) {
+                        st.openWindowStartMs = now
+                        st.openWindowCount = 0
+                    }
+                    if (st.openWindowCount >= 8) {
+                        transport.sendTcpToClient(cid, TcpMessage.RadioTuneAck(false, st.radioEnabled, st.band.wire, code = "RATE_LIMITED", retryAfterMs = 5_000L - (now - st.openWindowStartMs)))
+                        return
+                    }
+                    st.lastTuneOpenMs = now
+                    st.openWindowCount++
                 }
-                refreshPeerUi()
+
+                st.hasRadioItem = message.hasRadioItem
+                if (!message.enabled) {
+                    st.radioEnabled = false
+                    transport.sendTcpToClient(cid, TcpMessage.RadioTuneAck(true, false, st.band.wire))
+                    return
+                }
+                if (band == RadioBand.PRIVATE) {
+                    val code = RadioFrequency.normalizePrivateCode(message.privateCode)
+                    if (!RadioFrequency.isValidPrivateCode(code)) {
+                        transport.sendTcpToClient(cid, TcpMessage.RadioTuneAck(false, st.radioEnabled, st.band.wire, code = "INVALID_CODE"))
+                        return
+                    }
+                    st.band = RadioBand.PRIVATE
+                    st.radioEnabled = true
+                    st.channelKey = computeChannelKey(RadioBand.PRIVATE, code)
+                    transport.sendTcpToClient(cid, TcpMessage.RadioTuneAck(true, true, RadioBand.PRIVATE.wire))
+                } else {
+                    val mhz = RadioFrequency.normalizeOpenMhz(message.openMhz)
+                    st.band = RadioBand.OPEN
+                    st.radioEnabled = true
+                    st.channelKey = computeChannelKey(RadioBand.OPEN, "%.1f".format(mhz))
+                    transport.sendTcpToClient(cid, TcpMessage.RadioTuneAck(true, true, RadioBand.OPEN.wire, openMhz = mhz))
+                }
+            }
+
+            is TcpMessage.RadioTuneAck -> {
+                if (!message.ok) {
+                    val msg = when (message.code) {
+                        "RATE_LIMITED" -> "Espera un momento antes de cambiar de frecuencia"
+                        "INVALID_CODE" -> "Código privado inválido (6 dígitos)"
+                        else -> "Sintonía rechazada"
+                    }
+                    bridge.onToast(msg)
+                }
+            }
+
+            is TcpMessage.RadioActivity -> {
+                if (transport.role == NetworkRole.HOST) {
+                    val cid = senderId ?: message.playerId
+                    relayHostRadioActivity(cid, message.isSpeakingOnRadio)
+                }
             }
 
             is TcpMessage.HostClosing -> {
@@ -734,10 +1170,11 @@ class MultiplayerSessionManager(
                 val pose = UdpPacketCodec.decodePose(data, length) ?: return
                 if (pose.playerId == localPlayerId) return
                 val peer = peers[pose.playerId] ?: return
+                val sanitizedFlags = pose.flags and UdpPlayerPose.FLAG_RADIO_TX.inv()
                 if (transport.role == NetworkRole.HOST) {
                     transport.bindClientUdpEndpoint(pose.playerId, senderIp, senderPort)
-                    // Relay pose to other clients
-                    transport.broadcastUdp(data.copyOf(length), excludeClientId = pose.playerId)
+                    val safeBytes = UdpPacketCodec.encodePose(pose.copy(flags = sanitizedFlags))
+                    transport.broadcastUdp(safeBytes, excludeClientId = pose.playerId)
                 }
                 peer.levelId = pose.levelId
                 peer.targetX = pose.x
@@ -746,7 +1183,7 @@ class MultiplayerSessionManager(
                 peer.targetYaw = pose.yaw
                 peer.targetPitch = pose.pitch
                 peer.targetSeatY = pose.seatY
-                peer.flags = pose.flags
+                peer.flags = sanitizedFlags
                 peer.equippedItem = UdpPacketCodec.ordinalToItem(pose.equippedItemOrdinal)
                 peer.posture = UdpPacketCodec.ordinalToPosture(pose.postureOrdinal)
                 peer.lastHeardMs = System.currentTimeMillis()
@@ -773,21 +1210,39 @@ class MultiplayerSessionManager(
                 val vf = UdpPacketCodec.decodeVoice(data, length) ?: return
                 if (vf.senderId == localPlayerId) return
                 if (transport.role == NetworkRole.HOST) {
-                    // Relay voice packet to other connected clients
-                    transport.broadcastUdp(data.copyOf(length), excludeClientId = vf.senderId)
-                    // Emit AI sound event on Host so stalker EntityAI investigates voices/radio!
-                    bridge.onVoiceNoiseAt(vf.x, vf.z, if (vf.isRadio) 12f else 15f)
+                    // Rate-limited AI noise event on Host so stalker EntityAI investigates voices/radio
+                    val now = System.currentTimeMillis()
+                    val prev = lastNoiseByPeerMs[vf.senderId] ?: 0L
+                    if (now - prev >= 650L) {
+                        lastNoiseByPeerMs[vf.senderId] = now
+                        bridge.onVoiceNoiseAt(vf.x, vf.z, if (vf.isRadioTx) 12f else 15f)
+                    }
+                    relayVoiceFromHost(
+                        senderId = vf.senderId,
+                        levelId = vf.levelId,
+                        x = vf.x,
+                        z = vf.z,
+                        isRadioTx = vf.isRadioTx,
+                        inAnomaly = vf.inAnomaly,
+                        seq = vf.sequence,
+                        timestampMs = vf.timestampMs,
+                        pcmBytes = vf.pcmBytes
+                    )
+                } else {
+                    // Client simply plays what Host already filtered (plus client safety-net dedup)
+                    voiceManager.enqueueRemoteVoice(
+                        senderId = vf.senderId,
+                        levelId = vf.levelId,
+                        x = vf.x,
+                        z = vf.z,
+                        isRadio = vf.delivery == VoiceDelivery.RADIO,
+                        alsoOnRadio = vf.alsoOnRadio,
+                        senderInAnomaly = vf.inAnomaly,
+                        pcmBytes = vf.pcmBytes,
+                        seq = vf.sequence,
+                        timestampMs = vf.timestampMs
+                    )
                 }
-                voiceManager.enqueueRemoteVoice(
-                    senderId = vf.senderId,
-                    levelId = vf.levelId,
-                    x = vf.x,
-                    z = vf.z,
-                    isRadio = vf.isRadio,
-                    channel = vf.radioChannel,
-                    senderInAnomaly = vf.inAnomaly,
-                    pcmBytes = vf.pcmBytes
-                )
             }
         }
     }
@@ -799,6 +1254,8 @@ class MultiplayerSessionManager(
             return
         }
         val removed = peers.remove(clientId)
+        hostRadioStates.remove(clientId)
+        pairProximityMode.keys.removeIf { it.startsWith("$clientId->") || it.endsWith("->$clientId") }
         if (transport.role == NetworkRole.HOST) {
             transport.broadcastTcp(TcpMessage.PlayerLeft(clientId, reason))
         }
@@ -816,7 +1273,7 @@ class MultiplayerSessionManager(
     }
 
     private fun refreshPeerUi() {
-        val list = peers.map { (id, p) -> NetPeerSummary(id, p.name, p.levelId, p.radioChannel) }
+        val list = peers.map { (id, p) -> NetPeerSummary(id, p.name, p.levelId) }
         _uiState.update { it.copy(peers = list, peerCount = list.size + 1) }
     }
 

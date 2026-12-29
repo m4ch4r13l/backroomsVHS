@@ -16,11 +16,22 @@ import java.nio.ByteOrder
  * Reliable channel (TCP, newline-delimited JSON):
  *   JOIN, WELCOME_SNAPSHOT, PLAYER_JOINED, PLAYER_LEFT, DOOR_TOGGLE,
  *   STRUCTURE_PLACE, STRUCTURE_REMOVE, CONTAINER_LOOT, PLAYER_DAMAGE,
- *   LEVEL_CHANGE, RADIO_CHANNEL, HOST_CLOSING, JOIN_REJECTED
+ *   LEVEL_CHANGE, RADIO_TUNE, RADIO_TUNE_ACK, RADIO_ACTIVITY, HOST_CLOSING, JOIN_REJECTED
  *
  * Fast unreliable channel (UDP, compact binary header + payload):
  *   PLAYER_POSE (1), ENTITY_STATE (2), VOICE_FRAME (3)
  */
+enum class VoiceDelivery(val code: Byte) {
+    PROXIMITY(0),
+    RADIO(1);
+
+    companion object {
+        fun fromCode(code: Int): VoiceDelivery = if (code == 1) RADIO else PROXIMITY
+        fun fromWire(raw: String?): VoiceDelivery =
+            if (raw.equals("RADIO", ignoreCase = true)) RADIO else PROXIMITY
+    }
+}
+
 object NetworkProtocol {
     const val PROTOCOL_VERSION = 1
     const val DEFAULT_TCP_PORT = 49321
@@ -138,8 +149,33 @@ sealed class TcpMessage {
         override val type = "LEVEL_CHANGE"
     }
 
-    data class RadioChannelUpdate(val playerId: String, val channel: Int) : TcpMessage() {
-        override val type = "RADIO_CHANNEL"
+    data class RadioTune(
+        val playerId: String,
+        val enabled: Boolean,
+        val band: String,
+        val openMhz: Float = 92.5f,
+        val privateCode: String = "",
+        val hasRadioItem: Boolean = false
+    ) : TcpMessage() {
+        override val type = "RADIO_TUNE"
+    }
+
+    data class RadioTuneAck(
+        val ok: Boolean,
+        val enabled: Boolean,
+        val band: String,
+        val openMhz: Float? = null,
+        val code: String? = null,
+        val retryAfterMs: Long = 0L
+    ) : TcpMessage() {
+        override val type = "RADIO_TUNE_ACK"
+    }
+
+    data class RadioActivity(
+        val playerId: String,
+        val isSpeakingOnRadio: Boolean
+    ) : TcpMessage() {
+        override val type = "RADIO_ACTIVITY"
     }
 
     data class HostClosing(val reason: String = "El anfitrión cerró la sala") : TcpMessage() {
@@ -207,9 +243,25 @@ sealed class TcpMessage {
                 o.put("id", playerId)
                 o.put("lvl", levelId)
             }
-            is RadioChannelUpdate -> {
+            is RadioTune -> {
                 o.put("id", playerId)
-                o.put("ch", channel)
+                o.put("en", enabled)
+                o.put("b", band)
+                o.put("mhz", openMhz.toDouble())
+                if (privateCode.isNotEmpty()) o.put("pc", privateCode)
+                o.put("hr", hasRadioItem)
+            }
+            is RadioTuneAck -> {
+                o.put("ok", ok)
+                o.put("en", enabled)
+                o.put("b", band)
+                if (openMhz != null) o.put("mhz", openMhz.toDouble())
+                if (code != null) o.put("c", code)
+                if (retryAfterMs > 0L) o.put("ra", retryAfterMs)
+            }
+            is RadioActivity -> {
+                o.put("id", playerId)
+                o.put("tx", isSpeakingOnRadio)
             }
             is HostClosing -> o.put("r", reason)
         }
@@ -276,7 +328,26 @@ sealed class TcpMessage {
                         o.optDouble("z", 0.0).toFloat()
                     )
                     "LEVEL_CHANGE" -> LevelChange(o.getString("id"), o.optInt("lvl", 0))
-                    "RADIO_CHANNEL" -> RadioChannelUpdate(o.getString("id"), o.optInt("ch", 1).coerceIn(1, 4))
+                    "RADIO_TUNE" -> RadioTune(
+                        playerId = o.getString("id"),
+                        enabled = o.optBoolean("en", false),
+                        band = o.optString("b", "OPEN"),
+                        openMhz = o.optDouble("mhz", 92.5).toFloat(),
+                        privateCode = o.optString("pc", ""),
+                        hasRadioItem = o.optBoolean("hr", false)
+                    )
+                    "RADIO_TUNE_ACK" -> RadioTuneAck(
+                        ok = o.optBoolean("ok", false),
+                        enabled = o.optBoolean("en", false),
+                        band = o.optString("b", "OPEN"),
+                        openMhz = if (o.has("mhz")) o.optDouble("mhz", 92.5).toFloat() else null,
+                        code = o.optString("c").takeIf { it.isNotBlank() },
+                        retryAfterMs = o.optLong("ra", 0L)
+                    )
+                    "RADIO_ACTIVITY" -> RadioActivity(
+                        playerId = o.getString("id"),
+                        isSpeakingOnRadio = o.optBoolean("tx", false)
+                    )
                     "HOST_CLOSING" -> HostClosing(o.optString("r", "El anfitrión cerró la sala"))
                     else -> null
                 }
@@ -290,14 +361,12 @@ sealed class TcpMessage {
 data class NetPeerSummary(
     val id: String,
     val name: String,
-    val levelId: Int,
-    val radioChannel: Int = 1
+    val levelId: Int
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("n", name)
         put("lvl", levelId)
-        put("ch", radioChannel)
     }
 
     companion object {
@@ -308,8 +377,7 @@ data class NetPeerSummary(
             return NetPeerSummary(
                 id = id,
                 name = o.optString("n", "Explorador").take(18),
-                levelId = o.optInt("lvl", 0),
-                radioChannel = o.optInt("ch", 1).coerceIn(1, 4)
+                levelId = o.optInt("lvl", 0)
             )
         }
     }
@@ -392,10 +460,12 @@ data class UdpVoiceFrame(
     val levelId: Int,
     val x: Float,
     val z: Float,
-    val isRadio: Boolean,
-    val radioChannel: Int,
+    val isRadioTx: Boolean,
+    val delivery: VoiceDelivery,
+    val alsoOnRadio: Boolean,
     val inAnomaly: Boolean,
     val sequence: Int,
+    val timestampMs: Long,
     val pcmBytes: ByteArray
 )
 
@@ -499,11 +569,18 @@ object UdpPacketCodec {
         }
     }
 
+    const val MAX_UDP_VOICE_PACKET_BYTES = 1400
+    const val MAX_VOICE_PCM_BYTES = 1280
+
     fun encodeVoice(frame: UdpVoiceFrame): ByteArray {
         val idBytes = frame.senderId.toByteArray(Charsets.UTF_8).let {
             if (it.size > 24) it.copyOf(24) else it
         }
-        val cap = 1 + 1 + idBytes.size + 1 + 4 * 2 + 1 + 1 + 2 + 2 + frame.pcmBytes.size
+        val safePcm = if (frame.pcmBytes.size > MAX_VOICE_PCM_BYTES) {
+            frame.pcmBytes.copyOf(MAX_VOICE_PCM_BYTES)
+        } else frame.pcmBytes
+        // Header: type(1)+idLen(1)+id+level(1)+x(4)+z(4)+flags(1)+delivery(1)+seq(2)+ts(8)+pcmLen(2)+pcm
+        val cap = 1 + 1 + idBytes.size + 1 + 4 * 2 + 1 + 1 + 2 + 8 + 2 + safePcm.size
         val buf = ByteBuffer.allocate(cap).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(NetworkProtocol.UDP_TYPE_VOICE_FRAME)
         buf.put(idBytes.size.toByte())
@@ -511,32 +588,37 @@ object UdpPacketCodec {
         buf.put(frame.levelId.toByte())
         buf.putFloat(frame.x)
         buf.putFloat(frame.z)
-        val flags = (if (frame.isRadio) 1 else 0) or (if (frame.inAnomaly) 2 else 0)
+        val flags = (if (frame.isRadioTx) 1 else 0) or
+            (if (frame.inAnomaly) 2 else 0) or
+            (if (frame.alsoOnRadio) 4 else 0)
         buf.put(flags.toByte())
-        buf.put(frame.radioChannel.coerceIn(1, 4).toByte())
+        buf.put(frame.delivery.code)
         buf.putShort((frame.sequence and 0xFFFF).toShort())
-        buf.putShort(frame.pcmBytes.size.toShort())
-        buf.put(frame.pcmBytes)
+        buf.putLong(frame.timestampMs)
+        buf.putShort(safePcm.size.toShort())
+        buf.put(safePcm)
         return buf.array()
     }
 
     fun decodeVoice(data: ByteArray, length: Int): UdpVoiceFrame? {
-        if (length < 18) return null
+        if (length < 26 || length > MAX_UDP_VOICE_PACKET_BYTES) return null
         return try {
             val buf = ByteBuffer.wrap(data, 0, length).order(ByteOrder.LITTLE_ENDIAN)
             if (buf.get() != NetworkProtocol.UDP_TYPE_VOICE_FRAME) return null
             val idLen = buf.get().toInt() and 0xFF
-            if (idLen == 0 || buf.remaining() < idLen + 15) return null
+            if (idLen == 0 || idLen > 24 || buf.remaining() < idLen + 23) return null
             val idBytes = ByteArray(idLen)
             buf.get(idBytes)
             val levelId = buf.get().toInt()
             val x = buf.float
             val z = buf.float
+            if (!x.isFinite() || !z.isFinite()) return null
             val flags = buf.get().toInt() and 0xFF
-            val channel = buf.get().toInt().coerceIn(1, 4)
+            val deliveryCode = buf.get().toInt() and 0xFF
             val seq = buf.short.toInt() and 0xFFFF
+            val ts = buf.long
             val pcmLen = buf.short.toInt() and 0xFFFF
-            if (pcmLen <= 0 || pcmLen > 4096 || buf.remaining() < pcmLen) return null
+            if (pcmLen <= 0 || pcmLen > MAX_VOICE_PCM_BYTES || buf.remaining() < pcmLen) return null
             val pcm = ByteArray(pcmLen)
             buf.get(pcm)
             UdpVoiceFrame(
@@ -544,10 +626,12 @@ object UdpPacketCodec {
                 levelId = levelId,
                 x = x,
                 z = z,
-                isRadio = (flags and 1) != 0,
-                radioChannel = channel,
+                isRadioTx = (flags and 1) != 0,
+                delivery = VoiceDelivery.fromCode(deliveryCode),
+                alsoOnRadio = (flags and 4) != 0,
                 inAnomaly = (flags and 2) != 0,
                 sequence = seq,
+                timestampMs = ts,
                 pcmBytes = pcm
             )
         } catch (_: Throwable) {

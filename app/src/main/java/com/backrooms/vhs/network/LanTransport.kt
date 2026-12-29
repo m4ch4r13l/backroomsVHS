@@ -240,6 +240,22 @@ class LanTransport(private val context: Context) : NetworkTransport {
         }
     }
 
+    override fun sendUdpToClient(clientId: String, data: ByteArray): Boolean {
+        val sock = udpSocket ?: return false
+        val conn = clients[clientId] ?: return false
+        if (conn.udpPort !in 1..65535 || conn.remoteIp.isBlank()) return false
+        val ip = conn.remoteIp
+        val port = conn.udpPort
+        sendExecutor.execute {
+            try {
+                val addr = InetAddress.getByName(ip)
+                sock.send(DatagramPacket(data, data.size, addr, port))
+            } catch (_: Throwable) {
+            }
+        }
+        return true
+    }
+
     override fun broadcastUdp(data: ByteArray, excludeClientId: String?) {
         val sock = udpSocket ?: return
         sendExecutor.execute {

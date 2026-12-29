@@ -2,6 +2,7 @@ package com.backrooms.vhs.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.RotateLeft
@@ -294,12 +296,23 @@ fun ActiveGameHud(
     onMicPermissionResult: (Boolean) -> Unit = {},
     onToggleMic: () -> Unit = {},
     onRadioPttChange: (Boolean) -> Unit = {},
-    onCycleRadioChannel: () -> Unit = {}
+    onToggleRadioPower: () -> Unit = {},
+    onTuneRadio: (com.backrooms.vhs.audio.RadioFrequency) -> Unit = {},
+    onSaveRadioFavorite: (Int) -> Unit = {},
+    onApplyRadioFavorite: (Int) -> Unit = {},
+    onToggleMutePeer: (String) -> Unit = {}
 ) {
     val hud = uiState.hud
     val build = hud.build
     val mp = uiState.multiplayer
     val hasRadio = remember(uiState.inventory) { uiState.inventory.itemCount(ItemType.RADIO) > 0 }
+    var tunerOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(hasRadio, mp.role, mp.isCloudSectorActive) {
+        if (!hasRadio || (mp.role == com.backrooms.vhs.network.NetworkRole.NONE && !mp.isCloudSectorActive)) {
+            tunerOpen = false
+        }
+    }
+    BackHandler(enabled = tunerOpen) { tunerOpen = false }
     val context = LocalContext.current
     val micPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -525,24 +538,48 @@ fun ActiveGameHud(
                         }
 
                         if (hasRadio) {
-                            val receivingRadio = mp.activeSpeakers.any { it.isRadio }
+                            val receivingRadio = mp.radioEnabled && mp.activeSpeakers.any { it.isRadio }
                             val ledColor = when {
+                                !mp.radioEnabled -> BackroomsUiTheme.TextMuted.copy(alpha = 0.35f)
                                 mp.radioPttHeld -> BackroomsUiTheme.AccentMint
                                 receivingRadio -> BackroomsUiTheme.AccentAmber
-                                else -> BackroomsUiTheme.TextMuted.copy(alpha = 0.55f)
+                                else -> BackroomsUiTheme.TextMuted.copy(alpha = 0.65f)
                             }
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .background(BackroomsUiTheme.PanelBg.copy(alpha = 0.88f), BackroomsUiTheme.SlotShape)
+                                    .border(
+                                        1.2.dp,
+                                        if (mp.radioEnabled) BackroomsUiTheme.AccentMint.copy(alpha = 0.8f)
+                                        else BackroomsUiTheme.TextMuted.copy(alpha = 0.4f),
+                                        BackroomsUiTheme.SlotShape
+                                    )
+                                    .clickable(onClick = onToggleRadioPower)
+                                    .testTag("hud_radio_power_btn"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PowerSettingsNew,
+                                    contentDescription = if (mp.radioEnabled) "Apagar radio" else "Encender radio",
+                                    tint = if (mp.radioEnabled) BackroomsUiTheme.AccentMint else BackroomsUiTheme.TextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier
                                     .height(48.dp)
                                     .background(
-                                        if (mp.radioPttHeld) BackroomsUiTheme.AccentMint.copy(alpha = 0.25f)
-                                        else BackroomsUiTheme.PanelBg.copy(alpha = 0.88f),
+                                        if (mp.radioPttHeld && mp.radioEnabled) BackroomsUiTheme.AccentMint.copy(alpha = 0.25f)
+                                        else BackroomsUiTheme.PanelBg.copy(alpha = if (mp.radioEnabled) 0.88f else 0.55f),
                                         BackroomsUiTheme.SlotShape
                                     )
                                     .border(1.2.dp, ledColor, BackroomsUiTheme.SlotShape)
-                                    .pointerInput(mp.hasMicPermission) {
+                                    .pointerInput(mp.hasMicPermission, mp.radioEnabled) {
+                                        if (!mp.radioEnabled) return@pointerInput
                                         awaitEachGesture {
                                             awaitFirstDown(requireUnconsumed = false)
                                             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -567,22 +604,40 @@ fun ActiveGameHud(
                             ) {
                                 Box(modifier = Modifier.size(8.dp).background(ledColor, CircleShape))
                                 Icon(Icons.Filled.SettingsInputAntenna, contentDescription = "Radio PTT", tint = ledColor, modifier = Modifier.size(16.dp))
-                                Text("PTT", style = MaterialTheme.typography.labelSmall, color = if (mp.radioPttHeld) BackroomsUiTheme.AccentMint else BackroomsUiTheme.TextPrimary)
+                                Text(
+                                    text = if (mp.radioEnabled) "PTT" else "OFF",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when {
+                                        !mp.radioEnabled -> BackroomsUiTheme.TextMuted
+                                        mp.radioPttHeld -> BackroomsUiTheme.AccentMint
+                                        else -> BackroomsUiTheme.TextPrimary
+                                    }
+                                )
                             }
 
                             Box(
                                 modifier = Modifier
-                                    .size(width = 48.dp, height = 48.dp)
-                                    .background(BackroomsUiTheme.PanelBg.copy(alpha = 0.88f), BackroomsUiTheme.SlotShape)
-                                    .border(1.dp, BackroomsUiTheme.AccentMustard.copy(alpha = 0.65f), BackroomsUiTheme.SlotShape)
-                                    .clickable(onClick = onCycleRadioChannel)
-                                    .testTag("hud_radio_channel_btn"),
+                                    .height(48.dp)
+                                    .background(
+                                        if (tunerOpen) BackroomsUiTheme.AccentMustard.copy(alpha = 0.22f)
+                                        else BackroomsUiTheme.PanelBg.copy(alpha = 0.88f),
+                                        BackroomsUiTheme.SlotShape
+                                    )
+                                    .border(
+                                        1.dp,
+                                        BackroomsUiTheme.AccentMustard.copy(alpha = if (tunerOpen || mp.radioEnabled) 0.85f else 0.4f),
+                                        BackroomsUiTheme.SlotShape
+                                    )
+                                    .clickable { tunerOpen = !tunerOpen }
+                                    .padding(horizontal = 8.dp)
+                                    .testTag("hud_radio_tuner_btn"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "C${mp.radioChannel}",
+                                    text = mp.radioFrequency.compactBadge(),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = BackroomsUiTheme.AccentMustard
+                                    color = if (mp.radioEnabled) BackroomsUiTheme.AccentMustard else BackroomsUiTheme.TextMuted,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -593,8 +648,13 @@ fun ActiveGameHud(
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             mp.activeSpeakers.take(2).forEach { sp ->
                                 val col = if (sp.isRadio) BackroomsUiTheme.AccentAmber else BackroomsUiTheme.AccentMint
+                                val tag = when {
+                                    sp.isRadio -> "${sp.name} · RADIO"
+                                    sp.alsoOnRadio -> "${sp.name} · PROX+R"
+                                    else -> "${sp.name} · PROX"
+                                }
                                 Text(
-                                    text = if (sp.isRadio) "${sp.name} · R-C${sp.channel}" else "${sp.name} · PROX",
+                                    text = tag,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                     color = col,
                                     modifier = Modifier
@@ -699,6 +759,26 @@ fun ActiveGameHud(
                         modifier = Modifier.width(120.dp).height(5.dp)
                     )
                 }
+            }
+
+            // Collapsible Radio Tuner overlay (analog open band, 6-digit private band, favorites & peer mute)
+            if (tunerOpen && hasRadio) {
+                RadioTunerPanel(
+                    radioEnabled = mp.radioEnabled,
+                    currentFrequency = mp.radioFrequency,
+                    favorites = mp.radioFavorites,
+                    peers = mp.peers,
+                    mutedPeerIds = mp.mutedPeerIds,
+                    onTogglePower = onToggleRadioPower,
+                    onTune = onTuneRadio,
+                    onSaveFavorite = onSaveRadioFavorite,
+                    onApplyFavorite = onApplyRadioFavorite,
+                    onToggleMutePeer = onToggleMutePeer,
+                    onClose = { tunerOpen = false },
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(bottom = 36.dp)
+                )
             }
 
             // Top-center: BUILD_MODE status pill OR toast notification banner
