@@ -18,6 +18,21 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Generar debug.keystore si falta
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep SHA1 || true
+
       - name: Compilar APK debug
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -27,7 +42,7 @@ jobs:
             SDK_MGR="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1 || true)"
           fi
           if [ -n "$SDK_MGR" ]; then
-            yes | "$SDK_MGR" --licenses > /dev/null || true
+            yes 2>/dev/null | "$SDK_MGR" --licenses > /dev/null || true
           fi
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
