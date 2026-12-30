@@ -249,6 +249,7 @@ private fun BackroomsAppRoot(
                 onLinkGoogle = { viewModel.linkAccountWithGoogle(localContext) },
                 onSignOutGoogle = { viewModel.signOutGoogle(localContext) },
                 onEnterCloudOnline = viewModel::enterCloudOnlineMode,
+                onOpenAppUpdate = { viewModel.openAppUpdateDownload(localContext) },
                 onSeedChanged = viewModel::onSeedInputChanged,
                 onRandomSeed = viewModel::randomizeSeedText
             )
@@ -399,6 +400,9 @@ private fun BackroomsAppRoot(
                 onGetMicLevel = viewModel::getMicInputLevel,
                 onLinkGoogle = { viewModel.linkAccountWithGoogle(localContext) },
                 onSignOutGoogle = { viewModel.signOutGoogle(localContext) },
+                onSaveUpdateRepo = viewModel::saveUpdateRepoAndCheck,
+                onCheckAppUpdate = { viewModel.checkForAppUpdate() },
+                onOpenAppUpdate = { viewModel.openAppUpdateDownload(localContext) },
                 onClose = viewModel::closeOverlay
             )
 

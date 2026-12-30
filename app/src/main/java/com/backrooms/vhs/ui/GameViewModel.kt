@@ -53,10 +53,13 @@ import android.content.Context
 import com.backrooms.vhs.auth.AccountSession
 import com.backrooms.vhs.auth.AuthManager
 import com.backrooms.vhs.audio.ActiveSpeakerInfo
+import com.backrooms.vhs.network.AppUpdateState
 import com.backrooms.vhs.network.CloudOnlineCallbacks
 import com.backrooms.vhs.network.CloudOnlineSession
 import com.backrooms.vhs.network.CloudRespawnBase
+import com.backrooms.vhs.network.GitHubUpdateChecker
 import com.backrooms.vhs.network.InventoryActionIntent
+import com.backrooms.vhs.network.UpdateCheckStatus
 import com.backrooms.vhs.network.WorldSyncClient
 import com.backrooms.vhs.network.WorldSyncClientFactory
 import java.util.concurrent.ConcurrentHashMap
@@ -135,7 +138,8 @@ data class GameUiState(
     val account: AccountSession = AccountSession(),
     val isCloudOnlineMode: Boolean = false,
     val cloudBackendLabel: String = "Respaldo Local",
-    val npcDialog: NpcDialogState? = null
+    val npcDialog: NpcDialogState? = null,
+    val updateState: AppUpdateState = AppUpdateState()
 )
 
 class GameViewModel(application: Application) : AndroidViewModel(application), GameRenderCallbacks {
@@ -169,6 +173,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     val worldSyncClient: WorldSyncClient = WorldSyncClientFactory.create()
     val authManager = AuthManager(application, worldSyncClient)
+    private val updateChecker = GitHubUpdateChecker(application)
 
     @Volatile
     private var cloudInventoryVersion: Int = 1
@@ -522,6 +527,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         viewModelScope.launch(Dispatchers.IO) {
             val slots = saveRepo.listSlots()
             _uiState.update { it.copy(saveSlots = slots) }
+        }
+
+        val initialRepo = updateChecker.getConfiguredRepo()
+        _uiState.update {
+            it.copy(
+                updateState = it.updateState.copy(
+                    repo = initialRepo,
+                    status = if (initialRepo.isNotEmpty()) UpdateCheckStatus.IDLE else UpdateCheckStatus.UNCONFIGURED
+                )
+            )
+        }
+        if (initialRepo.isNotEmpty()) {
+            checkForAppUpdate(repoOverride = initialRepo, silent = true)
         }
 
         viewModelScope.launch {
@@ -2385,6 +2403,86 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     private fun showToast(msg: String) {
         _uiState.update { it.copy(toastMessage = msg) }
         clearToastAfterDelay()
+    }
+
+    // --- GitHub Releases update checker (zero extra permissions; browser download) ---
+
+    fun saveUpdateRepoAndCheck(rawRepo: String) {
+        val trimmed = rawRepo.trim()
+        if (trimmed.isEmpty()) {
+            updateChecker.saveRepo("")
+            _uiState.update {
+                it.copy(
+                    updateState = AppUpdateState(
+                        status = UpdateCheckStatus.UNCONFIGURED,
+                        repo = "",
+                        errorMessage = "Configura usuario/repositorio de GitHub"
+                    )
+                )
+            }
+            return
+        }
+        val normalized = updateChecker.saveRepo(trimmed)
+        if (normalized.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        status = UpdateCheckStatus.ERROR,
+                        errorMessage = "Formato inválido. Usa usuario/repo o URL de GitHub"
+                    )
+                )
+            }
+            return
+        }
+        checkForAppUpdate(repoOverride = normalized, silent = false)
+    }
+
+    fun checkForAppUpdate(repoOverride: String? = null, silent: Boolean = false) {
+        val targetRepo = GitHubUpdateChecker.normalizeRepo(repoOverride ?: updateChecker.getConfiguredRepo()).orEmpty()
+        if (targetRepo.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    updateState = AppUpdateState(
+                        status = UpdateCheckStatus.UNCONFIGURED,
+                        repo = "",
+                        errorMessage = "Configura usuario/repositorio de GitHub"
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                updateState = it.updateState.copy(
+                    status = UpdateCheckStatus.CHECKING,
+                    repo = targetRepo,
+                    errorMessage = null
+                )
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = updateChecker.checkForUpdate(targetRepo)
+            _uiState.update { it.copy(updateState = result) }
+            if (result.status == UpdateCheckStatus.AVAILABLE && result.latestVersion != null) {
+                showToast("Nueva versión disponible: v${result.latestVersion}")
+            } else if (!silent && result.status == UpdateCheckStatus.UP_TO_DATE) {
+                showToast("Ya tienes la última versión (v${result.currentVersion})")
+            } else if (!silent && result.status == UpdateCheckStatus.ERROR && !result.errorMessage.isNullOrBlank()) {
+                showToast(result.errorMessage)
+            }
+        }
+    }
+
+    fun openAppUpdateDownload(context: Context) {
+        val url = _uiState.value.updateState.downloadUrl
+        if (url.isNullOrBlank()) {
+            showToast("No hay enlace de descarga disponible")
+            return
+        }
+        val opened = GitHubUpdateChecker.openDownloadInBrowser(context, url)
+        if (!opened) {
+            showToast("No se pudo abrir el navegador para descargar")
+        }
     }
 
     private fun clearToastAfterDelay() {

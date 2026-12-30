@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsRun
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.GridOn
@@ -102,8 +103,10 @@ import androidx.compose.ui.unit.sp
 import com.backrooms.vhs.game.EntityBehavior
 import com.backrooms.vhs.game.HOTBAR_SLOT_COUNT
 import com.backrooms.vhs.game.ItemType
+import com.backrooms.vhs.network.UpdateCheckStatus
 import com.backrooms.vhs.world.ZoneType
 import com.example.R
+import java.util.Locale
 import kotlin.math.hypot
 
 @Composable
@@ -1079,6 +1082,9 @@ fun SettingsOverlay(
     onGetMicLevel: () -> Float = { 0f },
     onLinkGoogle: () -> Unit = {},
     onSignOutGoogle: () -> Unit = {},
+    onSaveUpdateRepo: (String) -> Unit = {},
+    onCheckAppUpdate: () -> Unit = {},
+    onOpenAppUpdate: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1651,6 +1657,167 @@ fun SettingsOverlay(
                         )
                     }
                 }
+            }
+
+            // Actualizaciones desde GitHub Releases (descarga segura en navegador, sin permisos extra)
+            val upd = uiState.updateState
+            var repoInput by remember(upd.repo) { mutableStateOf(upd.repo) }
+            val updStatusText = when (upd.status) {
+                UpdateCheckStatus.IDLE -> "Listo para comprobar"
+                UpdateCheckStatus.UNCONFIGURED -> "Sin repositorio configurado"
+                UpdateCheckStatus.CHECKING -> "Buscando nueva versión..."
+                UpdateCheckStatus.UP_TO_DATE -> "Al día (v${upd.latestVersion ?: upd.currentVersion})"
+                UpdateCheckStatus.AVAILABLE -> "¡Nueva versión v${upd.latestVersion} disponible!"
+                UpdateCheckStatus.ERROR -> upd.errorMessage ?: "Error al comprobar"
+            }
+            val updStatusColor = when (upd.status) {
+                UpdateCheckStatus.AVAILABLE -> VhsColors.AmberWarn
+                UpdateCheckStatus.UP_TO_DATE -> VhsColors.MustardYellow
+                UpdateCheckStatus.ERROR -> VhsColors.RecRed
+                UpdateCheckStatus.CHECKING -> VhsColors.PhosphorWhite
+                else -> VhsColors.MutedText
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(VhsColors.BgVoid.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                    .border(
+                        width = 1.dp,
+                        color = if (upd.status == UpdateCheckStatus.AVAILABLE) VhsColors.AmberWarn else VhsColors.BorderMuted,
+                        shape = RoundedCornerShape(4.dp)
+                    )
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "ACTUALIZACIONES (GITHUB)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = VhsColors.MustardYellow
+                    )
+                    Text(
+                        text = "v${upd.currentVersion}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.MutedText
+                    )
+                }
+                Text(
+                    text = updStatusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = updStatusColor
+                )
+                OutlinedTextField(
+                    value = repoInput,
+                    onValueChange = { repoInput = it },
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = "usuario/repo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VhsColors.MutedText
+                        )
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VhsColors.MustardYellow,
+                        unfocusedBorderColor = VhsColors.BorderMuted,
+                        focusedTextColor = VhsColors.PhosphorWhite,
+                        unfocusedTextColor = VhsColors.PhosphorWhite,
+                        cursorColor = VhsColors.MustardYellow
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("update_repo_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onSaveUpdateRepo(repoInput) },
+                        enabled = upd.status != UpdateCheckStatus.CHECKING,
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("update_check_btn")
+                    ) {
+                        Text(
+                            text = if (upd.status == UpdateCheckStatus.CHECKING) "BUSCANDO..." else "GUARDAR Y BUSCAR",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VhsColors.PhosphorWhite,
+                            maxLines = 1
+                        )
+                    }
+                    if (upd.repo.isNotEmpty() && upd.status != UpdateCheckStatus.CHECKING) {
+                        OutlinedButton(
+                            onClick = onCheckAppUpdate,
+                            shape = RoundedCornerShape(4.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("update_refresh_btn")
+                        ) {
+                            Icon(
+                                Icons.Filled.Replay,
+                                contentDescription = "Volver a comprobar",
+                                tint = VhsColors.MustardYellow,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                if (upd.status == UpdateCheckStatus.AVAILABLE) {
+                    if (!upd.releaseNotes.isNullOrBlank()) {
+                        Text(
+                            text = upd.releaseNotes,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VhsColors.PhosphorWhite,
+                            maxLines = 3
+                        )
+                    }
+                    val assetSummary = buildString {
+                        if (!upd.apkAssetName.isNullOrBlank()) append(upd.apkAssetName)
+                        if (upd.apkSizeMb != null) {
+                            if (isNotEmpty()) append(" · ")
+                            append(String.format(Locale.US, "%.1f MB", upd.apkSizeMb))
+                        }
+                    }
+                    if (assetSummary.isNotEmpty()) {
+                        Text(
+                            text = assetSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VhsColors.MutedText,
+                            maxLines = 1
+                        )
+                    }
+                    Button(
+                        onClick = onOpenAppUpdate,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VhsColors.AmberWarn,
+                            contentColor = VhsColors.BgVoid
+                        ),
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("update_download_btn")
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "DESCARGAR APK (NAVEGADOR)",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+                Text(
+                    text = "Se abre la descarga oficial de GitHub Releases en tu navegador.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VhsColors.MutedText
+                )
             }
 
             // Guía de controles externos (auto-detectados)

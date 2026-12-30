@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lan
@@ -70,6 +71,7 @@ import com.backrooms.vhs.game.SaveSlotMeta
 import com.backrooms.vhs.game.VhsLore
 import com.backrooms.vhs.map.ExploredCellSnapshot
 import com.backrooms.vhs.map.MapMarker
+import com.backrooms.vhs.network.UpdateCheckStatus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -87,6 +89,7 @@ fun MainMenuOverlay(
     onLinkGoogle: () -> Unit = {},
     onSignOutGoogle: () -> Unit = {},
     onEnterCloudOnline: () -> Unit = {},
+    onOpenAppUpdate: () -> Unit = {},
     onSeedChanged: (String) -> Unit,
     onRandomSeed: () -> Unit
 ) {
@@ -116,13 +119,40 @@ fun MainMenuOverlay(
                 Box(modifier = Modifier.size(10.dp).background(VhsColors.RecRed, CircleShape))
                 Text("REC · SP", style = MaterialTheme.typography.headlineMedium, color = VhsColors.PhosphorWhite)
             }
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier
-                    .background(VhsColors.PanelBg.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
-                    .testTag("title_settings_btn")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Filled.Settings, contentDescription = "Ajustes", tint = VhsColors.PhosphorWhite)
+                if (uiState.updateState.status == UpdateCheckStatus.AVAILABLE) {
+                    Button(
+                        onClick = onOpenAppUpdate,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VhsColors.AmberWarn,
+                            contentColor = VhsColors.BgVoid
+                        ),
+                        shape = RoundedCornerShape(4.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("title_update_btn")
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "ACTUALIZAR v${uiState.updateState.latestVersion ?: ""}",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .background(VhsColors.PanelBg.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                        .testTag("title_settings_btn")
+                ) {
+                    Icon(Icons.Filled.Settings, contentDescription = "Ajustes", tint = VhsColors.PhosphorWhite)
+                }
             }
         }
 
@@ -154,7 +184,7 @@ fun MainMenuOverlay(
         ) {
             Text("BACKROOMS VHS", style = MaterialTheme.typography.displayLarge, color = VhsColors.MustardYellow)
             Text(
-                text = "CINTA PROCEDURAL · NIVEL 0–2",
+                text = "CINTA PROCEDURAL · NIVEL 0–2 · v${uiState.updateState.currentVersion}",
                 style = MaterialTheme.typography.labelSmall,
                 color = VhsColors.MutedText
             )
