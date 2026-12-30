@@ -251,7 +251,7 @@ data class ItemStack(
     val type: ItemType,
     val count: Int,
     val maxStack: Int = type.maxStack,
-    val batteryPct: Float? = if (type == ItemType.FLASHLIGHT) 100f else null
+    val batteryPct: Float? = if (type == ItemType.FLASHLIGHT || type == ItemType.EXTINGUISHER) 100f else null
 ) {
     val isFull: Boolean get() = count >= maxStack
     val effectiveBatteryPct: Float get() = (batteryPct ?: 100f).coerceIn(0f, 100f)
@@ -364,7 +364,7 @@ data class InventoryState(
 
     fun updateSlotBattery(slotIndex: Int, newBatteryPct: Float): InventoryState {
         val cur = slots.getOrNull(slotIndex)?.item ?: return this
-        if (cur.type != ItemType.FLASHLIGHT) return this
+        if (cur.type != ItemType.FLASHLIGHT && cur.type != ItemType.EXTINGUISHER) return this
         val clamped = newBatteryPct.coerceIn(0f, 100f)
         val next = slots.toMutableList()
         next[slotIndex] = InventorySlot(slotIndex, cur.copy(batteryPct = clamped))
@@ -690,7 +690,7 @@ object SlotOps {
                     val bat = when {
                         itemObj.has("batteryPct") && !itemObj.isNull("batteryPct") ->
                             itemObj.optDouble("batteryPct", 100.0).toFloat().coerceIn(0f, 100f)
-                        type == ItemType.FLASHLIGHT -> 100f
+                        type == ItemType.FLASHLIGHT || type == ItemType.EXTINGUISHER -> 100f
                         else -> null
                     }
                     ItemStack(type, count, type.maxStack, batteryPct = bat)

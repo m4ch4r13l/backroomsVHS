@@ -625,6 +625,44 @@ class ChunkManager(
         return true
     }
 
+    fun markContainerInspectedEmptyById(level: LevelType, containerId: String) {
+        mapManager?.markContainerInspectedEmpty(level, containerId)
+        if (currentLevel != level) return
+        for (chunk in chunks.values) {
+            if (chunk.isPortalPreview || chunk.level != level) continue
+            synchronized(chunk) {
+                for (p in chunk.props) {
+                    if (p.isContainer && p.containerId == containerId) {
+                        p.isInspectedEmpty = true
+                        p.isLooted = true
+                    }
+                }
+            }
+        }
+    }
+
+    fun setContainerLootedStateById(level: LevelType, containerId: String, isEmpty: Boolean) {
+        mapManager?.setContainerLootedState(level, containerId, isEmpty)
+        if (currentLevel != level) return
+        val toRebuild = ArrayList<Chunk>()
+        for (chunk in chunks.values) {
+            if (chunk.isPortalPreview || chunk.level != level) continue
+            var changed = false
+            synchronized(chunk) {
+                for (p in chunk.props) {
+                    if (p.isContainer && p.containerId == containerId && p.isLooted != isEmpty) {
+                        p.isLooted = isEmpty
+                        changed = true
+                    }
+                }
+            }
+            if (changed) toRebuild.add(chunk)
+        }
+        for (chunk in toRebuild) {
+            rebuildChunkMeshAsync(chunk)
+        }
+    }
+
     fun removeProp(prop: WorldProp): Boolean {
         val chunk = findActiveChunkByLongKey(prop.chunkKey) ?: return false
         val removed = synchronized(chunk) {
@@ -952,12 +990,36 @@ class ChunkManager(
         z: Float,
         yawRad: Float,
         onWall: Boolean,
-        customId: String? = null
-    ): String? {
+        customId: String? = null,
+        floor: Int = currentFloor,
+        nx: Float = if (onWall) kotlin.math.sin(yawRad) else 0f,
+        ny: Float = if (onWall) 0f else 1f,
+        nz: Float = if (onWall) kotlin.math.cos(yawRad) else 0f,
+        rotDeg: Float = Math.toDegrees(yawRad.toDouble()).toFloat(),
+        stickerId: String = com.backrooms.vhs.game.ChalkStickerKind.ARROW.id,
+        colorId: String = com.backrooms.vhs.game.ChalkColorKind.YELLOW.id,
+        text: String = ""
+    ): com.backrooms.vhs.game.ChalkMark? {
         val mm = mapManager ?: return null
         val id = customId ?: "chk_${System.currentTimeMillis()}_${placedIdGen.getAndIncrement()}"
-        mm.addChalkMark(currentLevel, com.backrooms.vhs.game.ChalkMark(id, x, y, z, yawRad, onWall))
-        return id
+        val mark = com.backrooms.vhs.game.ChalkMark(
+            id = id,
+            x = x,
+            y = y,
+            z = z,
+            yawRad = yawRad,
+            onWall = onWall,
+            floor = floor,
+            nx = nx,
+            ny = ny,
+            nz = nz,
+            rotDeg = rotDeg,
+            stickerId = stickerId,
+            colorId = colorId,
+            text = text.trim().take(22)
+        )
+        mm.addChalkMark(currentLevel, mark)
+        return mark
     }
 
     fun applyRemoteChalkMark(
@@ -967,10 +1029,36 @@ class ChunkManager(
         y: Float,
         z: Float,
         yawRad: Float,
-        onWall: Boolean
+        onWall: Boolean,
+        floor: Int = 0,
+        nx: Float = if (onWall) kotlin.math.sin(yawRad) else 0f,
+        ny: Float = if (onWall) 0f else 1f,
+        nz: Float = if (onWall) kotlin.math.cos(yawRad) else 0f,
+        rotDeg: Float = Math.toDegrees(yawRad.toDouble()).toFloat(),
+        stickerId: String = com.backrooms.vhs.game.ChalkStickerKind.ARROW.id,
+        colorId: String = com.backrooms.vhs.game.ChalkColorKind.YELLOW.id,
+        text: String = ""
     ) {
         val mm = mapManager ?: return
-        mm.addChalkMark(level, com.backrooms.vhs.game.ChalkMark(id, x, y, z, yawRad, onWall))
+        mm.addChalkMark(
+            level,
+            com.backrooms.vhs.game.ChalkMark(
+                id = id,
+                x = x,
+                y = y,
+                z = z,
+                yawRad = yawRad,
+                onWall = onWall,
+                floor = floor,
+                nx = nx,
+                ny = ny,
+                nz = nz,
+                rotDeg = rotDeg,
+                stickerId = stickerId,
+                colorId = colorId,
+                text = text.trim().take(22)
+            )
+        )
     }
 
     private fun segmentIntersectsAabb2D(

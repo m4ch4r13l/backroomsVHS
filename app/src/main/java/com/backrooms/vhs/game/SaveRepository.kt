@@ -15,7 +15,8 @@ data class SaveSlotMeta(
     val updatedAtMs: Long,
     val playTimeSec: Int,
     val exploredCount: Int,
-    val creativeMode: Boolean
+    val creativeMode: Boolean,
+    val exitChunkDistance: Int = 100
 )
 
 data class PlayerSaveSnapshot(
@@ -69,7 +70,8 @@ class SaveRepository(context: Context) {
                     updatedAtMs = o.optLong("updatedAtMs", System.currentTimeMillis()),
                     playTimeSec = o.optInt("playTimeSec", 0),
                     exploredCount = o.optInt("exploredCount", 0),
-                    creativeMode = o.optBoolean("creativeMode", false)
+                    creativeMode = o.optBoolean("creativeMode", false),
+                    exitChunkDistance = o.optInt("exitChunkDistance", 100).coerceIn(1, 200)
                 )
             )
         }
@@ -83,7 +85,12 @@ class SaveRepository(context: Context) {
         ?.takeIf { it.isNotBlank() }
 
     @Synchronized
-    fun createSlot(label: String, seed: Long, creativeMode: Boolean): SaveSlotMeta {
+    fun createSlot(
+        label: String,
+        seed: Long,
+        creativeMode: Boolean,
+        exitChunkDistance: Int = 100
+    ): SaveSlotMeta {
         val cleanId = UUID.randomUUID().toString().replace("-", "").take(12)
         val meta = SaveSlotMeta(
             id = cleanId,
@@ -93,7 +100,8 @@ class SaveRepository(context: Context) {
             updatedAtMs = System.currentTimeMillis(),
             playTimeSec = 0,
             exploredCount = 0,
-            creativeMode = creativeMode
+            creativeMode = creativeMode,
+            exitChunkDistance = exitChunkDistance.coerceIn(1, 200)
         )
         val slots = listSlots().toMutableList().apply { add(0, meta) }
         writeIndex(slots, cleanId)
@@ -146,7 +154,11 @@ class SaveRepository(context: Context) {
                     updatedAtMs = metaObj.optLong("updatedAtMs", System.currentTimeMillis()),
                     playTimeSec = metaObj.optInt("playTimeSec", 0),
                     exploredCount = metaObj.optInt("exploredCount", 0),
-                    creativeMode = metaObj.optBoolean("creativeMode", false)
+                    creativeMode = metaObj.optBoolean("creativeMode", false),
+                    exitChunkDistance = metaObj.optInt(
+                        "exitChunkDistance",
+                        metaFromIndex?.exitChunkDistance ?: 100
+                    ).coerceIn(1, 200)
                 )
             } else {
                 metaFromIndex ?: return null
@@ -201,6 +213,7 @@ class SaveRepository(context: Context) {
         put("playTimeSec", m.playTimeSec)
         put("exploredCount", m.exploredCount)
         put("creativeMode", m.creativeMode)
+        put("exitChunkDistance", m.exitChunkDistance)
     }
 
     private fun playerToJson(p: PlayerSaveSnapshot): JSONObject = JSONObject().apply {

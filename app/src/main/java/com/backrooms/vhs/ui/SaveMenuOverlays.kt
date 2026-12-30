@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -25,6 +26,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Casino
@@ -78,17 +81,29 @@ import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
 
+private fun formatContinueSubtitle(slot: SaveSlotMeta): String {
+    val trimmed = slot.label.trim()
+    val defaultSeedName = "Partida #${slot.seed}"
+    val matchesSeed = trimmed.isBlank() ||
+        trimmed.equals(defaultSeedName, ignoreCase = true) ||
+        trimmed == "#${slot.seed}" ||
+        trimmed == slot.seed.toString()
+    return if (matchesSeed) {
+        "Nivel ${slot.levelId} · Semilla #${slot.seed}"
+    } else {
+        "$trimmed · Nivel ${slot.levelId} · #${slot.seed}"
+    }
+}
+
 @Composable
 fun MainMenuOverlay(
     uiState: GameUiState,
     onContinue: () -> Unit,
-    onNewGameCreate: (label: String, seed: Long, creative: Boolean) -> Unit,
+    onNewGameCreate: (label: String, seed: Long, creative: Boolean, exitChunkDistance: Int) -> Unit,
     onOpenSaveSelect: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAccountSettings: () -> Unit = onOpenSettings,
     onOpenMultiplayer: () -> Unit = {},
-    onLinkGoogle: () -> Unit = {},
-    onSignOutGoogle: () -> Unit = {},
-    onEnterCloudOnline: () -> Unit = {},
     onOpenAppUpdate: () -> Unit = {},
     onSeedChanged: (String) -> Unit,
     onRandomSeed: () -> Unit
@@ -96,16 +111,24 @@ fun MainMenuOverlay(
     var showNewModal by remember { mutableStateOf(false) }
     val hasSaves = uiState.saveSlots.isNotEmpty()
     val latestSlot = uiState.saveSlots.firstOrNull()
+    val acct = uiState.account
+    val profileChipLabel = if (acct.isLinked) {
+        "CLOUD · ${acct.displayName}"
+    } else {
+        "INVITADO"
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .safeDrawingPadding()
-            .padding(22.dp)
+            .padding(horizontal = 20.dp, vertical = 14.dp)
     ) {
-        // Top VHS corner readouts
+        // Top VHS corner readouts + only floating controls (profile chip & single Settings gear)
         Row(
-            modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -114,11 +137,12 @@ fun MainMenuOverlay(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .background(VhsColors.PanelBg.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                Box(modifier = Modifier.size(10.dp).background(VhsColors.RecRed, CircleShape))
+                Box(modifier = Modifier.size(9.dp).background(VhsColors.RecRed, CircleShape))
                 Text("REC · SP", style = MaterialTheme.typography.headlineMedium, color = VhsColors.PhosphorWhite)
             }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -136,7 +160,7 @@ fun MainMenuOverlay(
                             .height(48.dp)
                             .testTag("title_update_btn")
                     ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = "ACTUALIZAR v${uiState.updateState.latestVersion ?: ""}",
@@ -145,10 +169,48 @@ fun MainMenuOverlay(
                         )
                     }
                 }
+
+                // Compact profile/cloud chip -> opens Settings directly on CUENTA / APP
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(VhsColors.PanelBg.copy(alpha = 0.84f))
+                        .border(
+                            1.dp,
+                            if (acct.isLinked) VhsColors.GlitchMint.copy(alpha = 0.75f) else VhsColors.BorderBright,
+                            RoundedCornerShape(4.dp)
+                        )
+                        .clickable(onClick = onOpenAccountSettings)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("title_account_chip")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .background(
+                                if (acct.isLinked) VhsColors.GlitchMint else VhsColors.AmberWarn,
+                                CircleShape
+                            )
+                    )
+                    Text(
+                        text = profileChipLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (acct.isLinked) VhsColors.GlitchMint else VhsColors.PhosphorWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 180.dp)
+                    )
+                }
+
                 IconButton(
                     onClick = onOpenSettings,
                     modifier = Modifier
-                        .background(VhsColors.PanelBg.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                        .size(48.dp)
+                        .background(VhsColors.PanelBg.copy(alpha = 0.84f), RoundedCornerShape(4.dp))
+                        .border(1.dp, VhsColors.BorderBright, RoundedCornerShape(4.dp))
                         .testTag("title_settings_btn")
                 ) {
                     Icon(Icons.Filled.Settings, contentDescription = "Ajustes", tint = VhsColors.PhosphorWhite)
@@ -164,218 +226,161 @@ fun MainMenuOverlay(
                 maxLines = 2,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(horizontal = 64.dp, vertical = 4.dp)
+                    .padding(top = 56.dp, start = 48.dp, end = 48.dp)
                     .background(VhsColors.BgVoid.copy(alpha = 0.90f), RoundedCornerShape(4.dp))
                     .border(1.dp, VhsColors.AmberWarn.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             )
         }
 
-        // Main menu panel anchored cleanly left over live Level 0 camera
+        // Compact single-view left menu panel (zero scroll in landscape; right side showcases 3D world)
         Column(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .width(340.dp)
+                .width(336.dp)
                 .background(VhsColors.PanelBg.copy(alpha = 0.88f), RoundedCornerShape(6.dp))
                 .border(1.5.dp, VhsColors.BorderBright, RoundedCornerShape(6.dp))
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("BACKROOMS VHS", style = MaterialTheme.typography.displayLarge, color = VhsColors.MustardYellow)
-            Text(
-                text = "CINTA PROCEDURAL · NIVEL 0–2 · v${uiState.updateState.currentVersion}",
-                style = MaterialTheme.typography.labelSmall,
-                color = VhsColors.MutedText
-            )
-
-            if (hasSaves && latestSlot != null) {
-                Button(
-                    onClick = onContinue,
-                    colors = ButtonDefaults.buttonColors(containerColor = VhsColors.MustardYellow, contentColor = VhsColors.BgVoid),
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier.fillMaxWidth().height(50.dp).testTag("continue_game_btn")
-                ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Column(horizontalAlignment = Alignment.Start) {
-                        Text("CONTINUAR", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "${latestSlot.label} · #${latestSlot.seed}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = VhsColors.BgVoid.copy(alpha = 0.78f),
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            Button(
-                onClick = { showNewModal = true },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (hasSaves) VhsColors.PanelSolid else VhsColors.MustardYellow,
-                    contentColor = if (hasSaves) VhsColors.MustardYellow else VhsColors.BgVoid
-                ),
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .border(1.dp, VhsColors.MustardYellow.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
-                    .testTag("start_game_btn")
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("NUEVA PARTIDA", style = MaterialTheme.typography.titleMedium)
-            }
-
-            OutlinedButton(
-                onClick = onOpenSaveSelect,
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_saves_btn")
-            ) {
-                Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = VhsColors.GlitchMint)
-                Spacer(Modifier.width(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    "SELECCIONAR PARTIDA (${uiState.saveSlots.size})",
+                    text = "BACKROOMS VHS",
+                    style = MaterialTheme.typography.displayLarge,
+                    color = VhsColors.MustardYellow,
+                    maxLines = 1
+                )
+                Text(
+                    text = "CINTA PROCEDURAL · NIVEL 0-2 · v${uiState.updateState.currentVersion}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.PhosphorWhite
+                    color = VhsColors.MutedText,
+                    maxLines = 1
                 )
             }
 
-            OutlinedButton(
-                onClick = onOpenMultiplayer,
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .border(1.dp, VhsColors.GlitchMint.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
-                    .testTag("menu_multiplayer_btn")
-            ) {
-                Icon(Icons.Filled.Lan, contentDescription = null, tint = VhsColors.GlitchMint)
-                Spacer(Modifier.width(6.dp))
-                Text("MULTIJUGADOR", style = MaterialTheme.typography.labelSmall, color = VhsColors.GlitchMint)
-            }
-
-            OutlinedButton(
-                onClick = onOpenSettings,
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("menu_settings_btn")
-            ) {
-                Icon(Icons.Filled.Settings, contentDescription = null, tint = VhsColors.AmberWarn)
-                Spacer(Modifier.width(6.dp))
-                Text("AJUSTES", style = MaterialTheme.typography.labelSmall, color = VhsColors.PhosphorWhite)
-            }
-
-            // Estado discreto de cuenta (Invitado / Vinculado con Google)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(VhsColors.BgVoid.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
-                    .border(
-                        1.dp,
-                        if (uiState.account.isLinked) VhsColors.GlitchMint.copy(alpha = 0.7f) else VhsColors.BorderMuted,
-                        RoundedCornerShape(4.dp)
-                    )
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // Dominant primary action: CONTINUAR (or NUEVA PARTIDA if no saves exist yet)
+            if (hasSaves && latestSlot != null) {
+                Button(
+                    onClick = onContinue,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VhsColors.MustardYellow,
+                        contentColor = VhsColors.BgVoid
+                    ),
+                    shape = RoundedCornerShape(4.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("continue_game_btn")
                 ) {
-                    Text(
-                        text = uiState.account.badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (uiState.account.isLinked) VhsColors.GlitchMint else VhsColors.AmberWarn,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = if (uiState.account.isRemoteBackend) "CLOUD" else "LOCAL",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                        color = VhsColors.MutedText
-                    )
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        Text("CONTINUAR", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        Text(
+                            text = formatContinueSubtitle(latestSlot),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = VhsColors.BgVoid.copy(alpha = 0.82f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+            }
+
+            // Side-by-side row: + NUEVA and CARGAR (N)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (hasSaves) {
                     OutlinedButton(
-                        onClick = onEnterCloudOnline,
-                        enabled = !uiState.account.isBusy,
+                        onClick = { showNewModal = true },
                         shape = RoundedCornerShape(4.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, VhsColors.MustardYellow.copy(alpha = 0.78f)),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .testTag("menu_cloud_online_btn")
+                            .testTag("start_game_btn")
                     ) {
-                        Text(
-                            text = if (uiState.account.isBusy) "CARGANDO..." else "MODO ONLINE",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = VhsColors.GlitchMint,
-                            maxLines = 1
-                        )
+                        Icon(Icons.Filled.Add, contentDescription = null, tint = VhsColors.MustardYellow, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("NUEVA", style = MaterialTheme.typography.labelSmall, color = VhsColors.MustardYellow, maxLines = 1)
                     }
-                    if (!uiState.account.isLinked) {
-                        OutlinedButton(
-                            onClick = onLinkGoogle,
-                            enabled = !uiState.account.isBusy,
-                            shape = RoundedCornerShape(4.dp),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .weight(1.25f)
-                                .height(48.dp)
-                                .testTag("menu_link_google_btn")
-                        ) {
-                            Text(
-                                text = if (uiState.account.isBusy) "CONECTANDO..." else "VINCULAR CON GOOGLE",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = VhsColors.PhosphorWhite,
-                                maxLines = 1
-                            )
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = onSignOutGoogle,
-                            enabled = !uiState.account.isBusy,
-                            shape = RoundedCornerShape(4.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, VhsColors.RecRed.copy(alpha = 0.8f)),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("menu_sign_out_google_btn")
-                        ) {
-                            Text(
-                                text = "CERRAR SESIÓN",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = VhsColors.RecRed,
-                                maxLines = 1
-                            )
-                        }
+                } else {
+                    Button(
+                        onClick = { showNewModal = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VhsColors.MustardYellow,
+                            contentColor = VhsColors.BgVoid
+                        ),
+                        shape = RoundedCornerShape(4.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("start_game_btn")
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("NUEVA", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                     }
                 }
-                uiState.account.statusNote?.let { note ->
+
+                OutlinedButton(
+                    onClick = onOpenSaveSelect,
+                    shape = RoundedCornerShape(4.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("open_saves_btn")
+                ) {
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = VhsColors.PhosphorWhite, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text(
-                        text = note,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                        color = VhsColors.AmberWarn,
-                        maxLines = 3
+                        text = "CARGAR (${uiState.saveSlots.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.PhosphorWhite,
+                        maxLines = 1
                     )
                 }
+            }
+
+            // Full-width Multiplayer button (teal accent; houses Modo Online inside its modal)
+            OutlinedButton(
+                onClick = onOpenMultiplayer,
+                shape = RoundedCornerShape(4.dp),
+                border = androidx.compose.foundation.BorderStroke(1.2.dp, VhsColors.GlitchMint.copy(alpha = 0.80f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = VhsColors.GlitchMint.copy(alpha = 0.10f),
+                    contentColor = VhsColors.GlitchMint
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("menu_multiplayer_btn")
+            ) {
+                Icon(Icons.Filled.Lan, contentDescription = null, tint = VhsColors.GlitchMint, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("MULTIJUGADOR", style = MaterialTheme.typography.titleMedium, color = VhsColors.GlitchMint, maxLines = 1)
             }
         }
 
         if (showNewModal) {
             NewSaveDialog(
                 seedInput = uiState.seedInput,
-                defaultCreative = uiState.settings.creativeMode,
+                defaultCreative = false,
+                defaultExitDistance = GLOBAL_ONLINE_EXIT_CHUNK_DISTANCE,
                 onSeedChanged = onSeedChanged,
                 onRandomSeed = onRandomSeed,
-                onCreate = { label, seed, creative ->
+                onCreate = { label, seed, creative, exitDist ->
                     showNewModal = false
-                    onNewGameCreate(label, seed, creative)
+                    onNewGameCreate(label, seed, creative, exitDist)
                 },
                 onDismiss = { showNewModal = false }
             )
@@ -387,51 +392,68 @@ fun MainMenuOverlay(
 fun NewSaveDialog(
     seedInput: String,
     defaultCreative: Boolean,
+    defaultExitDistance: Int = GLOBAL_ONLINE_EXIT_CHUNK_DISTANCE,
     onSeedChanged: (String) -> Unit,
     onRandomSeed: () -> Unit,
-    onCreate: (label: String, seed: Long, creative: Boolean) -> Unit,
+    onCreate: (label: String, seed: Long, creative: Boolean, exitChunkDistance: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
     var label by remember { mutableStateOf("") }
     var creative by remember { mutableStateOf(defaultCreative) }
+    var exitDistance by remember {
+        mutableIntStateOf(
+            if (defaultExitDistance in EXIT_DISTANCE_PRESETS) defaultExitDistance else GLOBAL_ONLINE_EXIT_CHUNK_DISTANCE
+        )
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(VhsColors.BgVoid.copy(alpha = 0.80f))
+            .background(VhsColors.BgVoid.copy(alpha = 0.82f))
+            .safeDrawingPadding()
+            .padding(horizontal = 24.dp, vertical = 18.dp)
             .clickable(onClick = onDismiss),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .width(380.dp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
                 .background(VhsColors.PanelSolid, RoundedCornerShape(6.dp))
                 .border(1.5.dp, VhsColors.MustardYellow, RoundedCornerShape(6.dp))
                 .clickable(enabled = false) {}
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("NUEVA CINTA / PARTIDA", style = MaterialTheme.typography.headlineMedium, color = VhsColors.MustardYellow)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "NUEVA CINTA / PARTIDA",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = VhsColors.MustardYellow
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(48.dp).testTag("new_save_close_btn")
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Cerrar", tint = VhsColors.MutedText)
+                }
+            }
 
-            OutlinedTextField(
-                value = label,
-                onValueChange = { label = it.take(24) },
-                label = { Text("Nombre (opcional)", style = MaterialTheme.typography.labelSmall) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = VhsColors.MustardYellow,
-                    unfocusedBorderColor = VhsColors.BorderMuted,
-                    focusedTextColor = VhsColors.PhosphorWhite,
-                    unfocusedTextColor = VhsColors.PhosphorWhite
-                ),
-                modifier = Modifier.fillMaxWidth().testTag("new_save_name_input")
-            )
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Compact 1-row inputs: Name + Seed + Random dice
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(
-                    value = seedInput,
-                    onValueChange = onSeedChanged,
-                    label = { Text("Semilla", style = MaterialTheme.typography.labelSmall) },
+                    value = label,
+                    onValueChange = { label = it.take(24) },
+                    label = { Text("Nombre (opcional)", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = VhsColors.MustardYellow,
@@ -439,7 +461,20 @@ fun NewSaveDialog(
                         focusedTextColor = VhsColors.PhosphorWhite,
                         unfocusedTextColor = VhsColors.PhosphorWhite
                     ),
-                    modifier = Modifier.weight(1f).testTag("seed_input")
+                    modifier = Modifier.weight(1.1f).testTag("new_save_name_input")
+                )
+                OutlinedTextField(
+                    value = seedInput,
+                    onValueChange = onSeedChanged,
+                    label = { Text("Semilla", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = VhsColors.MustardYellow,
+                        unfocusedBorderColor = VhsColors.BorderMuted,
+                        focusedTextColor = VhsColors.PhosphorWhite,
+                        unfocusedTextColor = VhsColors.PhosphorWhite
+                    ),
+                    modifier = Modifier.weight(0.85f).testTag("seed_input")
                 )
                 IconButton(
                     onClick = onRandomSeed,
@@ -453,32 +488,141 @@ fun NewSaveDialog(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { creative = false },
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = if (!creative) VhsColors.MustardYellow.copy(alpha = 0.22f) else Color.Transparent,
-                        contentColor = if (!creative) VhsColors.MustardYellow else VhsColors.MutedText
-                    ),
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("mode_survival_btn")
+            // Mode toggle with brief 1-line explanation under each mode
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 54.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (!creative) VhsColors.MustardYellow.copy(alpha = 0.20f) else VhsColors.BgVoid.copy(alpha = 0.55f))
+                        .border(
+                            width = if (!creative) 1.5.dp else 1.dp,
+                            color = if (!creative) VhsColors.MustardYellow else VhsColors.BorderMuted,
+                            shape = RoundedCornerShape(4.dp)
+                        )
+                        .clickable { creative = false }
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .testTag("mode_survival_btn"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text("SUPERVIVENCIA", style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        text = "SUPERVIVENCIA",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (!creative) VhsColors.MustardYellow else VhsColors.PhosphorWhite,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Explora con salud, cordura y botín real",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = VhsColors.MutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                OutlinedButton(
-                    onClick = { creative = true },
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = if (creative) VhsColors.GlitchMint.copy(alpha = 0.22f) else Color.Transparent,
-                        contentColor = if (creative) VhsColors.GlitchMint else VhsColors.MutedText
-                    ),
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("mode_creative_btn")
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 54.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (creative) VhsColors.GlitchMint.copy(alpha = 0.20f) else VhsColors.BgVoid.copy(alpha = 0.55f))
+                        .border(
+                            width = if (creative) 1.5.dp else 1.dp,
+                            color = if (creative) VhsColors.GlitchMint else VhsColors.BorderMuted,
+                            shape = RoundedCornerShape(4.dp)
+                        )
+                        .clickable { creative = true }
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .testTag("mode_creative_btn"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text("CREATIVO", style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        text = "CREATIVO",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (creative) VhsColors.GlitchMint else VhsColors.PhosphorWhite,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Ítems ilimitados, sin daño y panel Dev",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = VhsColors.MutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Per-world map setting: Distancia de salidas (exact presets 4 | 30 | 50 | 80 | 100)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(VhsColors.BgVoid.copy(alpha = 0.52f), RoundedCornerShape(4.dp))
+                    .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "DISTANCIA DE SALIDAS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.PhosphorWhite
+                    )
+                    Text(
+                        text = "$exitDistance chunks",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.MustardYellow
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    EXIT_DISTANCE_PRESETS.forEach { preset ->
+                        val selected = exitDistance == preset
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(
+                                    if (selected) VhsColors.MustardYellow.copy(alpha = 0.24f)
+                                    else VhsColors.PanelBg.copy(alpha = 0.7f)
+                                )
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) VhsColors.MustardYellow else VhsColors.BorderMuted,
+                                    shape = RoundedCornerShape(4.dp)
+                                )
+                                .clickable { exitDistance = preset }
+                                .testTag("exit_dist_preset_$preset"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "$preset",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) VhsColors.MustardYellow else VhsColors.PhosphorWhite,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedButton(
                     onClick = onDismiss,
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.weight(1f).height(48.dp)
                 ) {
                     Text("CANCELAR", style = MaterialTheme.typography.labelSmall, color = VhsColors.MutedText)
@@ -486,12 +630,16 @@ fun NewSaveDialog(
                 Button(
                     onClick = {
                         val seed = seedInput.toLongOrNull() ?: 199807L
-                        onCreate(label.trim(), seed, creative)
+                        onCreate(label.trim(), seed, creative, exitDistance)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = VhsColors.MustardYellow, contentColor = VhsColors.BgVoid),
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("confirm_new_save_btn")
+                    shape = RoundedCornerShape(4.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VhsColors.MustardYellow,
+                        contentColor = VhsColors.BgVoid
+                    ),
+                    modifier = Modifier.weight(1.3f).height(48.dp).testTag("confirm_new_save_btn")
                 ) {
-                    Text("INICIAR", style = MaterialTheme.typography.titleMedium)
+                    Text("INICIAR PARTIDA", style = MaterialTheme.typography.titleMedium)
                 }
             }
         }
@@ -507,24 +655,25 @@ fun SaveSelectOverlay(
     onRandomSeed: () -> Unit,
     onLoadSlot: (String) -> Unit,
     onDeleteSlot: (String) -> Unit,
-    onCreateSlot: (label: String, seed: Long, creative: Boolean) -> Unit,
+    onCreateSlot: (label: String, seed: Long, creative: Boolean, exitChunkDistance: Int) -> Unit,
     onBack: () -> Unit
 ) {
     var showNewModal by remember { mutableStateOf(false) }
-    var confirmDeleteId by remember { mutableStateOf<String?>(null) }
-    val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
+    var pendingDeleteSlot by remember { mutableStateOf<SaveSlotMeta?>(null) }
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yy · HH:mm", Locale.getDefault()) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(VhsColors.BgVoid.copy(alpha = 0.88f))
             .safeDrawingPadding()
-            .padding(20.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .widthIn(max = 760.dp)
                 .background(VhsColors.PanelSolid, RoundedCornerShape(6.dp))
                 .border(1.5.dp, VhsColors.BorderBright, RoundedCornerShape(6.dp))
                 .padding(14.dp),
@@ -536,18 +685,21 @@ fun SaveSelectOverlay(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("PARTIDAS GUARDADAS", style = MaterialTheme.typography.headlineMedium, color = VhsColors.MustardYellow)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(
                         onClick = { showNewModal = true },
                         colors = ButtonDefaults.buttonColors(containerColor = VhsColors.GlitchMint, contentColor = VhsColors.BgVoid),
                         shape = RoundedCornerShape(4.dp),
                         modifier = Modifier.height(48.dp).testTag("saves_new_btn")
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("NUEVA PARTIDA", style = MaterialTheme.typography.labelSmall)
+                        Text("NUEVA", style = MaterialTheme.typography.labelSmall)
                     }
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("saves_close_btn")) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(48.dp).testTag("saves_close_btn")
+                    ) {
                         Icon(Icons.Filled.Close, contentDescription = "Volver", tint = VhsColors.PhosphorWhite)
                     }
                 }
@@ -556,7 +708,7 @@ fun SaveSelectOverlay(
             if (slots.isEmpty()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "No hay cintas guardadas todavía.\nPulsa NUEVA PARTIDA para empezar.",
+                        text = "No hay cintas guardadas todavía.\nPulsa NUEVA para empezar.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = VhsColors.MutedText
                     )
@@ -565,67 +717,89 @@ fun SaveSelectOverlay(
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(slots, key = { it.id }) { slot ->
                         val dateText = remember(slot.updatedAtMs) { dateFmt.format(Date(slot.updatedAtMs)) }
-                        val isDeleting = confirmDeleteId == slot.id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(VhsColors.PanelBg, RoundedCornerShape(4.dp))
-                                .border(1.dp, if (slot.creativeMode) VhsColors.GlitchMint.copy(alpha = 0.6f) else VhsColors.BorderMuted, RoundedCornerShape(4.dp))
+                                .border(
+                                    1.dp,
+                                    if (slot.creativeMode) VhsColors.GlitchMint.copy(alpha = 0.6f) else VhsColors.BorderMuted,
+                                    RoundedCornerShape(4.dp)
+                                )
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(slot.label, style = MaterialTheme.typography.titleMedium, color = VhsColors.PhosphorWhite)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = slot.label,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = VhsColors.PhosphorWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     Text(
                                         text = if (slot.creativeMode) "CREATIVO" else "SUPERVIVENCIA",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                         color = if (slot.creativeMode) VhsColors.GlitchMint else VhsColors.MustardYellow,
                                         modifier = Modifier
-                                            .border(1.dp, if (slot.creativeMode) VhsColors.GlitchMint else VhsColors.MustardYellow, RoundedCornerShape(3.dp))
+                                            .border(
+                                                1.dp,
+                                                if (slot.creativeMode) VhsColors.GlitchMint else VhsColors.MustardYellow,
+                                                RoundedCornerShape(3.dp)
+                                            )
                                             .padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
                                 }
                                 Text(
-                                    text = "Semilla #${slot.seed} · Nivel ${slot.levelId} · ${slot.exploredCount} celdas · $dateText",
+                                    text = "Nivel ${slot.levelId} · $dateText · Salidas: ${slot.exitChunkDistance} chunks · #${slot.seed}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = VhsColors.MutedText
+                                    color = VhsColors.MutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (isDeleting) {
-                                    Button(
-                                        onClick = {
-                                            confirmDeleteId = null
-                                            onDeleteSlot(slot.id)
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = VhsColors.RecRed, contentColor = VhsColors.PhosphorWhite),
-                                        modifier = Modifier.height(48.dp)
-                                    ) {
-                                        Text("CONFIRMAR", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    OutlinedButton(onClick = { confirmDeleteId = null }, modifier = Modifier.height(48.dp)) {
-                                        Text("NO", style = MaterialTheme.typography.labelSmall, color = VhsColors.PhosphorWhite)
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = { onLoadSlot(slot.id) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = VhsColors.MustardYellow, contentColor = VhsColors.BgVoid),
-                                        modifier = Modifier.height(48.dp).testTag("load_slot_${slot.id}")
-                                    ) {
-                                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("CARGAR", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    IconButton(
-                                        onClick = { confirmDeleteId = slot.id },
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .border(1.dp, VhsColors.RecRed.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                                    ) {
-                                        Icon(Icons.Filled.Delete, contentDescription = "Borrar partida", tint = VhsColors.RecRed)
-                                    }
+
+                            Spacer(Modifier.width(10.dp))
+
+                            // Clear visual separation between CARGAR and Delete to prevent accidental taps
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Button(
+                                    onClick = { onLoadSlot(slot.id) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = VhsColors.MustardYellow,
+                                        contentColor = VhsColors.BgVoid
+                                    ),
+                                    shape = RoundedCornerShape(4.dp),
+                                    modifier = Modifier.height(48.dp).testTag("load_slot_${slot.id}")
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("CARGAR", style = MaterialTheme.typography.labelSmall)
+                                }
+
+                                Spacer(Modifier.width(16.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(28.dp)
+                                        .background(VhsColors.BorderMuted)
+                                )
+                                Spacer(Modifier.width(12.dp))
+
+                                IconButton(
+                                    onClick = { pendingDeleteSlot = slot },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .background(VhsColors.RecRed.copy(alpha = 0.08f), RoundedCornerShape(4.dp))
+                                        .border(1.dp, VhsColors.RecRed.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                                        .testTag("delete_slot_${slot.id}")
+                                ) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Eliminar partida", tint = VhsColors.RecRed)
                                 }
                             }
                         }
@@ -638,14 +812,75 @@ fun SaveSelectOverlay(
             NewSaveDialog(
                 seedInput = seedInput,
                 defaultCreative = defaultCreative,
+                defaultExitDistance = GLOBAL_ONLINE_EXIT_CHUNK_DISTANCE,
                 onSeedChanged = onSeedChanged,
                 onRandomSeed = onRandomSeed,
-                onCreate = { label, seed, creative ->
+                onCreate = { label, seed, creative, exitDist ->
                     showNewModal = false
-                    onCreateSlot(label, seed, creative)
+                    onCreateSlot(label, seed, creative, exitDist)
                 },
                 onDismiss = { showNewModal = false }
             )
+        }
+
+        // Dedicated confirmation dialog before deleting any saved game
+        pendingDeleteSlot?.let { target ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(VhsColors.BgVoid.copy(alpha = 0.78f))
+                    .clickable { pendingDeleteSlot = null },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 360.dp)
+                        .fillMaxWidth()
+                        .background(VhsColors.PanelSolid, RoundedCornerShape(6.dp))
+                        .border(1.5.dp, VhsColors.RecRed, RoundedCornerShape(6.dp))
+                        .clickable(enabled = false) {}
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "ELIMINAR PARTIDA",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = VhsColors.RecRed
+                    )
+                    Text(
+                        text = "¿Seguro que quieres borrar \"${target.label}\" (Nivel ${target.levelId})? Esta acción no se puede deshacer.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VhsColors.PhosphorWhite
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { pendingDeleteSlot = null },
+                            shape = RoundedCornerShape(4.dp),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("confirm_delete_cancel_btn")
+                        ) {
+                            Text("CANCELAR", style = MaterialTheme.typography.labelSmall, color = VhsColors.PhosphorWhite)
+                        }
+                        Button(
+                            onClick = {
+                                val id = target.id
+                                pendingDeleteSlot = null
+                                onDeleteSlot(id)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VhsColors.RecRed,
+                                contentColor = VhsColors.PhosphorWhite
+                            ),
+                            shape = RoundedCornerShape(4.dp),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("confirm_delete_ok_btn")
+                        ) {
+                            Text("ELIMINAR", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -670,6 +905,7 @@ fun PauseOverlay(
             .fillMaxSize()
             .background(VhsColors.BgVoid.copy(alpha = 0.78f))
             .safeDrawingPadding()
+            .padding(horizontal = 20.dp, vertical = 14.dp)
             .clickable(onClick = onResume),
         contentAlignment = Alignment.Center
     ) {

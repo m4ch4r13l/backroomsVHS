@@ -100,6 +100,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Flare
+import com.backrooms.vhs.game.ChalkColorKind
+import com.backrooms.vhs.game.ChalkStickerKind
 import com.backrooms.vhs.game.EntityBehavior
 import com.backrooms.vhs.game.HOTBAR_SLOT_COUNT
 import com.backrooms.vhs.game.ItemType
@@ -287,6 +291,14 @@ fun ActiveGameHud(
     onHotbarSlotTap: (Int) -> Unit,
     onToggleFlashlight: () -> Unit,
     onRechargeFlashlight: () -> Unit = {},
+    onEquippedItemAction: () -> Unit = {},
+    onExtinguisherSprayChange: (Boolean) -> Unit = {},
+    onSelectChalkSticker: (ChalkStickerKind) -> Unit = {},
+    onSelectChalkColor: (ChalkColorKind) -> Unit = {},
+    onSetChalkCustomText: (String) -> Unit = {},
+    onRotateChalk: () -> Unit = {},
+    onConfirmChalkPlace: () -> Unit = {},
+    onCancelChalk: () -> Unit = {},
     onOpenInventory: () -> Unit,
     onOpenMap: () -> Unit,
     onOpenPause: () -> Unit,
@@ -308,12 +320,14 @@ fun ActiveGameHud(
     onSwitchLevelFloor: (com.backrooms.vhs.world.LevelType, Int) -> Unit = { _, _ -> },
     onTeleportToNearestStair: () -> Unit = {},
     onCyclePowerState: () -> Unit = {},
+    onDebugRemotePlayerChanged: (Boolean) -> Unit = {},
     onClaimNpcSupplies: () -> Unit = {},
     onDismissNpcDialog: () -> Unit = {},
     onMouseCaptureRequest: () -> Unit = {}
 ) {
     val hud = uiState.hud
     val build = hud.build
+    val chalk = hud.chalk
     val mp = uiState.multiplayer
     val hasRadio = remember(uiState.inventory) { uiState.inventory.itemCount(ItemType.WALKIE_RADIO) > 0 }
     var tunerOpen by remember { mutableStateOf(false) }
@@ -356,9 +370,17 @@ fun ActiveGameHud(
 
     val currentHasInteract by androidx.compose.runtime.rememberUpdatedState(hud.targetHasInteract)
     val currentBuildActive by androidx.compose.runtime.rememberUpdatedState(build.active)
+    val currentChalkActive by androidx.compose.runtime.rememberUpdatedState(chalk.active)
+
+    // Ensure extinguisher hold-to-spray never stays latched when unequipping or entering a mode
+    DisposableEffect(hud.equippedItem, build.active, chalk.active) {
+        onDispose {
+            onExtinguisherSprayChange(false)
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Right-half touch surface: drag rotates camera; quick tap interacts ONLY when NOT in BUILD_MODE
+        // Right-half touch surface: drag rotates camera; quick tap interacts ONLY when NOT in BUILD/CHALK mode
         Box(
             modifier = Modifier
                 .fillMaxHeight()
@@ -378,7 +400,7 @@ fun ActiveGameHud(
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
                                 val dt = change.uptimeMillis - downTime
-                                if (!currentBuildActive && dt < 220L && moved < tapSlopPx && currentHasInteract) {
+                                if (!currentBuildActive && !currentChalkActive && dt < 220L && moved < tapSlopPx && currentHasInteract) {
                                     onInteractTarget()
                                 }
                                 break
@@ -495,6 +517,16 @@ fun ActiveGameHud(
                             "BAT",
                             hud.battery / 100f,
                             if (hud.battery <= 15f) VhsColors.RecRed else VhsColors.AmberWarn
+                        )
+                    } else if (hud.equippedItem == ItemType.EXTINGUISHER) {
+                        HudMiniBar(
+                            "EXT",
+                            hud.extinguisherChargePct / 100f,
+                            when {
+                                hud.extinguisherChargePct <= 15f -> VhsColors.RecRed
+                                hud.isSprayingExtinguisher -> VhsColors.GlitchMint
+                                else -> VhsColors.PhosphorWhite
+                            }
                         )
                     }
                 }
@@ -767,7 +799,7 @@ fun ActiveGameHud(
                     drawLine(color, Offset(c.x + 4f, c.y), Offset(c.x + 10f, c.y), strokeWidth = 1.5f)
                 }
 
-                if (!build.active && hud.targetLabel != null) {
+                if (!build.active && !chalk.active && hud.targetLabel != null) {
                     Text(
                         text = hud.targetLabel,
                         style = MaterialTheme.typography.labelSmall,
@@ -862,13 +894,15 @@ fun ActiveGameHud(
                 )
             }
 
-            // Collapsible Creative Mode dev panel (Level 0 / Level 1 floors, nearest stair, blackout cycle)
+            // Collapsible Creative Mode dev panel (Level 0 / Level 1 floors, nearest stair, blackout cycle, 3P debug player)
             if (hud.creativeMode) {
                 CreativeDebugPanel(
                     hud = hud,
+                    debugRemotePlayer = uiState.debugRemotePlayer,
                     onSwitchLevelFloor = onSwitchLevelFloor,
                     onTeleportToNearestStair = onTeleportToNearestStair,
                     onCyclePowerState = onCyclePowerState,
+                    onDebugRemotePlayerChanged = onDebugRemotePlayerChanged,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = if (build.active || uiState.toastMessage != null) 44.dp else 4.dp)
@@ -908,34 +942,50 @@ fun ActiveGameHud(
                 }
             }
 
-            // Bottom-center: 5-slot Minecraft-style Hotbar (InventorySlotBox, 48.dp)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 2.dp)
-                    .background(BackroomsUiTheme.PanelBg, BackroomsUiTheme.PanelShape)
-                    .border(1.dp, BackroomsUiTheme.BorderMuted, BackroomsUiTheme.PanelShape)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                for (i in 0 until HOTBAR_SLOT_COUNT) {
-                    val slot = uiState.inventory.slots.getOrNull(i) ?: continue
-                    val isSelected = uiState.inventory.selectedHotbarIndex == i ||
-                        (build.active && slot.item?.type == build.selectedItem)
-                    InventorySlotBox(
-                        slot = slot,
-                        selected = isSelected,
-                        size = 48.dp,
-                        slotLabelPrefix = "${i + 1}",
-                        showInfinity = hud.creativeMode,
-                        testTag = "hotbar_slot_$i",
-                        onClick = { onHotbarSlotTap(i) }
-                    )
+            // Bottom-center: 5-slot Minecraft-style Hotbar (hidden while Chalk Sticker bar occupies bottom strip)
+            if (!chalk.active) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 2.dp)
+                        .background(BackroomsUiTheme.PanelBg, BackroomsUiTheme.PanelShape)
+                        .border(1.dp, BackroomsUiTheme.BorderMuted, BackroomsUiTheme.PanelShape)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    for (i in 0 until HOTBAR_SLOT_COUNT) {
+                        val slot = uiState.inventory.slots.getOrNull(i) ?: continue
+                        val isSelected = uiState.inventory.selectedHotbarIndex == i ||
+                            (build.active && slot.item?.type == build.selectedItem)
+                        InventorySlotBox(
+                            slot = slot,
+                            selected = isSelected,
+                            size = 48.dp,
+                            slotLabelPrefix = "${i + 1}",
+                            showInfinity = hud.creativeMode,
+                            testTag = "hotbar_slot_$i",
+                            onClick = { onHotbarSlotTap(i) }
+                        )
+                    }
                 }
             }
 
-            // Bottom-right: Either BUILD_MODE cluster OR clean NORMAL mode cluster
-            if (build.active) {
+            // Bottom-right: CHALK_STICKER_MODE toolbar, BUILD_MODE cluster, OR clean NORMAL mode cluster
+            if (chalk.active) {
+                ChalkStickerOverlay(
+                    chalk = chalk,
+                    isCreativeMode = hud.creativeMode,
+                    onSelectSticker = onSelectChalkSticker,
+                    onSelectColor = onSelectChalkColor,
+                    onSetCustomText = onSetChalkCustomText,
+                    onRotate = onRotateChalk,
+                    onConfirmPlace = onConfirmChalkPlace,
+                    onCancel = onCancelChalk,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(start = 192.dp, bottom = 2.dp, end = 2.dp)
+                )
+            } else if (build.active) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -1006,7 +1056,7 @@ fun ActiveGameHud(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     horizontalAlignment = Alignment.End
                 ) {
-                    // Contextual action row (only shown when aiming at something usable or dismantlable)
+                    // Contextual world action row (only shown when aiming at something usable or dismantlable)
                     if (hud.targetHasInteract || hud.targetIsDismantlable) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (hud.targetIsDismantlable) {
@@ -1048,8 +1098,12 @@ fun ActiveGameHud(
                                 .testTag("flashlight_need_cell_notice")
                         )
                     }
-                    // Permanent compact row: SALTAR, SIGILO, + Contextual Flashlight control (only when holding flashlight)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Permanent compact row: SALTAR, SIGILO, + Dedicated Contextual Equipped-Item Action
+                    val equipped = hud.equippedItem
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
                         ActionTile(
                             icon = Icons.Filled.ArrowUpward,
                             label = "SALTAR",
@@ -1066,39 +1120,96 @@ fun ActiveGameHud(
                             testTag = "crouch_toggle_btn",
                             widthDp = 68
                         )
-                        if (hud.holdingFlashlight) {
-                            when {
-                                batteryEmpty && hasBatteryCell -> {
-                                    ActionTile(
-                                        icon = Icons.Filled.BatteryChargingFull,
-                                        label = "CAMBIAR BATERÍA",
-                                        tint = BackroomsUiTheme.AccentMint,
-                                        onClick = onRechargeFlashlight,
-                                        testTag = "flashlight_recharge_btn",
-                                        widthDp = 114
+                        when {
+                            hud.holdingFlashlight -> {
+                                when {
+                                    batteryEmpty && hasBatteryCell -> {
+                                        ActionTile(
+                                            icon = Icons.Filled.BatteryChargingFull,
+                                            label = "CAMBIAR BATERÍA",
+                                            tint = BackroomsUiTheme.AccentMint,
+                                            onClick = onRechargeFlashlight,
+                                            testTag = "flashlight_recharge_btn",
+                                            widthDp = 114
+                                        )
+                                    }
+                                    batteryEmpty -> {
+                                        ActionTile(
+                                            icon = Icons.Filled.FlashlightOff,
+                                            label = "SIN BATERÍA",
+                                            tint = BackroomsUiTheme.AccentRed,
+                                            onClick = {},
+                                            enabled = false,
+                                            testTag = "flashlight_empty_btn",
+                                            widthDp = 98
+                                        )
+                                    }
+                                    else -> {
+                                        ActionTile(
+                                            icon = if (hud.flashlightOn) Icons.Filled.FlashlightOn else Icons.Filled.FlashlightOff,
+                                            label = if (hud.flashlightOn) "APAGAR" else "ENCENDER",
+                                            tint = if (hud.flashlightOn) BackroomsUiTheme.AccentAmber else BackroomsUiTheme.TextPrimary,
+                                            onClick = onToggleFlashlight,
+                                            testTag = "flashlight_btn",
+                                            widthDp = 88
+                                        )
+                                    }
+                                }
+                            }
+                            equipped == ItemType.EMPTY_CAN || equipped == ItemType.FLARE -> {
+                                ActionTile(
+                                    icon = if (equipped == ItemType.FLARE) Icons.Filled.Flare else equipped.iconVector(),
+                                    label = "LANZAR",
+                                    tint = BackroomsUiTheme.AccentAmber,
+                                    onClick = onEquippedItemAction,
+                                    testTag = "hud_throw_item_btn",
+                                    widthDp = 88
+                                )
+                            }
+                            equipped == ItemType.EXTINGUISHER -> {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    LinearProgressIndicator(
+                                        progress = { (hud.extinguisherChargePct / 100f).coerceIn(0f, 1f) },
+                                        color = when {
+                                            hud.extinguisherChargePct <= 15f -> BackroomsUiTheme.AccentRed
+                                            hud.isSprayingExtinguisher -> BackroomsUiTheme.AccentMint
+                                            else -> BackroomsUiTheme.TextPrimary
+                                        },
+                                        trackColor = BackroomsUiTheme.BgVoid.copy(alpha = 0.75f),
+                                        modifier = Modifier.width(88.dp).height(4.dp)
+                                    )
+                                    HoldActionTile(
+                                        icon = Icons.Filled.LocalFireDepartment,
+                                        label = if (hud.isSprayingExtinguisher) "ROCIANDO" else "ACCIONAR",
+                                        active = hud.isSprayingExtinguisher || hud.extinguisherChargePct > 0.5f || hud.creativeMode,
+                                        onHoldChange = onExtinguisherSprayChange,
+                                        testTag = "hud_extinguisher_btn",
+                                        widthDp = 94
                                     )
                                 }
-                                batteryEmpty -> {
-                                    ActionTile(
-                                        icon = Icons.Filled.FlashlightOff,
-                                        label = "SIN BATERÍA",
-                                        tint = BackroomsUiTheme.AccentRed,
-                                        onClick = {},
-                                        enabled = false,
-                                        testTag = "flashlight_empty_btn",
-                                        widthDp = 98
-                                    )
-                                }
-                                else -> {
-                                    ActionTile(
-                                        icon = if (hud.flashlightOn) Icons.Filled.FlashlightOn else Icons.Filled.FlashlightOff,
-                                        label = if (hud.flashlightOn) "APAGAR" else "ENCENDER",
-                                        tint = if (hud.flashlightOn) BackroomsUiTheme.AccentAmber else BackroomsUiTheme.TextPrimary,
-                                        onClick = onToggleFlashlight,
-                                        testTag = "flashlight_btn",
-                                        widthDp = 88
-                                    )
-                                }
+                            }
+                            equipped == ItemType.ALMOND_WATER || equipped == ItemType.BANDAGE || equipped == ItemType.BATTERY_CELL -> {
+                                ActionTile(
+                                    icon = equipped.iconVector(),
+                                    label = "USAR",
+                                    tint = BackroomsUiTheme.AccentMint,
+                                    onClick = onEquippedItemAction,
+                                    testTag = "hud_use_item_btn",
+                                    widthDp = 86
+                                )
+                            }
+                            equipped == ItemType.CHALK_TAPE -> {
+                                ActionTile(
+                                    icon = Icons.Filled.Edit,
+                                    label = "STICKERS",
+                                    tint = BackroomsUiTheme.AccentMustard,
+                                    onClick = onEquippedItemAction,
+                                    testTag = "hud_chalk_stickers_btn",
+                                    widthDp = 94
+                                )
                             }
                         }
                     }
@@ -1118,841 +1229,7 @@ fun ActiveGameHud(
     }
 }
 
-@Composable
-fun SettingsOverlay(
-    uiState: GameUiState,
-    onAudioChanged: (Boolean, Float) -> Unit,
-    onSensitivityChanged: (Float) -> Unit,
-    onMinExitDistChanged: (Int) -> Unit,
-    onCreativeModeChanged: (Boolean) -> Unit,
-    onDebugRemotePlayerChanged: (Boolean) -> Unit,
-    onMicSettingsChanged: (Int, Float, Float, Float, Boolean, Boolean) -> Unit = { _, _, _, _, _, _ -> },
-    onMicPermissionResult: (Boolean) -> Unit = {},
-    onStartMicTest: (Boolean) -> Unit = {},
-    onStopMicTest: () -> Unit = {},
-    onGetMicLevel: () -> Float = { 0f },
-    onLinkGoogle: () -> Unit = {},
-    onSignOutGoogle: () -> Unit = {},
-    onSaveUpdateRepo: (String) -> Unit = {},
-    onCheckAppUpdate: () -> Unit = {},
-    onOpenAppUpdate: () -> Unit = {},
-    onClose: () -> Unit
-) {
-    val context = LocalContext.current
-    var micTesting by remember { mutableStateOf(false) }
-    var micLoopback by remember { mutableStateOf(false) }
-    var micLevel by remember { mutableFloatStateOf(0f) }
-
-    val micTestPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        onMicPermissionResult(granted)
-        if (granted) {
-            micTesting = true
-            onStartMicTest(micLoopback)
-        }
-    }
-
-    LaunchedEffect(micTesting, micLoopback) {
-        if (micTesting) {
-            onStartMicTest(micLoopback)
-            while (true) {
-                micLevel = onGetMicLevel().coerceIn(0f, 1f)
-                delay(60L)
-            }
-        } else {
-            micLevel = 0f
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            onStopMicTest()
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(VhsColors.BgVoid.copy(alpha = 0.78f))
-            .safeDrawingPadding()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .width(420.dp)
-                .background(VhsColors.PanelSolid, RoundedCornerShape(6.dp))
-                .border(1.5.dp, VhsColors.BorderBright, RoundedCornerShape(6.dp))
-                .verticalScroll(rememberScrollState())
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.title_settings),
-                style = MaterialTheme.typography.headlineMedium,
-                color = VhsColors.MustardYellow
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = if (uiState.settings.audioEnabled) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
-                        contentDescription = null,
-                        tint = VhsColors.PhosphorWhite
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Audio Procedural", style = MaterialTheme.typography.bodyMedium, color = VhsColors.PhosphorWhite)
-                }
-                Switch(
-                    checked = uiState.settings.audioEnabled,
-                    onCheckedChange = { onAudioChanged(it, uiState.settings.audioVolume) },
-                    modifier = Modifier.testTag("audio_toggle")
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(
-                        text = "Modo Creativo (Pruebas)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (uiState.settings.creativeMode) VhsColors.GlitchMint else VhsColors.PhosphorWhite
-                    )
-                    Text(
-                        text = "Sin entidad, salud/cordura/batería infinitas y objetos ilimitados",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VhsColors.MutedText
-                    )
-                }
-                Switch(
-                    checked = uiState.settings.creativeMode,
-                    onCheckedChange = onCreativeModeChanged,
-                    modifier = Modifier.testTag("creative_mode_toggle")
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(
-                        text = "Jugador de prueba (3ª persona)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (uiState.debugRemotePlayer) VhsColors.GlitchMint else VhsColors.PhosphorWhite
-                    )
-                    Text(
-                        text = "Muestra un explorador animado para probar postura e items",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VhsColors.MutedText
-                    )
-                }
-                Switch(
-                    checked = uiState.debugRemotePlayer,
-                    onCheckedChange = onDebugRemotePlayerChanged,
-                    modifier = Modifier.testTag("debug_remote_player_toggle")
-                )
-            }
-
-            Column {
-                Text(
-                    text = "Volumen: ${(uiState.settings.audioVolume * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.MutedText
-                )
-                Slider(
-                    value = uiState.settings.audioVolume,
-                    onValueChange = { onAudioChanged(uiState.settings.audioEnabled, it) },
-                    colors = SliderDefaults.colors(
-                        thumbColor = VhsColors.MustardYellow,
-                        activeTrackColor = VhsColors.MustardYellow
-                    )
-                )
-            }
-
-            Column {
-                Text(
-                    text = "Sensibilidad de cámara: ${"%.1f".format(uiState.settings.lookSensitivity)}×",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.MutedText
-                )
-                Slider(
-                    value = uiState.settings.lookSensitivity,
-                    valueRange = 0.4f..2.2f,
-                    onValueChange = onSensitivityChanged,
-                    colors = SliderDefaults.colors(
-                        thumbColor = VhsColors.AmberWarn,
-                        activeTrackColor = VhsColors.AmberWarn
-                    )
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Distancia salidas (pruebas): ${uiState.settings.minExitDist} chunks",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.MutedText
-                )
-                Slider(
-                    value = uiState.settings.minExitDist.coerceIn(1, 150).toFloat(),
-                    valueRange = 1f..150f,
-                    onValueChange = { onMinExitDistChanged(it.toInt()) },
-                    colors = SliderDefaults.colors(
-                        thumbColor = VhsColors.GlitchMint,
-                        activeTrackColor = VhsColors.GlitchMint
-                    ),
-                    modifier = Modifier.testTag("min_exit_dist_slider")
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(1, 2, 4, 100).forEach { preset ->
-                        val selected = uiState.settings.minExitDist == preset
-                        OutlinedButton(
-                            onClick = { onMinExitDistChanged(preset) },
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (selected) VhsColors.GlitchMint.copy(alpha = 0.22f) else Color.Transparent,
-                                contentColor = if (selected) VhsColors.GlitchMint else VhsColors.PhosphorWhite
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("exit_dist_preset_$preset")
-                        ) {
-                            Text(
-                                text = "$preset",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Configuración de Micrófono / Chat de Voz
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(VhsColors.BgVoid.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
-                    .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Filled.Mic,
-                            contentDescription = null,
-                            tint = VhsColors.MustardYellow,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "CHAT DE VOZ / MICRÓFONO",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VhsColors.MustardYellow
-                        )
-                    }
-                    Text(
-                        text = "${(micLevel * 100).toInt()}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (micLevel >= uiState.settings.micVadThreshold) VhsColors.GlitchMint else VhsColors.MutedText
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Cancelar eco y ruido del juego",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = VhsColors.PhosphorWhite
-                        )
-                        Text(
-                            text = if (uiState.settings.micEchoCancel) {
-                                "AEC por hardware + filtro de voz activo"
-                            } else {
-                                "Desactivado (usar solo con audífonos)"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (uiState.settings.micEchoCancel) VhsColors.GlitchMint else VhsColors.AmberWarn
-                        )
-                    }
-                    Switch(
-                        checked = uiState.settings.micEchoCancel,
-                        onCheckedChange = {
-                            onMicSettingsChanged(
-                                uiState.settings.micSourceMode,
-                                uiState.settings.micGain,
-                                uiState.settings.voicePlaybackGain,
-                                uiState.settings.micVadThreshold,
-                                uiState.settings.micAlwaysTransmit,
-                                it
-                            )
-                        },
-                        modifier = Modifier.testTag("mic_echo_cancel_toggle")
-                    )
-                }
-
-                Text(
-                    text = if (uiState.settings.micEchoCancel) {
-                        "Modo de entrada (forzado a VOZ con cancelación activa):"
-                    } else {
-                        "Modo de entrada:"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.MutedText
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val modes = listOf(0 to "MIC", 1 to "RECON.", 2 to "VOZ")
-                    modes.forEach { (modeId, label) ->
-                        val selected = if (uiState.settings.micEchoCancel) {
-                            modeId == 2
-                        } else {
-                            uiState.settings.micSourceMode == modeId
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                onMicSettingsChanged(
-                                    modeId,
-                                    uiState.settings.micGain,
-                                    uiState.settings.voicePlaybackGain,
-                                    uiState.settings.micVadThreshold,
-                                    uiState.settings.micAlwaysTransmit,
-                                    uiState.settings.micEchoCancel
-                                )
-                            },
-                            enabled = !uiState.settings.micEchoCancel,
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (selected) VhsColors.GlitchMint.copy(alpha = 0.22f) else Color.Transparent,
-                                contentColor = if (selected) VhsColors.GlitchMint else VhsColors.PhosphorWhite
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("mic_source_mode_$modeId")
-                        ) {
-                            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                        }
-                    }
-                }
-
-                Column {
-                    Text(
-                        text = "Ganancia de micrófono: ${"%.1f".format(uiState.settings.micGain)}×",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VhsColors.MutedText
-                    )
-                    Slider(
-                        value = uiState.settings.micGain,
-                        valueRange = 1.0f..8.0f,
-                        onValueChange = {
-                            onMicSettingsChanged(
-                                uiState.settings.micSourceMode,
-                                it,
-                                uiState.settings.voicePlaybackGain,
-                                uiState.settings.micVadThreshold,
-                                uiState.settings.micAlwaysTransmit,
-                                uiState.settings.micEchoCancel
-                            )
-                        },
-                        colors = SliderDefaults.colors(
-                            thumbColor = VhsColors.GlitchMint,
-                            activeTrackColor = VhsColors.GlitchMint
-                        ),
-                        modifier = Modifier.testTag("mic_gain_slider")
-                    )
-                }
-
-                Column {
-                    Text(
-                        text = "Volumen de voz (otros): ${"%.1f".format(uiState.settings.voicePlaybackGain)}×",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VhsColors.MutedText
-                    )
-                    Slider(
-                        value = uiState.settings.voicePlaybackGain,
-                        valueRange = 1.0f..6.0f,
-                        onValueChange = {
-                            onMicSettingsChanged(
-                                uiState.settings.micSourceMode,
-                                uiState.settings.micGain,
-                                it,
-                                uiState.settings.micVadThreshold,
-                                uiState.settings.micAlwaysTransmit,
-                                uiState.settings.micEchoCancel
-                            )
-                        },
-                        colors = SliderDefaults.colors(
-                            thumbColor = VhsColors.MustardYellow,
-                            activeTrackColor = VhsColors.MustardYellow
-                        ),
-                        modifier = Modifier.testTag("voice_playback_gain_slider")
-                    )
-                }
-
-                Column {
-                    val vadLabel = when {
-                        uiState.settings.micVadThreshold <= 0.01f -> "Alta"
-                        uiState.settings.micVadThreshold <= 0.022f -> "Media"
-                        else -> "Baja"
-                    }
-                    Text(
-                        text = "Sensibilidad (VAD): $vadLabel (${"%.3f".format(uiState.settings.micVadThreshold)})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VhsColors.MutedText
-                    )
-                    Slider(
-                        value = uiState.settings.micVadThreshold,
-                        valueRange = 0.002f..0.04f,
-                        onValueChange = {
-                            onMicSettingsChanged(
-                                uiState.settings.micSourceMode,
-                                uiState.settings.micGain,
-                                uiState.settings.voicePlaybackGain,
-                                it,
-                                uiState.settings.micAlwaysTransmit,
-                                uiState.settings.micEchoCancel
-                            )
-                        },
-                        colors = SliderDefaults.colors(
-                            thumbColor = VhsColors.AmberWarn,
-                            activeTrackColor = VhsColors.AmberWarn
-                        ),
-                        modifier = Modifier.testTag("mic_vad_slider")
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Enviar siempre (sin filtro)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = VhsColors.PhosphorWhite
-                    )
-                    Switch(
-                        checked = uiState.settings.micAlwaysTransmit,
-                        onCheckedChange = {
-                            onMicSettingsChanged(
-                                uiState.settings.micSourceMode,
-                                uiState.settings.micGain,
-                                uiState.settings.voicePlaybackGain,
-                                uiState.settings.micVadThreshold,
-                                it,
-                                uiState.settings.micEchoCancel
-                            )
-                        },
-                        modifier = Modifier.testTag("mic_always_tx_toggle")
-                    )
-                }
-
-                LinearProgressIndicator(
-                    progress = { micLevel },
-                    color = if (micLevel > 0.85f) VhsColors.RecRed else VhsColors.GlitchMint,
-                    trackColor = VhsColors.BorderMuted.copy(alpha = 0.4f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp)
-                        .testTag("mic_level_meter")
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            if (micTesting) {
-                                micTesting = false
-                                onStopMicTest()
-                            } else {
-                                val granted = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (granted) {
-                                    onMicPermissionResult(true)
-                                    micTesting = true
-                                } else {
-                                    micTestPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (micTesting) VhsColors.GlitchMint.copy(alpha = 0.22f) else Color.Transparent,
-                            contentColor = if (micTesting) VhsColors.GlitchMint else VhsColors.PhosphorWhite
-                        ),
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .height(48.dp)
-                            .testTag("mic_test_btn")
-                    ) {
-                        Text(
-                            text = if (micTesting) "DETENER PRUEBA" else "PROBAR MIC",
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { micLoopback = !micLoopback },
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (micLoopback) VhsColors.AmberWarn.copy(alpha = 0.22f) else Color.Transparent,
-                            contentColor = if (micLoopback) VhsColors.AmberWarn else VhsColors.MutedText
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("mic_loopback_btn")
-                    ) {
-                        Text(
-                            text = if (micLoopback) "OÍRME: SÍ" else "OÍRME: NO",
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            // Cuenta Cloud (Invitado / Vinculado con Google)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(VhsColors.BgVoid.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
-                    .border(
-                        1.dp,
-                        if (uiState.account.isLinked) VhsColors.GlitchMint.copy(alpha = 0.7f) else VhsColors.BorderMuted,
-                        RoundedCornerShape(4.dp)
-                    )
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = uiState.account.badgeText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (uiState.account.isLinked) VhsColors.GlitchMint else VhsColors.AmberWarn
-                    )
-                    Text(
-                        text = uiState.cloudBackendLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VhsColors.MutedText
-                    )
-                }
-                uiState.account.statusNote?.let { note ->
-                    Text(
-                        text = note,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VhsColors.AmberWarn,
-                        maxLines = 3
-                    )
-                }
-                if (!uiState.account.isLinked) {
-                    OutlinedButton(
-                        onClick = onLinkGoogle,
-                        enabled = !uiState.account.isBusy,
-                        shape = RoundedCornerShape(4.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("settings_link_google_btn")
-                    ) {
-                        Text(
-                            text = if (uiState.account.isBusy) "CONECTANDO..." else "VINCULAR CON GOOGLE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VhsColors.PhosphorWhite
-                        )
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onSignOutGoogle,
-                        enabled = !uiState.account.isBusy,
-                        shape = RoundedCornerShape(4.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, VhsColors.RecRed.copy(alpha = 0.8f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("settings_sign_out_google_btn")
-                    ) {
-                        Text(
-                            text = "CERRAR SESIÓN DE GOOGLE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VhsColors.RecRed
-                        )
-                    }
-                }
-            }
-
-            // Actualizaciones desde GitHub Releases (descarga segura en navegador, sin permisos extra)
-            val upd = uiState.updateState
-            var repoInput by remember(upd.repo) { mutableStateOf(upd.repo) }
-            val updStatusText = when (upd.status) {
-                UpdateCheckStatus.IDLE -> "Listo para comprobar"
-                UpdateCheckStatus.UNCONFIGURED -> "Sin repositorio configurado"
-                UpdateCheckStatus.CHECKING -> "Buscando nueva versión..."
-                UpdateCheckStatus.UP_TO_DATE -> "Al día (v${upd.latestVersion ?: upd.currentVersion})"
-                UpdateCheckStatus.AVAILABLE -> "¡Nueva versión v${upd.latestVersion} disponible!"
-                UpdateCheckStatus.ERROR -> upd.errorMessage ?: "Error al comprobar"
-            }
-            val updStatusColor = when (upd.status) {
-                UpdateCheckStatus.AVAILABLE -> VhsColors.AmberWarn
-                UpdateCheckStatus.UP_TO_DATE -> VhsColors.MustardYellow
-                UpdateCheckStatus.ERROR -> VhsColors.RecRed
-                UpdateCheckStatus.CHECKING -> VhsColors.PhosphorWhite
-                else -> VhsColors.MutedText
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(VhsColors.BgVoid.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
-                    .border(
-                        width = 1.dp,
-                        color = if (upd.status == UpdateCheckStatus.AVAILABLE) VhsColors.AmberWarn else VhsColors.BorderMuted,
-                        shape = RoundedCornerShape(4.dp)
-                    )
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "ACTUALIZACIONES (GITHUB)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = VhsColors.MustardYellow
-                    )
-                    Text(
-                        text = "v${upd.currentVersion}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VhsColors.MutedText
-                    )
-                }
-                Text(
-                    text = updStatusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = updStatusColor
-                )
-                if (upd.isRepoFixed) {
-                    Text(
-                        text = "Repositorio: ${upd.repo}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VhsColors.PhosphorWhite
-                    )
-                    OutlinedButton(
-                        onClick = onCheckAppUpdate,
-                        enabled = upd.status != UpdateCheckStatus.CHECKING,
-                        shape = RoundedCornerShape(4.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("update_check_btn")
-                    ) {
-                        Icon(
-                            Icons.Filled.Replay,
-                            contentDescription = null,
-                            tint = VhsColors.MustardYellow,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (upd.status == UpdateCheckStatus.CHECKING) "BUSCANDO..." else "BUSCAR ACTUALIZACIÓN",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VhsColors.PhosphorWhite,
-                            maxLines = 1
-                        )
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = repoInput,
-                        onValueChange = { repoInput = it },
-                        singleLine = true,
-                        placeholder = {
-                            Text(
-                                text = "usuario/repo",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = VhsColors.MutedText
-                            )
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = VhsColors.MustardYellow,
-                            unfocusedBorderColor = VhsColors.BorderMuted,
-                            focusedTextColor = VhsColors.PhosphorWhite,
-                            unfocusedTextColor = VhsColors.PhosphorWhite,
-                            cursorColor = VhsColors.MustardYellow
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("update_repo_input")
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { onSaveUpdateRepo(repoInput) },
-                            enabled = upd.status != UpdateCheckStatus.CHECKING,
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("update_check_btn")
-                        ) {
-                            Text(
-                                text = if (upd.status == UpdateCheckStatus.CHECKING) "BUSCANDO..." else "GUARDAR Y BUSCAR",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = VhsColors.PhosphorWhite,
-                                maxLines = 1
-                            )
-                        }
-                        if (upd.repo.isNotEmpty() && upd.status != UpdateCheckStatus.CHECKING) {
-                            OutlinedButton(
-                                onClick = onCheckAppUpdate,
-                                shape = RoundedCornerShape(4.dp),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("update_refresh_btn")
-                            ) {
-                                Icon(
-                                    Icons.Filled.Replay,
-                                    contentDescription = "Volver a comprobar",
-                                    tint = VhsColors.MustardYellow,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                if (upd.status == UpdateCheckStatus.AVAILABLE) {
-                    if (!upd.releaseNotes.isNullOrBlank()) {
-                        Text(
-                            text = upd.releaseNotes,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VhsColors.PhosphorWhite,
-                            maxLines = 3
-                        )
-                    }
-                    val assetSummary = buildString {
-                        if (!upd.apkAssetName.isNullOrBlank()) append(upd.apkAssetName)
-                        if (upd.apkSizeMb != null) {
-                            if (isNotEmpty()) append(" · ")
-                            append(String.format(Locale.US, "%.1f MB", upd.apkSizeMb))
-                        }
-                    }
-                    if (assetSummary.isNotEmpty()) {
-                        Text(
-                            text = assetSummary,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VhsColors.MutedText,
-                            maxLines = 1
-                        )
-                    }
-                    Button(
-                        onClick = onOpenAppUpdate,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = VhsColors.AmberWarn,
-                            contentColor = VhsColors.BgVoid
-                        ),
-                        shape = RoundedCornerShape(4.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("update_download_btn")
-                    ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "DESCARGAR APK (NAVEGADOR)",
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                }
-                Text(
-                    text = "Se abre la descarga oficial de GitHub Releases en tu navegador.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.MutedText
-                )
-            }
-
-            // Guía de controles externos (auto-detectados)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(VhsColors.BgVoid.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
-                    .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "CONTROLES EXTERNOS (AUTO-DETECTADOS)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = VhsColors.MustardYellow
-                )
-                Text(
-                    text = "TECLADO: WASD/Flechas mover · Shift correr · Espacio saltar · C/Ctrl sigilo · E interactuar · Q desmontar · F linterna · 1–5 equipo · R radio/rotar · Z/X/G construir · I/Tab mochila · K fabricar · M mapa · V mic · T PTT · Esc pausa",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.PhosphorWhite
-                )
-                Text(
-                    text = "MOUSE: Mover cámara (clic captura puntero, Esc libera) · Rueda cambiar equipo/rotar · Izq interactuar/desmontar · Der linterna/cancelar · Medio snap",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.MutedText
-                )
-                Text(
-                    text = "GAMEPAD: L-Stick mover · R-Stick cámara · A saltar/colocar · B sigilo/cancelar · X interactuar · Y linterna · L1/R1 equipo/rotar · L2 desmontar · R2 PTT/colocar · L3 correr · R3 mic/snap · D-Pad inv/mapa/equipo · Select mapa · Start pausa",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.MutedText
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                Button(
-                    onClick = onClose,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = VhsColors.MustardYellow,
-                        contentColor = VhsColors.BgVoid
-                    ),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("settings_close_btn")
-                ) {
-                    Text(stringResource(R.string.pause_resume), style = MaterialTheme.typography.titleMedium)
-                }
-            }
-        }
-    }
-}
+// SettingsOverlay has been modularized into SettingsOverlay.kt (2-panel / 4-tab landscape layout).
 
 @Composable
 fun GameOverOverlay(

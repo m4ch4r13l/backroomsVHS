@@ -778,25 +778,7 @@ class Level0WorldGenerator(
         if (zone != Level0Zone.SAFE && zone != Level0Zone.PILLARS && zone != Level0Zone.EXIT_STAIRS && rng() < 0.35) {
             pillarCells.add((2 + (rng() * (C - 4)).toInt()) to (2 + (rng() * (C - 4)).toInt()))
         }
-        if (rng() < 0.60) {
-            val wp = getWorldVertex(gx0 + 1.0 + rng() * (C - 2), gy0 + 1.0 + rng() * (C - 2))
-            val pid = "p_0_ext_${gx0}_${gy0}"
-            if (mapManager?.isPropDismantled(LevelType.LEVEL_0, pid) != true) {
-                chunk.props.add(
-                    WorldProp(
-                        id = propIdGen.getAndIncrement(),
-                        chunkKey = chunk.key,
-                        aabb = AABB.fromCenter(wp.x, 0f, wp.z, 0.30f, 0.68f, 0.30f),
-                        type = PropType.EXTINGUISHER_PICKUP,
-                        label = "Extintor",
-                        isSolid = false,
-                        isDismantlable = false,
-                        pickupItem = com.backrooms.vhs.game.ItemType.EXTINGUISHER,
-                        persistentPropId = pid
-                    )
-                )
-            }
-        }
+        // Extinguishers are intentionally excluded from Level 0 to enforce scarcity & orientation focus.
 
         // Pillars (both visual DecoProp and small solid AABB)
         val spawnWorld = Float2((gx0 + 8.0f) * CS, (gy0 + 8.0f) * CS)
@@ -848,7 +830,8 @@ class Level0WorldGenerator(
                 when (p.kind) {
                     "crate" -> {
                         if (mapManager?.isPropDismantled(LevelType.LEVEL_0, pid) == true) continue
-                        val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_${containerSlot++}"
+                        val cIdx = containerSlot++
+                        val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_$cIdx"
                         val box = AABB.fromCenter(wp.x, 0f, wp.z, 0.72f, 0.64f, 0.66f)
                         if (canPlaceGameplayProp(chunk, box)) {
                             chunk.props.add(
@@ -859,16 +842,19 @@ class Level0WorldGenerator(
                                     type = PropType.CARDBOARD_BOX,
                                     label = "Caja de Suministros",
                                     dismantleItem = ItemType.WOOD_PLANK,
-                                    dismantleAmount = 2,
-                                    secondaryDismantleItem = ItemType.DUCT_TAPE,
-                                    secondaryDismantleAmount = 1,
-                                    dismantleTime = 0.9f,
+                                    dismantleAmount = 1,
+                                    dismantleTime = 2.4f,
                                     isSolid = true,
                                     isDismantlable = true,
                                     alongX = alongX,
                                     isContainer = true,
                                     containerId = cid,
                                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
+                                    isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
+                                    containerFloor = 0,
+                                    containerCx = chunkX,
+                                    containerCz = chunkZ,
+                                    containerPropIndex = cIdx,
                                     persistentPropId = pid
                                 )
                             )
@@ -877,7 +863,8 @@ class Level0WorldGenerator(
                         }
                     }
                     "locker" -> {
-                        val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_${containerSlot++}"
+                        val cIdx = containerSlot++
+                        val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_$cIdx"
                         val box = AABB.fromCenter(wp.x, 0f, wp.z, if (alongX) 0.76f else 0.48f, 1.84f, if (alongX) 0.48f else 0.76f)
                         if (canPlaceGameplayProp(chunk, box)) {
                             chunk.props.add(
@@ -888,13 +875,19 @@ class Level0WorldGenerator(
                                     type = PropType.METAL_LOCKER,
                                     label = "Locker Metálico",
                                     dismantleItem = ItemType.SCRAP_METAL,
-                                    dismantleAmount = 2,
+                                    dismantleAmount = 1,
+                                    dismantleTime = 2.6f,
                                     isSolid = true,
                                     isDismantlable = false,
                                     alongX = alongX,
                                     isContainer = true,
                                     containerId = cid,
                                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
+                                    isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
+                                    containerFloor = 0,
+                                    containerCx = chunkX,
+                                    containerCz = chunkZ,
+                                    containerPropIndex = cIdx,
                                     isHideSpot = true
                                 )
                             )
@@ -904,7 +897,8 @@ class Level0WorldGenerator(
                     }
                     "cabinet" -> {
                         if (mapManager?.isPropDismantled(LevelType.LEVEL_0, pid) == true) continue
-                        val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_${containerSlot++}"
+                        val cIdx = containerSlot++
+                        val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_$cIdx"
                         val box = AABB.fromCenter(wp.x, 0f, wp.z, if (alongX) 0.56f else 0.62f, 1.32f, if (alongX) 0.62f else 0.56f)
                         if (canPlaceGameplayProp(chunk, box)) {
                             chunk.props.add(
@@ -915,15 +909,19 @@ class Level0WorldGenerator(
                                     type = PropType.FILING_CABINET,
                                     label = "Archivero Metálico",
                                     dismantleItem = ItemType.SCRAP_METAL,
-                                    dismantleAmount = 2,
-                                    secondaryDismantleItem = ItemType.OLD_CELL,
-                                    secondaryDismantleAmount = 1,
+                                    dismantleAmount = 1,
+                                    dismantleTime = 2.5f,
                                     isSolid = true,
                                     isDismantlable = true,
                                     alongX = alongX,
                                     isContainer = true,
                                     containerId = cid,
                                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
+                                    isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
+                                    containerFloor = 0,
+                                    containerCx = chunkX,
+                                    containerCz = chunkZ,
+                                    containerPropIndex = cIdx,
                                     persistentPropId = pid
                                 )
                             )
@@ -933,7 +931,8 @@ class Level0WorldGenerator(
                     }
                     "rack" -> {
                         if (mapManager?.isPropDismantled(LevelType.LEVEL_0, pid) == true) continue
-                        val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_${containerSlot++}"
+                        val cIdx = containerSlot++
+                        val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_$cIdx"
                         val box = AABB.fromCenter(wp.x, 0f, wp.z, if (alongX) 1.48f else 0.56f, 1.90f, if (alongX) 0.56f else 1.48f)
                         if (canPlaceGameplayProp(chunk, box)) {
                             chunk.props.add(
@@ -944,15 +943,19 @@ class Level0WorldGenerator(
                                     type = PropType.SUPPLY_SHELF,
                                     label = "Estantería Metálica",
                                     dismantleItem = ItemType.SCRAP_METAL,
-                                    dismantleAmount = 2,
-                                    secondaryDismantleItem = ItemType.WIRE_PART,
-                                    secondaryDismantleAmount = 1,
+                                    dismantleAmount = 1,
+                                    dismantleTime = 2.6f,
                                     isSolid = true,
                                     isDismantlable = true,
                                     alongX = alongX,
                                     isContainer = true,
                                     containerId = cid,
                                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
+                                    isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
+                                    containerFloor = 0,
+                                    containerCx = chunkX,
+                                    containerCz = chunkZ,
+                                    containerPropIndex = cIdx,
                                     persistentPropId = pid
                                 )
                             )
@@ -962,6 +965,8 @@ class Level0WorldGenerator(
                     }
                     "desk" -> {
                         if (mapManager?.isPropDismantled(LevelType.LEVEL_0, pid) == true) continue
+                        val cIdx = containerSlot++
+                        val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_$cIdx"
                         val box = AABB.fromCenter(wp.x, 0f, wp.z, if (alongX) 1.38f else 0.72f, 0.78f, if (alongX) 0.72f else 1.38f)
                         if (canPlaceGameplayProp(chunk, box)) {
                             chunk.props.add(
@@ -972,15 +977,22 @@ class Level0WorldGenerator(
                                     type = PropType.OFFICE_DESK,
                                     label = "Escritorio de Oficina",
                                     dismantleItem = ItemType.WOOD_PLANK,
-                                    dismantleAmount = 2,
-                                    secondaryDismantleItem = ItemType.WIRE_PART,
-                                    secondaryDismantleAmount = 1,
-                                    dismantleTime = 1.2f,
+                                    dismantleAmount = 1,
+                                    dismantleTime = 2.4f,
                                     alongX = alongX,
+                                    isContainer = true,
+                                    containerId = cid,
+                                    isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
+                                    isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
+                                    containerFloor = 0,
+                                    containerCx = chunkX,
+                                    containerCz = chunkZ,
+                                    containerPropIndex = cIdx,
                                     isHideSpot = true,
                                     persistentPropId = pid
                                 )
                             )
+                            cells[cellX][cellZ].hasSupplyContainer = true
                             continue
                         }
                     }
@@ -1000,7 +1012,7 @@ class Level0WorldGenerator(
                                     type = PropType.COT_BED,
                                     label = "Catre",
                                     dismantleItem = ItemType.RAG_CLEAN,
-                                    dismantleAmount = 2,
+                                    dismantleAmount = 1,
                                     isSolid = true,
                                     isDismantlable = false,
                                     alongX = alongX,
@@ -1018,7 +1030,8 @@ class Level0WorldGenerator(
                     }
                     "fridge", "waterCooler" -> {
                         if (mapManager?.isPropDismantled(LevelType.LEVEL_0, pid) == true) continue
-                        val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_${containerSlot++}"
+                        val cIdx = containerSlot++
+                        val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_$cIdx"
                         val isFridge = p.kind == "fridge"
                         val box = AABB.fromCenter(wp.x, 0f, wp.z, if (isFridge) 0.68f else 0.44f, if (isFridge) 1.38f else 1.12f, if (isFridge) 0.64f else 0.44f)
                         if (canPlaceGameplayProp(chunk, box)) {
@@ -1029,17 +1042,20 @@ class Level0WorldGenerator(
                                     aabb = box,
                                     type = if (isFridge) PropType.STORAGE_CRATE else PropType.SMALL_BOX,
                                     label = if (isFridge) "Minirefrigerador" else "Dispensador",
-                                    dismantleItem = if (isFridge) ItemType.SCRAP_METAL else ItemType.CHEM_TUBE,
-                                    dismantleAmount = if (isFridge) 2 else 1,
-                                    secondaryDismantleItem = if (isFridge) ItemType.WIRE_PART else ItemType.DUCT_TAPE,
-                                    secondaryDismantleAmount = 1,
-                                    dismantleTime = 1.1f,
+                                    dismantleItem = ItemType.SCRAP_METAL,
+                                    dismantleAmount = 1,
+                                    dismantleTime = 2.5f,
                                     isSolid = true,
                                     isDismantlable = true,
                                     alongX = alongX,
                                     isContainer = true,
                                     containerId = cid,
                                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
+                                    isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
+                                    containerFloor = 0,
+                                    containerCx = chunkX,
+                                    containerCz = chunkZ,
+                                    containerPropIndex = cIdx,
                                     persistentPropId = pid
                                 )
                             )

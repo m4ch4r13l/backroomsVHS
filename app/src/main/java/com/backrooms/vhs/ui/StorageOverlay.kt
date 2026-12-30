@@ -52,19 +52,22 @@ import com.backrooms.vhs.game.STORAGE_CRATE_SLOTS
 import kotlinx.coroutines.delay
 
 /**
- * Dual-grid Storage overlay supporting both:
+ * Dual-grid Storage overlay supporting:
  * - Caja de Base (15 slots, 3×5)
+ * - World Loot Containers: cajas, racks, escritorios, etc. (15 slots, 3×5, selective looting + TOMAR TODO)
  * - Mochila del Cadáver (20 slots, 4×5, live 5-min TTL MM:SS countdown, TOMAR TODO button)
  */
 @Composable
 fun StorageOverlay(
     crateSlots: List<InventorySlot>,
     playerSlots: List<InventorySlot>,
+    containerTitle: String = "CAJA DE BASE",
+    isWorldContainer: Boolean = false,
     isCorpseBackpack: Boolean = false,
     corpseExpiresAtMs: Long = 0L,
     onTransferPlayerToCrate: (fromPlayerIdx: Int, toCrateIdx: Int?) -> Unit,
     onTransferCrateToPlayer: (fromCrateIdx: Int, toPlayerIdx: Int?) -> Unit,
-    onTakeAllFromCorpse: (() -> Unit)? = null,
+    onTakeAllFromContainer: (() -> Unit)? = null,
     onClose: () -> Unit
 ) {
     var selSide by remember { mutableStateOf<String?>(null) }
@@ -156,10 +159,11 @@ fun StorageOverlay(
                         tint = accentHeader
                     )
                     Text(
-                        text = if (isCorpseBackpack) "MOCHILA DEL CADÁVER" else "CAJA DE BASE",
+                        text = containerTitle.ifBlank { if (isCorpseBackpack) "MOCHILA DEL CADÁVER" else "CAJA DE BASE" },
                         style = MaterialTheme.typography.headlineMedium,
                         color = accentHeader,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (isCorpseBackpack && corpseExpiresAtMs > 0L) {
                         val mm = remainingSec / 60L
@@ -205,7 +209,11 @@ fun StorageOverlay(
                     verticalArrangement = Arrangement.spacedBy(BackroomsUiTheme.SlotGap)
                 ) {
                     Text(
-                        text = if (isCorpseBackpack) "MOCHILA CAÍDA ($usedCrate/$containerCapacity)" else "CAJA ($usedCrate/$containerCapacity)",
+                        text = when {
+                            isCorpseBackpack -> "MOCHILA CAÍDA ($usedCrate/$containerCapacity)"
+                            isWorldContainer -> "CONTENEDOR ($usedCrate/$containerCapacity)"
+                            else -> "CAJA ($usedCrate/$containerCapacity)"
+                        },
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp),
                         color = accentHeader
                     )
@@ -264,10 +272,10 @@ fun StorageOverlay(
                         Text("MOVER", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp))
                     }
 
-                    if (isCorpseBackpack && onTakeAllFromCorpse != null) {
+                    if ((isCorpseBackpack || isWorldContainer) && onTakeAllFromContainer != null) {
                         Button(
                             onClick = {
-                                onTakeAllFromCorpse()
+                                onTakeAllFromContainer()
                                 selSide = null; selIdx = -1
                             },
                             enabled = usedCrate > 0,
@@ -282,7 +290,7 @@ fun StorageOverlay(
                             modifier = Modifier
                                 .height(BackroomsUiTheme.ButtonHeight)
                                 .width(102.dp)
-                                .testTag("corpse_take_all_btn")
+                                .testTag("container_take_all_btn")
                         ) {
                             Icon(Icons.Filled.Download, contentDescription = "Tomar todo", modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(3.dp))
@@ -380,6 +388,8 @@ fun StorageOverlay(
                     "Seleccionado: ${selectedStack.type.displayName} (×${selectedStack.count}) — Toca destino o MOVER ↔"
                 } else if (isCorpseBackpack) {
                     "Escoge qué recuperar o pulsa TOMAR TODO. Al vaciarse o pasar 5 min desaparece el cadáver."
+                } else if (isWorldContainer) {
+                    "Escoge qué llevarte o deja ítems aquí. Doble toque mueve el stack completo."
                 } else {
                     "Toca un slot para mover, o doble toque para transferir el stack completo."
                 },

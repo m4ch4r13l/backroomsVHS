@@ -48,6 +48,10 @@ class ExternalInputController(
     private var keyTHeld = false
     private var padR2DigitalHeld = false
     private var padR2AnalogHeld = false
+    private var keyGSprayHeld = false
+    private var mouseSprayHeld = false
+    private var padR2SprayDigitalHeld = false
+    private var padR2SprayAnalogHeld = false
 
     // Ejes analógicos actuales de gamepad
     private var padMoveX = 0f
@@ -58,6 +62,7 @@ class ExternalInputController(
     private var wasExternalSprintActive = false
     private var wasExternalDismantleActive = false
     private var wasExternalPttActive = false
+    private var wasExternalSprayActive = false
 
     // Detección de flanco para D-pad analógico (HAT)
     private var prevHatX = 0
@@ -97,6 +102,10 @@ class ExternalInputController(
         keyTHeld = false
         padR2DigitalHeld = false
         padR2AnalogHeld = false
+        keyGSprayHeld = false
+        mouseSprayHeld = false
+        padR2SprayDigitalHeld = false
+        padR2SprayAnalogHeld = false
 
         padMoveX = 0f
         padMoveY = 0f
@@ -124,6 +133,10 @@ class ExternalInputController(
             viewModel.setRadioPtt(false)
             wasExternalPttActive = false
         }
+        if (wasExternalSprayActive) {
+            viewModel.setExtinguisherSpraying(false)
+            wasExternalSprayActive = false
+        }
     }
 
     fun handleKeyEvent(event: KeyEvent): Boolean {
@@ -145,9 +158,10 @@ class ExternalInputController(
 
         val hasNpcDialog = state.npcDialog != null
         val isBuildActive = state.hud.build.active
+        val isChalkActive = state.hud.chalk.active
 
         // Teclas de gamepad (Xbox / PlayStation / HID)
-        if (fromGamepad && handleGamepadKey(keyCode, isDown, isRepeat, hasNpcDialog, isBuildActive)) {
+        if (fromGamepad && handleGamepadKey(keyCode, isDown, isRepeat, hasNpcDialog, isBuildActive, isChalkActive)) {
             return true
         }
 
@@ -193,6 +207,17 @@ class ExternalInputController(
                     pushCombinedPtt()
                     return true
                 }
+                KeyEvent.KEYCODE_G -> {
+                    if (!isBuildActive && !isChalkActive && isHoldingExtinguisher()) {
+                        keyGSprayHeld = isDown
+                        pushCombinedSpray()
+                        return true
+                    } else if (!isDown && keyGSprayHeld) {
+                        keyGSprayHeld = false
+                        pushCombinedSpray()
+                        return true
+                    }
+                }
             }
         }
 
@@ -201,7 +226,11 @@ class ExternalInputController(
 
         return when (keyCode) {
             KeyEvent.KEYCODE_SPACE -> {
-                if (isBuildActive) viewModel.confirmBuildPlacement() else viewModel.requestJump()
+                when {
+                    isBuildActive -> viewModel.confirmBuildPlacement()
+                    isChalkActive -> viewModel.confirmChalkPlacement()
+                    else -> viewModel.requestJump()
+                }
                 true
             }
             KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_CTRL_LEFT -> {
@@ -222,17 +251,34 @@ class ExternalInputController(
             KeyEvent.KEYCODE_4 -> { viewModel.onHotbarSlotTap(3); true }
             KeyEvent.KEYCODE_5 -> { viewModel.onHotbarSlotTap(4); true }
             KeyEvent.KEYCODE_R -> {
-                if (isBuildActive) viewModel.rotateBuildRight() else viewModel.toggleRadioPower()
+                when {
+                    isBuildActive -> viewModel.rotateBuildRight()
+                    isChalkActive -> viewModel.rotateChalkSticker(45f)
+                    else -> viewModel.toggleRadioPower()
+                }
                 true
             }
             KeyEvent.KEYCODE_Z -> {
-                if (isBuildActive) { viewModel.rotateBuildLeft(); true } else false
+                when {
+                    isBuildActive -> { viewModel.rotateBuildLeft(); true }
+                    isChalkActive -> { viewModel.rotateChalkSticker(-45f); true }
+                    else -> false
+                }
             }
             KeyEvent.KEYCODE_X -> {
-                if (isBuildActive) { viewModel.rotateBuildRight(); true } else false
+                when {
+                    isBuildActive -> { viewModel.rotateBuildRight(); true }
+                    isChalkActive -> { viewModel.rotateChalkSticker(45f); true }
+                    else -> false
+                }
             }
             KeyEvent.KEYCODE_G -> {
-                if (isBuildActive) { viewModel.toggleBuildSnap(); true } else false
+                when {
+                    isBuildActive -> { viewModel.toggleBuildSnap(); true }
+                    isChalkActive -> { viewModel.confirmChalkPlacement(); true }
+                    hasQuickEquippedAction() -> { viewModel.triggerEquippedItemAction(); true }
+                    else -> false
+                }
             }
             KeyEvent.KEYCODE_I, KeyEvent.KEYCODE_TAB -> {
                 onReleasePointerCapture()
@@ -254,19 +300,18 @@ class ExternalInputController(
                 true
             }
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                if (isBuildActive) {
-                    viewModel.confirmBuildPlacement()
-                    true
-                } else {
-                    false
+                when {
+                    isBuildActive -> { viewModel.confirmBuildPlacement(); true }
+                    isChalkActive -> { viewModel.confirmChalkPlacement(); true }
+                    else -> false
                 }
             }
             KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_P -> {
                 onReleasePointerCapture()
-                if (isBuildActive) {
-                    viewModel.cancelBuildMode()
-                } else {
-                    viewModel.openPause()
+                when {
+                    isChalkActive -> viewModel.cancelChalkMode()
+                    isBuildActive -> viewModel.cancelBuildMode()
+                    else -> viewModel.openPause()
                 }
                 true
             }
@@ -358,7 +403,8 @@ class ExternalInputController(
         isDown: Boolean,
         isRepeat: Boolean,
         hasNpcDialog: Boolean,
-        isBuildActive: Boolean
+        isBuildActive: Boolean,
+        isChalkActive: Boolean
     ): Boolean {
         // Mantener estado de botones analógicos/mantenidos
         when (keyCode) {
@@ -373,11 +419,32 @@ class ExternalInputController(
                 return true
             }
             KeyEvent.KEYCODE_BUTTON_R2 -> {
-                if (isBuildActive) {
-                    if (isDown && !isRepeat) viewModel.confirmBuildPlacement()
-                } else {
-                    padR2DigitalHeld = isDown
-                    pushCombinedPtt()
+                when {
+                    isBuildActive -> {
+                        if (isDown && !isRepeat) viewModel.confirmBuildPlacement()
+                    }
+                    isChalkActive -> {
+                        if (isDown && !isRepeat) viewModel.confirmChalkPlacement()
+                    }
+                    isHoldingExtinguisher() -> {
+                        padR2SprayDigitalHeld = isDown
+                        pushCombinedSpray()
+                    }
+                    hasQuickEquippedAction() -> {
+                        if (!isDown && padR2SprayDigitalHeld) {
+                            padR2SprayDigitalHeld = false
+                            pushCombinedSpray()
+                        }
+                        if (isDown && !isRepeat) viewModel.triggerEquippedItemAction()
+                    }
+                    else -> {
+                        if (!isDown && padR2SprayDigitalHeld) {
+                            padR2SprayDigitalHeld = false
+                            pushCombinedSpray()
+                        }
+                        padR2DigitalHeld = isDown
+                        pushCombinedPtt()
+                    }
                 }
                 return true
             }
@@ -395,11 +462,19 @@ class ExternalInputController(
 
         return when (keyCode) {
             KeyEvent.KEYCODE_BUTTON_A -> {
-                if (isBuildActive) viewModel.confirmBuildPlacement() else viewModel.requestJump()
+                when {
+                    isBuildActive -> viewModel.confirmBuildPlacement()
+                    isChalkActive -> viewModel.confirmChalkPlacement()
+                    else -> viewModel.requestJump()
+                }
                 true
             }
             KeyEvent.KEYCODE_BUTTON_B -> {
-                if (isBuildActive) viewModel.cancelBuildMode() else viewModel.toggleCrouch()
+                when {
+                    isBuildActive -> viewModel.cancelBuildMode()
+                    isChalkActive -> viewModel.cancelChalkMode()
+                    else -> viewModel.toggleCrouch()
+                }
                 true
             }
             KeyEvent.KEYCODE_BUTTON_X -> {
@@ -411,11 +486,19 @@ class ExternalInputController(
                 true
             }
             KeyEvent.KEYCODE_BUTTON_L1 -> {
-                if (isBuildActive) viewModel.rotateBuildLeft() else cycleHotbar(-1)
+                when {
+                    isBuildActive -> viewModel.rotateBuildLeft()
+                    isChalkActive -> viewModel.rotateChalkSticker(-45f)
+                    else -> cycleHotbar(-1)
+                }
                 true
             }
             KeyEvent.KEYCODE_BUTTON_R1 -> {
-                if (isBuildActive) viewModel.rotateBuildRight() else cycleHotbar(1)
+                when {
+                    isBuildActive -> viewModel.rotateBuildRight()
+                    isChalkActive -> viewModel.rotateChalkSticker(45f)
+                    else -> cycleHotbar(1)
+                }
                 true
             }
             KeyEvent.KEYCODE_BUTTON_THUMBR -> {
@@ -443,11 +526,19 @@ class ExternalInputController(
                 true
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (isBuildActive) viewModel.rotateBuildLeft() else cycleHotbar(-1)
+                when {
+                    isBuildActive -> viewModel.rotateBuildLeft()
+                    isChalkActive -> viewModel.rotateChalkSticker(-45f)
+                    else -> cycleHotbar(-1)
+                }
                 true
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (isBuildActive) viewModel.rotateBuildRight() else cycleHotbar(1)
+                when {
+                    isBuildActive -> viewModel.rotateBuildRight()
+                    isChalkActive -> viewModel.rotateChalkSticker(45f)
+                    else -> cycleHotbar(1)
+                }
                 true
             }
             else -> false
@@ -464,15 +555,16 @@ class ExternalInputController(
         val isJoystick = (source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
         val isMouse = (source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
         val isBuildActive = state.hud.build.active
+        val isChalkActive = state.hud.chalk.active
 
         // Rueda del mouse
         if (event.actionMasked == MotionEvent.ACTION_SCROLL && isMouse) {
             val scrollY = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
             if (scrollY != 0f) {
-                if (isBuildActive) {
-                    if (scrollY > 0f) viewModel.rotateBuildLeft() else viewModel.rotateBuildRight()
-                } else {
-                    cycleHotbar(if (scrollY > 0f) -1 else 1)
+                when {
+                    isBuildActive -> if (scrollY > 0f) viewModel.rotateBuildLeft() else viewModel.rotateBuildRight()
+                    isChalkActive -> viewModel.rotateChalkSticker(if (scrollY > 0f) -45f else 45f)
+                    else -> cycleHotbar(if (scrollY > 0f) -1 else 1)
                 }
                 return true
             }
@@ -504,10 +596,10 @@ class ExternalInputController(
                     return false
                 }
                 MotionEvent.ACTION_BUTTON_PRESS -> {
-                    return handleMouseButton(event.actionButton, isDown = true, isBuildActive = isBuildActive)
+                    return handleMouseButton(event.actionButton, isDown = true, isBuildActive = isBuildActive, isChalkActive = isChalkActive)
                 }
                 MotionEvent.ACTION_BUTTON_RELEASE -> {
-                    return handleMouseButton(event.actionButton, isDown = false, isBuildActive = isBuildActive)
+                    return handleMouseButton(event.actionButton, isDown = false, isBuildActive = isBuildActive, isChalkActive = isChalkActive)
                 }
             }
         }
@@ -551,10 +643,31 @@ class ExternalInputController(
             val nextR2 = rTrigger > TRIGGER_THRESHOLD
             if (nextR2 != padR2AnalogHeld) {
                 padR2AnalogHeld = nextR2
-                if (isBuildActive) {
-                    if (nextR2) viewModel.confirmBuildPlacement()
-                } else {
-                    pushCombinedPtt()
+                when {
+                    isBuildActive -> {
+                        if (nextR2) viewModel.confirmBuildPlacement()
+                    }
+                    isChalkActive -> {
+                        if (nextR2) viewModel.confirmChalkPlacement()
+                    }
+                    isHoldingExtinguisher() -> {
+                        padR2SprayAnalogHeld = nextR2
+                        pushCombinedSpray()
+                    }
+                    hasQuickEquippedAction() -> {
+                        if (!nextR2 && padR2SprayAnalogHeld) {
+                            padR2SprayAnalogHeld = false
+                            pushCombinedSpray()
+                        }
+                        if (nextR2) viewModel.triggerEquippedItemAction()
+                    }
+                    else -> {
+                        if (!nextR2 && padR2SprayAnalogHeld) {
+                            padR2SprayAnalogHeld = false
+                            pushCombinedSpray()
+                        }
+                        pushCombinedPtt()
+                    }
                 }
             }
 
@@ -562,10 +675,10 @@ class ExternalInputController(
             val hatX = axisToHatDir(event.getAxisValue(MotionEvent.AXIS_HAT_X))
             val hatY = axisToHatDir(event.getAxisValue(MotionEvent.AXIS_HAT_Y))
             if (hatX != 0 && hatX != prevHatX) {
-                if (isBuildActive) {
-                    if (hatX < 0) viewModel.rotateBuildLeft() else viewModel.rotateBuildRight()
-                } else {
-                    cycleHotbar(hatX)
+                when {
+                    isBuildActive -> if (hatX < 0) viewModel.rotateBuildLeft() else viewModel.rotateBuildRight()
+                    isChalkActive -> viewModel.rotateChalkSticker(if (hatX < 0) -45f else 45f)
+                    else -> cycleHotbar(hatX)
                 }
             }
             if (hatY != 0 && hatY != prevHatY) {
@@ -595,6 +708,7 @@ class ExternalInputController(
             return false
         }
         val isBuildActive = state.hud.build.active
+        val isChalkActive = state.hud.chalk.active
 
         return when (event.actionMasked) {
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
@@ -608,19 +722,19 @@ class ExternalInputController(
             MotionEvent.ACTION_SCROLL -> {
                 val scrollY = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
                 if (scrollY != 0f) {
-                    if (isBuildActive) {
-                        if (scrollY > 0f) viewModel.rotateBuildLeft() else viewModel.rotateBuildRight()
-                    } else {
-                        cycleHotbar(if (scrollY > 0f) -1 else 1)
+                    when {
+                        isBuildActive -> if (scrollY > 0f) viewModel.rotateBuildLeft() else viewModel.rotateBuildRight()
+                        isChalkActive -> viewModel.rotateChalkSticker(if (scrollY > 0f) -45f else 45f)
+                        else -> cycleHotbar(if (scrollY > 0f) -1 else 1)
                     }
                 }
                 true
             }
             MotionEvent.ACTION_BUTTON_PRESS -> {
-                handleMouseButton(event.actionButton, isDown = true, isBuildActive = isBuildActive)
+                handleMouseButton(event.actionButton, isDown = true, isBuildActive = isBuildActive, isChalkActive = isChalkActive)
             }
             MotionEvent.ACTION_BUTTON_RELEASE -> {
-                handleMouseButton(event.actionButton, isDown = false, isBuildActive = isBuildActive)
+                handleMouseButton(event.actionButton, isDown = false, isBuildActive = isBuildActive, isChalkActive = isChalkActive)
             }
             else -> true
         }
@@ -637,32 +751,68 @@ class ExternalInputController(
         return false
     }
 
-    private fun handleMouseButton(button: Int, isDown: Boolean, isBuildActive: Boolean): Boolean {
+    private fun handleMouseButton(
+        button: Int,
+        isDown: Boolean,
+        isBuildActive: Boolean,
+        isChalkActive: Boolean
+    ): Boolean {
+        val hud = viewModel.uiState.value.hud
         return when (button) {
             MotionEvent.BUTTON_PRIMARY -> {
                 if (isDown) {
-                    if (isBuildActive) {
-                        viewModel.confirmBuildPlacement()
-                    } else {
-                        viewModel.interactWithTarget()
-                        mouseLmbDismantleHeld = true
+                    when {
+                        isBuildActive -> viewModel.confirmBuildPlacement()
+                        isChalkActive -> viewModel.confirmChalkPlacement()
+                        isHoldingExtinguisher() -> {
+                            mouseSprayHeld = true
+                            pushCombinedSpray()
+                        }
+                        hasQuickEquippedAction() && !hud.targetHasInteract && !hud.targetIsDismantlable -> {
+                            viewModel.triggerEquippedItemAction()
+                        }
+                        else -> {
+                            viewModel.interactWithTarget()
+                            mouseLmbDismantleHeld = true
+                            pushCombinedDismantle()
+                        }
+                    }
+                } else {
+                    if (mouseSprayHeld) {
+                        mouseSprayHeld = false
+                        pushCombinedSpray()
+                    }
+                    if (mouseLmbDismantleHeld) {
+                        mouseLmbDismantleHeld = false
                         pushCombinedDismantle()
                     }
-                } else if (mouseLmbDismantleHeld) {
-                    mouseLmbDismantleHeld = false
-                    pushCombinedDismantle()
                 }
                 true
             }
             MotionEvent.BUTTON_SECONDARY -> {
                 if (isDown) {
-                    if (isBuildActive) viewModel.cancelBuildMode() else viewModel.toggleFlashlight()
+                    when {
+                        isBuildActive -> viewModel.cancelBuildMode()
+                        isChalkActive -> viewModel.cancelChalkMode()
+                        isHoldingExtinguisher() -> {
+                            mouseSprayHeld = true
+                            pushCombinedSpray()
+                        }
+                        hasQuickEquippedAction() -> viewModel.triggerEquippedItemAction()
+                        else -> viewModel.toggleFlashlight()
+                    }
+                } else if (mouseSprayHeld) {
+                    mouseSprayHeld = false
+                    pushCombinedSpray()
                 }
                 true
             }
             MotionEvent.BUTTON_TERTIARY -> {
                 if (isDown && isBuildActive) {
                     viewModel.toggleBuildSnap()
+                    true
+                } else if (isDown && isChalkActive) {
+                    viewModel.rotateChalkSticker(45f)
                     true
                 } else {
                     false
@@ -724,6 +874,31 @@ class ExternalInputController(
         if (held != wasExternalPttActive) {
             wasExternalPttActive = held
             viewModel.setRadioPtt(held)
+        }
+    }
+
+    private fun pushCombinedSpray() {
+        val held = keyGSprayHeld || mouseSprayHeld || padR2SprayDigitalHeld || padR2SprayAnalogHeld
+        if (held != wasExternalSprayActive) {
+            wasExternalSprayActive = held
+            viewModel.setExtinguisherSpraying(held)
+        }
+    }
+
+    private fun isHoldingExtinguisher(): Boolean {
+        return viewModel.uiState.value.hud.equippedItem == ItemType.EXTINGUISHER
+    }
+
+    private fun hasQuickEquippedAction(): Boolean {
+        return when (viewModel.uiState.value.hud.equippedItem) {
+            ItemType.EMPTY_CAN,
+            ItemType.FLARE,
+            ItemType.EXTINGUISHER,
+            ItemType.ALMOND_WATER,
+            ItemType.BANDAGE,
+            ItemType.BATTERY_CELL,
+            ItemType.CHALK_TAPE -> true
+            else -> false
         }
     }
 

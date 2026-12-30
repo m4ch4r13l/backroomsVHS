@@ -58,7 +58,7 @@ class CloudflareSyncClient(
 ) : WorldSyncClient {
 
     override val isRemoteConfigured: Boolean = true
-    override val backendLabel: String = "Cloudflare D1"
+    override val backendLabel: String = "Nube sincronizada"
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val http = OkHttpClient.Builder()

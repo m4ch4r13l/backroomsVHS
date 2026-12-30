@@ -5,6 +5,9 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.backrooms.vhs.game.BuildHudSnapshot
 import com.backrooms.vhs.game.BuildModeManager
+import com.backrooms.vhs.game.ChalkHudSnapshot
+import com.backrooms.vhs.game.ChalkMark
+import com.backrooms.vhs.game.ChalkStickerModeManager
 import com.backrooms.vhs.game.EntityAI
 import com.backrooms.vhs.game.EntityBehavior
 import com.backrooms.vhs.game.FurniturePosture
@@ -86,7 +89,11 @@ data class HudSnapshot(
     val portalPreviewCount: Int = 0,
     val stairFadeAlpha: Float = 0f,
     val level1EntityName: String = "",
-    val build: BuildHudSnapshot = BuildHudSnapshot()
+    val equippedItem: ItemType? = null,
+    val extinguisherChargePct: Float = 100f,
+    val isSprayingExtinguisher: Boolean = false,
+    val build: BuildHudSnapshot = BuildHudSnapshot(),
+    val chalk: ChalkHudSnapshot = ChalkHudSnapshot()
 )
 
 interface GameRenderCallbacks {
@@ -126,6 +133,9 @@ interface GameRenderCallbacks {
         dropId: String?
     )
     fun onFlashlightBatteryChanged(newBatteryPct: Float) {}
+    fun onExtinguisherChargeChanged(newChargePct: Float) {}
+    fun onExtinguisherDepleted() {}
+    fun getChalkTapeCount(): Int = 0
     fun onCorpsesExpired(expiredIds: List<String>) {}
     fun onConsumeHotbarItem(item: ItemType): Boolean
     fun onNoClipRelicExamined()
@@ -140,7 +150,7 @@ interface GameRenderCallbacks {
     fun onFlareThrownSync(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float) {}
     fun onCanThrownSync(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float) {}
     fun onExtinguisherUsedSync(ox: Float, oy: Float, oz: Float, fx: Float, fz: Float, blindEntity: Boolean) {}
-    fun onChalkPlacedSync(id: String, x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean) {}
+    fun onChalkPlacedSync(mark: ChalkMark) {}
     fun onEntityBlindedSync(durationSec: Float) {}
     fun onInteractNpc(npc: com.backrooms.vhs.world.Level1Npc) {}
 }
@@ -152,6 +162,7 @@ class BackroomsRenderer(
     private val entity: EntityAI,
     private val audioEngine: ProceduralAudioEngine,
     private val buildMode: BuildModeManager,
+    private val chalkMode: ChalkStickerModeManager,
     private val callbacks: GameRenderCallbacks
 ) : GLSurfaceView.Renderer {
 
@@ -296,11 +307,13 @@ class BackroomsRenderer(
         ItemType.CROWBAR,
         ItemType.CHALK_TAPE
     )
-    private val chalkLinesData = FloatArray(12 * 3) // 6 line segments for chalk arrow
-    private val chalkLinesBuffer: FloatBuffer = ByteBuffer
-        .allocateDirect(chalkLinesData.size * 4)
+    private val chalkDecalRenderer = ChalkDecalRenderer()
+    private val throwArcData = FloatArray(36 * 3) // 18 parabolic segments
+    private val throwArcBuffer: FloatBuffer = ByteBuffer
+        .allocateDirect(throwArcData.size * 4)
         .order(ByteOrder.nativeOrder())
         .asFloatBuffer()
+    private var throwArcVbo = 0
     private var lockerReturnX = 0f
     private var lockerReturnZ = 0f
     private var stepNoiseTimer = 0f
@@ -324,6 +337,8 @@ class BackroomsRenderer(
     @Volatile var externalLookRateY = 0f
     @Volatile var isHoldingDismantle = false
     @Volatile var isHoldingSprint = false
+    @Volatile var isHoldingExtinguisher = false
+    @Volatile var localExtinguisherChargePct = 100f
     @Volatile var isPaused = false
     @Volatile var isTitleMode = true
     @Volatile var isGameOver = false
@@ -415,6 +430,7 @@ class BackroomsRenderer(
     @Volatile var requestUseHotbar: ItemType? = null
     @Volatile var requestConfirmBuild = false
     @Volatile var requestDismantleBuilt = false
+    @Volatile var requestConfirmChalk = false
     @Volatile var requestRespawnAtBase = false
     @Volatile var pendingAlmondWaterHeal = false
     @Volatile var pendingBatteryRecharge = false
@@ -430,6 +446,10 @@ class BackroomsRenderer(
     private var lastL1EntityRollSec = -99f
     private var corpsePruneTimerSec = 0f
     private var lastReportedBatteryPct = 100f
+    private var extinguisherSmokeTimer = 0f
+    private var extinguisherSyncTimer = 0f
+    private var extinguisherBlindToastCooldown = 0f
+    private var lastReportedExtCharge = 100f
     private val chunkModelMatrix = FloatArray(16)
     @Volatile var pendingBandageHeal = false
 
@@ -461,9 +481,11 @@ class BackroomsRenderer(
         quadVbo = 0
         flareVbo = 0
         highlightVbo = 0
+        throwArcVbo = 0
         entityModel.markContextLost()
         playerModel.markContextLost()
         buildPreviewRenderer.markContextLost()
+        chalkDecalRenderer.onContextLost()
         woodDoorVbo = 0
         woodDoorVertexCount = 0
         metalDoorVbo = 0
@@ -542,11 +564,13 @@ class BackroomsRenderer(
                     createFullscreenQuad()
                     createFlareQuad()
                     createHighlightBuffer()
+                    createThrowArcBuffer()
                     createEntityMesh()
                     level1EntityModels.initGl()
                     level1NpcModel.initGl()
                     createDoorMeshes()
                     buildPreviewRenderer.initGl()
+                    chalkDecalRenderer.init()
                     recreateVhsFbo(viewportWidth, viewportHeight)
                     initStep = 2
                 }
@@ -577,10 +601,12 @@ class BackroomsRenderer(
             updateGameplay(dt)
         } else if (isTitleMode) {
             audioEngine.isWalking = false
+            audioEngine.isSprayingExtinguisher = false
             audioEngine.entityProximity = 0.04f
             audioEngine.staticIntensity = 0.12f
         } else {
             audioEngine.isWalking = false
+            audioEngine.isSprayingExtinguisher = false
         }
 
         audioEngine.activeLevelId = chunkManager.currentLevel.id
@@ -636,6 +662,7 @@ class BackroomsRenderer(
             resetBaseGlState(fboWidth, fboHeight, clearFogR, clearFogG, clearFogB)
             renderScene(activeLevel)
             renderChalkMarks(activeLevel)
+            renderThrowArcPreview()
             buildPreviewRenderer.render(viewProjMatrix, wrappedTime, buildMode, buildMode.targetDismantleProp)
             restoreOpaqueDepthState()
             renderAdditiveFlares()
@@ -660,6 +687,7 @@ class BackroomsRenderer(
             resetBaseGlState(viewportWidth, viewportHeight, clearFogR, clearFogG, clearFogB)
             renderScene(activeLevel)
             renderChalkMarks(activeLevel)
+            renderThrowArcPreview()
             buildPreviewRenderer.render(viewProjMatrix, wrappedTime, buildMode, buildMode.targetDismantleProp)
             restoreOpaqueDepthState()
             renderAdditiveFlares()
@@ -681,8 +709,8 @@ class BackroomsRenderer(
                 else -> null
             }
             val isContainer = targetDoor == null && targetProp?.isContainer == true
-            val canLoot = isContainer && targetProp?.isLooted == false
-            val hasInteract = player.isHiddenInLocker || player.posture != FurniturePosture.NONE || targetDoor != null || (targetProp != null && (
+            val isInspectedEmpty = isContainer && targetProp?.isInspectedEmpty == true
+            val hasInteract = player.isHiddenInLocker || player.posture != FurniturePosture.NONE || targetDoor != null || (targetProp != null && !isInspectedEmpty && (
                 targetProp.isTransition ||
                     targetProp.type == PropType.CRAFTING_BENCH ||
                     targetProp.type == PropType.STORAGE_CRATE ||
@@ -695,7 +723,7 @@ class BackroomsRenderer(
                     targetProp.isNpc ||
                     (targetProp.seatPosture != FurniturePosture.NONE && !targetProp.isAnomalousFurniture) ||
                     targetProp.isHideSpot ||
-                    canLoot
+                    isContainer
                 ))
             val holdingFlashlight = localEquippedItem == ItemType.FLASHLIGHT
             callbacks.onHudSnapshot(
@@ -725,7 +753,7 @@ class BackroomsRenderer(
                     targetIsDismantlable = targetDoor == null && targetProp?.isDismantlable == true,
                     targetIsDoor = targetDoor != null,
                     targetIsContainer = isContainer,
-                    targetCanLoot = canLoot,
+                    targetCanLoot = isContainer && !isInspectedEmpty && (targetProp?.isHideSpot != true || targetProp.isLooted == false),
                     targetHasInteract = hasInteract,
                     dismantleProgress = player.dismantleProgress,
                     playerX = player.x,
@@ -747,7 +775,11 @@ class BackroomsRenderer(
                     portalPreviewCount = chunkManager.getPortalPreviewCount(),
                     stairFadeAlpha = stairFadeAlpha,
                     level1EntityName = if (activeLevel == LevelType.LEVEL_1) entity.level1Kind?.displayName.orEmpty() else "",
-                    build = buildMode.toHudSnapshot()
+                    equippedItem = localEquippedItem,
+                    extinguisherChargePct = localExtinguisherChargePct,
+                    isSprayingExtinguisher = audioEngine.isSprayingExtinguisher,
+                    build = buildMode.toHudSnapshot(),
+                    chalk = chalkMode.snapshot(callbacks.getChalkTapeCount())
                 )
             )
         }
@@ -973,103 +1005,187 @@ class BackroomsRenderer(
                 }
             }
         }
+
+        if (requestConfirmChalk) {
+            requestConfirmChalk = false
+            if (chalkMode.active && chalkMode.previewValid) {
+                val hasSupply = isCreativeMode || callbacks.onConsumeHotbarItem(ItemType.CHALK_TAPE)
+                if (hasSupply) {
+                    val mark = chunkManager.placeChalkMark(
+                        x = chalkMode.previewX,
+                        y = chalkMode.previewY,
+                        z = chalkMode.previewZ,
+                        yawRad = player.yawRad,
+                        onWall = chalkMode.previewOnWall,
+                        floor = chunkManager.currentFloor,
+                        nx = chalkMode.previewNx,
+                        ny = chalkMode.previewNy,
+                        nz = chalkMode.previewNz,
+                        rotDeg = chalkMode.rotDeg,
+                        stickerId = chalkMode.selectedSticker.id,
+                        colorId = chalkMode.selectedColor.id,
+                        text = chalkMode.customText
+                    )
+                    if (mark != null) {
+                        callbacks.onChalkPlacedSync(mark)
+                    }
+                    audioEngine.triggerDismantleSound()
+                    // Keep sticker mode active for continuous placement until user exits or runs out of chalk_tape
+                    if (!isCreativeMode && callbacks.getChalkTapeCount() <= 0) {
+                        chalkMode.exit()
+                        callbacks.onToast("Marca colocada · Sin Tiza/Cinta restante")
+                    }
+                } else {
+                    chalkMode.exit()
+                    callbacks.onToast("Sin Tiza / Cinta")
+                }
+            } else if (chalkMode.active) {
+                callbacks.onToast(chalkMode.previewSurfaceLabel)
+            }
+        }
+    }
+
+    private fun computeThrowLaunch(item: ItemType, outOrigin: FloatArray, outVel: FloatArray) {
+        player.lookDirection(lookDir)
+        val dx = lookDir[0]
+        val dy = lookDir[1]
+        val dz = lookDir[2]
+        outOrigin[0] = player.x + dx * 0.48f
+        outOrigin[1] = player.getEyeY() - 0.14f + dy * 0.25f
+        outOrigin[2] = player.z + dz * 0.48f
+        val speed = if (item == ItemType.EMPTY_CAN) 8.6f else 6.8f
+        outVel[0] = dx * speed
+        outVel[1] = dy * speed + 2.1f
+        outVel[2] = dz * speed
     }
 
     private fun useHotbarItem(item: ItemType) {
         if (!isCreativeMode && !callbacks.onConsumeHotbarItem(item)) return
-        val fx = sin(player.yawRad)
-        val fz = -cos(player.yawRad)
+        val origin = FloatArray(3)
+        val vel = FloatArray(3)
         when (item) {
-            ItemType.EXTINGUISHER -> {
-                audioEngine.triggerExtinguisherSound()
-                val originX = if (playerModel.hasLocalTip) playerModel.lastLocalTipWorld[0] else player.x + fx * 0.45f
-                val originY = if (playerModel.hasLocalTip) playerModel.lastLocalTipWorld[1] else player.getEyeY() - 0.25f
-                val originZ = if (playerModel.hasLocalTip) playerModel.lastLocalTipWorld[2] else player.z + fz * 0.45f
-                for (i in 0..3) {
-                    val d = i * 0.85f
-                    smokeClouds.add(
-                        SmokeCloud(
-                            x = originX + fx * d,
-                            y = (originY - 0.08f * i + (i % 2) * 0.16f).coerceAtLeast(0.45f),
-                            z = originZ + fz * d,
-                            radius = 0.75f,
-                            maxRadius = 3.1f,
-                            lifeLeft = 6.5f,
-                            maxLife = 6.5f
-                        )
-                    )
-                }
-                val exDist = entity.distanceTo(player.x + fx * 2.4f, player.z + fz * 2.4f)
-                val blindedNow = exDist < 7.2f || entity.distanceTo(player.x, player.z) < 6.0f
-                callbacks.onExtinguisherUsedSync(originX, originY, originZ, fx, fz, blindedNow)
-                if (blindedNow) {
-                    if (isEntityAuthoritative) {
-                        entity.blind(5.5f)
-                    } else {
-                        callbacks.onEntityBlindedSync(5.5f)
-                    }
-                    callbacks.onToast("Entidad cegada — ¡corre!")
-                } else {
-                    callbacks.onToast("Nube de extintor desplegada")
-                }
-            }
-
             ItemType.FLARE -> {
-                val fx0 = player.x + fx * 0.55f
-                val fy0 = player.getEyeY() - 0.15f
-                val fz0 = player.z + fz * 0.55f
-                val vx0 = fx * 6.8f
-                val vy0 = 2.6f
-                val vz0 = fz * 6.8f
+                computeThrowLaunch(ItemType.FLARE, origin, vel)
                 thrownFlares.add(
                     ThrownFlare(
-                        x = fx0,
-                        y = fy0,
-                        z = fz0,
-                        vx = vx0,
-                        vy = vy0,
-                        vz = vz0,
+                        x = origin[0],
+                        y = origin[1],
+                        z = origin[2],
+                        vx = vel[0],
+                        vy = vel[1],
+                        vz = vel[2],
                         lifeLeft = 28f
                     )
                 )
-                callbacks.onFlareThrownSync(fx0, fy0, fz0, vx0, vy0, vz0, 28f)
+                callbacks.onFlareThrownSync(origin[0], origin[1], origin[2], vel[0], vel[1], vel[2], 28f)
                 audioEngine.triggerCraftSound()
                 callbacks.onToast("Bengala lanzada")
             }
 
             ItemType.EMPTY_CAN -> {
-                val cx0 = player.x + fx * 0.55f
-                val cy0 = player.getEyeY() - 0.15f
-                val cz0 = player.z + fz * 0.55f
-                val vx0 = fx * 8.6f
-                val vy0 = 2.8f
-                val vz0 = fz * 8.6f
+                computeThrowLaunch(ItemType.EMPTY_CAN, origin, vel)
                 thrownCans.add(
                     ThrownCan(
-                        x = cx0,
-                        y = cy0,
-                        z = cz0,
-                        vx = vx0,
-                        vy = vy0,
-                        vz = vz0
+                        x = origin[0],
+                        y = origin[1],
+                        z = origin[2],
+                        vx = vel[0],
+                        vy = vel[1],
+                        vz = vel[2]
                     )
                 )
-                callbacks.onCanThrownSync(cx0, cy0, cz0, vx0, vy0, vz0)
+                callbacks.onCanThrownSync(origin[0], origin[1], origin[2], vel[0], vel[1], vel[2])
                 callbacks.onToast("Lata lanzada")
             }
 
-            ItemType.CHALK_TAPE -> {
-                val mx = player.x + fx * 1.1f
-                val mz = player.z + fz * 1.1f
-                val markId = chunkManager.placeChalkMark(mx, 0.04f, mz, player.yawRad, onWall = false)
-                if (markId != null) {
-                    callbacks.onChalkPlacedSync(markId, mx, 0.04f, mz, player.yawRad, false)
-                }
-                audioEngine.triggerDismantleSound()
-                callbacks.onToast("Marca de tiza añadida al mapa")
-            }
-
             else -> Unit
+        }
+    }
+
+    private fun updateExtinguisherSpray(dt: Float) {
+        if (extinguisherBlindToastCooldown > 0f) {
+            extinguisherBlindToastCooldown = (extinguisherBlindToastCooldown - dt).coerceAtLeast(0f)
+        }
+        val canSpray = isHoldingExtinguisher &&
+            localEquippedItem == ItemType.EXTINGUISHER &&
+            !buildMode.active &&
+            !chalkMode.active &&
+            !player.isHiddenInLocker &&
+            player.posture == FurniturePosture.NONE &&
+            (isCreativeMode || localExtinguisherChargePct > 0.1f)
+
+        audioEngine.isSprayingExtinguisher = canSpray
+        if (!canSpray) {
+            extinguisherSmokeTimer = 0f
+            extinguisherSyncTimer = 0f
+            return
+        }
+
+        if (!isCreativeMode) {
+            localExtinguisherChargePct = (localExtinguisherChargePct - dt * 22f).coerceAtLeast(0f)
+            if (kotlin.math.abs(localExtinguisherChargePct - lastReportedExtCharge) >= 2.0f || localExtinguisherChargePct <= 0.05f) {
+                lastReportedExtCharge = localExtinguisherChargePct
+                callbacks.onExtinguisherChargeChanged(localExtinguisherChargePct)
+            }
+            if (localExtinguisherChargePct <= 0.05f) {
+                isHoldingExtinguisher = false
+                audioEngine.isSprayingExtinguisher = false
+                callbacks.onExtinguisherDepleted()
+                return
+            }
+        }
+
+        player.lookDirection(lookDir)
+        val fx = lookDir[0]
+        val fy = lookDir[1]
+        val fz = lookDir[2]
+        val originX = if (playerModel.hasLocalTip) playerModel.lastLocalTipWorld[0] else player.x + fx * 0.50f
+        val originY = if (playerModel.hasLocalTip) playerModel.lastLocalTipWorld[1] else player.getEyeY() - 0.22f
+        val originZ = if (playerModel.hasLocalTip) playerModel.lastLocalTipWorld[2] else player.z + fz * 0.50f
+
+        extinguisherSmokeTimer -= dt
+        if (extinguisherSmokeTimer <= 0f) {
+            extinguisherSmokeTimer = 0.14f
+            if (smokeClouds.size < 28) {
+                val dist = 1.05f + (simTimeSec * 3.1f % 1.4f)
+                smokeClouds.add(
+                    SmokeCloud(
+                        x = originX + fx * dist,
+                        y = (originY + fy * dist).coerceAtLeast(0.42f),
+                        z = originZ + fz * dist,
+                        radius = 0.65f,
+                        maxRadius = 2.65f,
+                        lifeLeft = 4.6f,
+                        maxLife = 4.6f
+                    )
+                )
+            }
+            // Check frontal cone for entity blinding & slowing
+            val edx = entity.x - player.x
+            val edz = entity.z - player.z
+            val eDist = kotlin.math.hypot(edx, edz)
+            val horizLen = kotlin.math.hypot(fx, fz).coerceAtLeast(0.001f)
+            val forwardDot = (edx * (fx / horizLen) + edz * (fz / horizLen)) / eDist.coerceAtLeast(0.001f)
+            val inSprayCone = eDist < 2.2f || (eDist < 7.4f && forwardDot > 0.42f)
+            if (inSprayCone) {
+                if (isEntityAuthoritative) {
+                    entity.blind(3.8f)
+                } else {
+                    callbacks.onEntityBlindedSync(3.8f)
+                }
+                if (extinguisherBlindToastCooldown <= 0f) {
+                    extinguisherBlindToastCooldown = 2.6f
+                    callbacks.onToast("Entidad cegada por el humo — ¡corre!")
+                }
+            }
+        }
+
+        extinguisherSyncTimer -= dt
+        if (extinguisherSyncTimer <= 0f) {
+            extinguisherSyncTimer = 0.45f
+            val hLen = kotlin.math.hypot(fx, fz).coerceAtLeast(0.001f)
+            val exDist = entity.distanceTo(player.x + (fx / hLen) * 2.5f, player.z + (fz / hLen) * 2.5f)
+            callbacks.onExtinguisherUsedSync(originX, originY, originZ, fx / hLen, fz / hLen, exDist < 6.8f)
         }
     }
 
@@ -1337,7 +1453,7 @@ class BackroomsRenderer(
             if (localEquippedItem != ItemType.FLASHLIGHT) {
                 player.flashlightOn = false
             }
-            player.updateSurvival(dt, zone, inDark, entityDist)
+            player.updateSurvival(dt, zone, inDark, entityDist, chunkManager.currentLevel)
             if (localEquippedItem == ItemType.FLASHLIGHT) {
                 val delta = kotlin.math.abs(player.battery - lastReportedBatteryPct)
                 if (delta >= 1.0f || (player.battery <= 0.01f && lastReportedBatteryPct > 0.01f)) {
@@ -1402,6 +1518,29 @@ class BackroomsRenderer(
             )
             // Ignore right-side auto-tap interactions while in BUILD_MODE
             if (requestInteractProp) requestInteractProp = false
+        }
+
+        // Update hold-to-spray extinguisher stream
+        updateExtinguisherSpray(dt)
+
+        // Update CHALK_TAPE 3D sticker ghost preview every frame while active
+        if (chalkMode.active) {
+            if (localEquippedItem != ItemType.CHALK_TAPE || (!isCreativeMode && callbacks.getChalkTapeCount() <= 0)) {
+                chalkMode.exit()
+            } else {
+                chunkManager.getWallCollidersNear(player.x, player.z, 6.0f, nearbyWalls)
+                chalkMode.updatePreview(
+                    eyeX = player.x,
+                    eyeY = player.getEyeY(),
+                    eyeZ = player.z,
+                    dx = lookDir[0],
+                    dy = lookDir[1],
+                    dz = lookDir[2],
+                    wallColliders = nearbyWalls,
+                    floorY = 0f
+                )
+                if (requestInteractProp) requestInteractProp = false
+            }
         }
 
         val targetDoor = currentTargetDoor
@@ -1520,14 +1659,12 @@ class BackroomsRenderer(
                         return
                     }
 
-                    target.isContainer && !target.isLooted -> {
-                        if (chunkManager.markContainerLooted(target)) {
-                            callbacks.onContainerLooted(target)
-                            target.containerId?.let { cid ->
-                                callbacks.onContainerLootedSync(cid, chunkManager.currentLevel)
-                            }
-                            audioEngine.triggerDismantleSound()
-                        }
+                    target.isContainer && target.isInspectedEmpty -> {
+                        return
+                    }
+
+                    target.isContainer && (!target.isHideSpot || !target.isLooted) -> {
+                        callbacks.onContainerLooted(target)
                         return
                     }
 
@@ -1594,16 +1731,35 @@ class BackroomsRenderer(
             if (player.dismantleProgress >= 1.0f) {
                 player.dismantleProgress = 0f; player.targetPropId = -1L
                 val primaryItem = target.dismantleItem
-                if (chunkManager.removeProp(target) && primaryItem != null) {
-                    noiseEvents.add(NoiseEvent(player.x, player.z, 12f, ttl = 0.8f))
-                    callbacks.onResourcesCollected(
-                        primary = primaryItem,
-                        amount = target.dismantleAmount,
-                        secondary = target.secondaryDismantleItem,
-                        secondaryAmount = target.secondaryDismantleAmount,
-                        label = target.label
-                    )
+                if (chunkManager.removeProp(target)) {
                     audioEngine.triggerDismantleSound()
+                    if (chunkManager.currentLevel == LevelType.LEVEL_0 && !target.isPlayerStructure) {
+                        // Level 0 dismantling is slow, noisy, and rarely yields usable salvage
+                        noiseEvents.add(NoiseEvent(player.x, player.z, 18.5f, ttl = 1.6f))
+                        onLocalNoiseSync?.invoke(player.x, player.z, 18.5f)
+                        val rng = kotlin.random.Random(target.id xor chunkManager.currentSeed)
+                        if (rng.nextFloat() < 0.18f && primaryItem != null) {
+                            val salvage = if (primaryItem == ItemType.WOOD_PLANK) ItemType.WOOD_PLANK else ItemType.SCRAP_METAL
+                            callbacks.onResourcesCollected(
+                                primary = salvage,
+                                amount = 1,
+                                secondary = null,
+                                secondaryAmount = 0,
+                                label = target.label
+                            )
+                        } else {
+                            callbacks.onToast("Mueble roto sin botín útil · ¡Mucho ruido!")
+                        }
+                    } else if (primaryItem != null) {
+                        noiseEvents.add(NoiseEvent(player.x, player.z, 12f, ttl = 0.8f))
+                        callbacks.onResourcesCollected(
+                            primary = primaryItem,
+                            amount = target.dismantleAmount,
+                            secondary = target.secondaryDismantleItem,
+                            secondaryAmount = target.secondaryDismantleAmount,
+                            label = target.label
+                        )
+                    }
                 }
                 currentTargetProp = null
             }
@@ -2125,38 +2281,85 @@ class BackroomsRenderer(
         }
     }
 
-    /** Draw persistent yellow chalk arrows on floor/walls using existing lineProgram. */
+    /** Draw persistent 3D chalk stickers/text and active translucent ghost preview on floors and walls. */
     private fun renderChalkMarks(level: LevelType) {
         val marks = mapManager.getChalkMarks(level)
-        if (marks.isEmpty()) return
+        if (marks.isNotEmpty()) {
+            chalkDecalRenderer.renderMarks(viewProjMatrix, marks, chunkManager.currentFloor, player.x, player.z)
+        }
+        if (!isTitleMode && chalkMode.active && chalkMode.previewValid) {
+            chalkDecalRenderer.renderPreview(viewProjMatrix, chalkMode, wrappedTimeSec())
+        }
+    }
+
+    /** Lightweight 3D parabolic aim-arc preview when holding throwable empty_can or flare. */
+    private fun renderThrowArcPreview() {
+        val item = localEquippedItem
+        if (isTitleMode || isPaused || isGameOver || buildMode.active || chalkMode.active || throwArcVbo == 0) return
+        if (item != ItemType.EMPTY_CAN && item != ItemType.FLARE) return
+        if (player.isHiddenInLocker || player.posture != FurniturePosture.NONE) return
+
+        val origin = FloatArray(3)
+        val vel = FloatArray(3)
+        computeThrowLaunch(item, origin, vel)
+        val gravity = if (item == ItemType.EMPTY_CAN) -12.0f else -11.5f
+
+        var px = origin[0]
+        var py = origin[1]
+        var pz = origin[2]
+        var vx = vel[0]
+        var vy = vel[1]
+        var vz = vel[2]
+        val stepDt = 0.065f
+        var floatIdx = 0
+        var lineVerts = 0
+
+        for (step in 0 until 18) {
+            vy += gravity * stepDt
+            val nx = px + vx * stepDt
+            val ny = py + vy * stepDt
+            val nz = pz + vz * stepDt
+            val hitFloor = ny <= 0.08f
+            val hitWall = nearbyColliders.any { it.intersects(AABB.fromCenter(nx, ny.coerceAtLeast(0.08f), nz, 0.14f, 0.14f, 0.14f)) }
+            val endY = ny.coerceAtLeast(0.08f)
+
+            // Draw dashed segments (leave slight gaps for crisp retro trajectory aesthetic)
+            if (step % 2 == 0 || hitFloor || hitWall) {
+                throwArcData[floatIdx++] = px
+                throwArcData[floatIdx++] = py
+                throwArcData[floatIdx++] = pz
+                throwArcData[floatIdx++] = nx
+                throwArcData[floatIdx++] = endY
+                throwArcData[floatIdx++] = nz
+                lineVerts += 2
+            }
+            px = nx; py = endY; pz = nz
+            if (hitFloor || hitWall) break
+        }
+        if (lineVerts < 2) return
+
+        throwArcBuffer.position(0)
+        throwArcBuffer.put(throwArcData, 0, floatIdx)
+        throwArcBuffer.position(0)
+
         GLES30.glUseProgram(lineProgram)
         GLES30.glUniformMatrix4fv(uLineViewProj, 1, false, viewProjMatrix, 0)
-        GLES30.glUniform4f(uLineColor, 1.0f, 0.90f, 0.25f, 0.95f)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, highlightVbo)
-        GLES30.glEnableVertexAttribArray(0); GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 12, 0)
-        GLES30.glLineWidth(4.5f)
-        for (i in marks.indices) {
-            val m = marks[i]
-            val dx = m.x - player.x; val dz = m.z - player.z
-            if (dx * dx + dz * dz > 26f * 26f) continue
-            val fx = sin(m.yawRad); val fz = -cos(m.yawRad)
-            val rx = cos(m.yawRad); val rz = sin(m.yawRad)
-            val y = m.y
-            val tipX = m.x + fx * 0.45f; val tipZ = m.z + fz * 0.45f
-            val tailX = m.x - fx * 0.35f; val tailZ = m.z - fz * 0.35f
-            // Shaft + arrowhead wings
-            chalkLinesData[0] = tailX; chalkLinesData[1] = y; chalkLinesData[2] = tailZ
-            chalkLinesData[3] = tipX; chalkLinesData[4] = y; chalkLinesData[5] = tipZ
-            chalkLinesData[6] = tipX; chalkLinesData[7] = y; chalkLinesData[8] = tipZ
-            chalkLinesData[9] = tipX - fx * 0.22f + rx * 0.16f; chalkLinesData[10] = y; chalkLinesData[11] = tipZ - fz * 0.22f + rz * 0.16f
-            chalkLinesData[12] = tipX; chalkLinesData[13] = y; chalkLinesData[14] = tipZ
-            chalkLinesData[15] = tipX - fx * 0.22f - rx * 0.16f; chalkLinesData[16] = y; chalkLinesData[17] = tipZ - fz * 0.22f - rz * 0.16f
-            chalkLinesBuffer.position(0); chalkLinesBuffer.put(chalkLinesData, 0, 18); chalkLinesBuffer.position(0)
-            GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, 18 * 4, chalkLinesBuffer)
-            GLES30.glDrawArrays(GLES30.GL_LINES, 0, 6)
+        if (item == ItemType.FLARE) {
+            GLES30.glUniform4f(uLineColor, 1.0f, 0.44f, 0.18f, 0.92f)
+        } else {
+            GLES30.glUniform4f(uLineColor, 0.98f, 0.80f, 0.30f, 0.88f)
         }
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, throwArcVbo)
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, floatIdx * 4, throwArcBuffer)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 12, 0)
+        GLES30.glLineWidth(3.0f)
+        GLES30.glDrawArrays(GLES30.GL_LINES, 0, lineVerts)
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glDisable(GLES30.GL_BLEND)
     }
 
     private fun drawRemotePlayerWithFlares(state: PlayerVisualState, pose: PlayerPose, stride: Int) {
@@ -2576,6 +2779,13 @@ class BackroomsRenderer(
         val ids = IntArray(1); GLES30.glGenBuffers(1, ids, 0); highlightVbo = ids[0]
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, highlightVbo)
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, highlightData.size * 4, null, GLES30.GL_DYNAMIC_DRAW)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+    }
+
+    private fun createThrowArcBuffer() {
+        val ids = IntArray(1); GLES30.glGenBuffers(1, ids, 0); throwArcVbo = ids[0]
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, throwArcVbo)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, throwArcData.size * 4, null, GLES30.GL_DYNAMIC_DRAW)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
     }
 

@@ -11,10 +11,108 @@ data class LootEntry(
     fun shortLabel(): String = "+$amount ${item.displayName}"
 }
 
+data class ContainerRollResult(
+    val entries: List<LootEntry>,
+    val loreNote: String? = null
+) {
+    val isEmpty: Boolean get() = entries.isEmpty() && loreNote.isNullOrBlank()
+}
+
 object LootTable {
+    const val LEVEL_0_EMPTY_CHANCE = 0.87
+
+    private val level0LoreNotes = arrayOf(
+        "Nota rasgada: «Marca las esquinas. Todos los pasillos se ven iguales.»",
+        "Nota húmeda: «Conserva la batería; los fluorescentes ya iluminan casi todo.»",
+        "Etiqueta vieja: «Sector de archivo — Busca las escaleras de descenso al Nivel 1.»",
+        "Papel arrugado: «Las cajas casi siempre están vacías. No hagas ruido rompiendo muebles.»",
+        "Garabato en cinta: «Sigue las flechas amarillas. Si escuchas pasos, apaga la luz.»"
+    )
+
+    private fun mix64(zIn: Long): Long {
+        var z = zIn + -0x61c8864680b583ebL
+        z = (z xor (z ushr 30)) * -0x40a7b892e31b1a47L
+        z = (z xor (z ushr 27)) * -0x6b2fb644ecceee15L
+        return z xor (z ushr 31)
+    }
+
+    fun containerSeedKey(
+        worldSeed: Long,
+        level: LevelType,
+        floor: Int,
+        cx: Int,
+        cz: Int,
+        propIndex: Int
+    ): Long {
+        var h = mix64(worldSeed)
+        h = mix64(h xor (level.id.toLong() * 0x9E3779B97F4A7C15UL.toLong()))
+        h = mix64(h xor (floor.toLong() * 0xBF58476D1CE4E5B9UL.toLong()))
+        h = mix64(h xor (cx.toLong() shl 32) xor (cz.toLong() and 0xFFFFFFFFL))
+        h = mix64(h xor (propIndex.toLong() * 0x94D049BB133111EBUL.toLong()))
+        return h
+    }
+
     /**
-     * Rolls concrete loot for interactive containers (zero MAT/ELC/SUM).
-     * Guarantees base materials plus thematic tactical, consumable, or rare unique drops (incl. flashlight).
+     * Deterministic container roll keyed by (worldSeed, levelId, floor, cx, cz, propIndex).
+     * Level 0 uses ~87% empty containers and orientation/survival-focused scarcity loot.
+     */
+    fun rollContainer(
+        worldSeed: Long,
+        level: LevelType,
+        floor: Int,
+        cx: Int,
+        cz: Int,
+        propIndex: Int
+    ): ContainerRollResult {
+        val seedKey = containerSeedKey(worldSeed, level, floor, cx, cz, propIndex)
+        if (level != LevelType.LEVEL_0) {
+            return ContainerRollResult(entries = roll(level, seedKey))
+        }
+
+        val rng = Random(seedKey)
+        if (rng.nextDouble() < LEVEL_0_EMPTY_CHANCE) {
+            return ContainerRollResult(entries = emptyList(), loreNote = null)
+        }
+
+        // ~13% non-empty Level 0 containers: orientation + scarce survival essentials
+        val tier = rng.nextInt(100)
+        return when {
+            // Common (~66%): duct_tape (1-2), chalk_tape (1-2), rag_clean (1), empty_can (1)
+            tier < 66 -> {
+                val pick = rng.nextInt(4)
+                val entry = when (pick) {
+                    0 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
+                    1 -> LootEntry(ItemType.CHALK_TAPE, rng.nextInt(1, 3))
+                    2 -> LootEntry(ItemType.RAG_CLEAN, 1)
+                    else -> LootEntry(ItemType.EMPTY_CAN, 1)
+                }
+                ContainerRollResult(entries = listOf(entry))
+            }
+            // Rare (~27%): battery_cell (1), almond_water (1), bandage (1), old_cell (1)
+            tier < 93 -> {
+                val pick = rng.nextInt(4)
+                val entry = when (pick) {
+                    0 -> LootEntry(ItemType.BATTERY_CELL, 1)
+                    1 -> LootEntry(ItemType.ALMOND_WATER, 1)
+                    2 -> LootEntry(ItemType.BANDAGE, 1)
+                    else -> LootEntry(ItemType.OLD_CELL, 1)
+                }
+                ContainerRollResult(entries = listOf(entry))
+            }
+            // Very rare (~7%): vhs_tape (1) or short environmental lore note
+            else -> {
+                if (rng.nextInt(100) < 55) {
+                    ContainerRollResult(entries = listOf(LootEntry(ItemType.VHS_TAPE, 1)))
+                } else {
+                    val note = level0LoreNotes[rng.nextInt(level0LoreNotes.size)]
+                    ContainerRollResult(entries = emptyList(), loreNote = note)
+                }
+            }
+        }
+    }
+
+    /**
+     * Rolls concrete loot for Level 1 & Level 2 interactive containers (zero MAT/ELC/SUM).
      */
     fun roll(level: LevelType, seedKey: Long): List<LootEntry> {
         val rng = Random(seedKey)
@@ -22,29 +120,20 @@ object LootTable {
 
         when (level) {
             LevelType.LEVEL_0 -> {
+                // Fallback direct roll mirrors Level 0 scarcity if ever called without empty check
                 val p = rng.nextInt(100)
                 rewards.add(
                     when {
-                        p < 22 -> LootEntry(ItemType.WOOD_PLANK, rng.nextInt(1, 3))
-                        p < 40 -> LootEntry(ItemType.SCRAP_METAL, rng.nextInt(1, 3))
-                        p < 58 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
-                        p < 73 -> LootEntry(ItemType.RAG_CLEAN, rng.nextInt(1, 3))
-                        p < 85 -> LootEntry(ItemType.WIRE_PART, rng.nextInt(1, 2))
-                        p < 93 -> LootEntry(ItemType.OLD_CELL, 1)
-                        else -> LootEntry(ItemType.CHEM_TUBE, 1)
+                        p < 25 -> LootEntry(ItemType.CHALK_TAPE, rng.nextInt(1, 3))
+                        p < 50 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
+                        p < 68 -> LootEntry(ItemType.RAG_CLEAN, 1)
+                        p < 82 -> LootEntry(ItemType.EMPTY_CAN, 1)
+                        p < 88 -> LootEntry(ItemType.BATTERY_CELL, 1)
+                        p < 93 -> LootEntry(ItemType.ALMOND_WATER, 1)
+                        p < 97 -> LootEntry(ItemType.BANDAGE, 1)
+                        else -> LootEntry(ItemType.OLD_CELL, 1)
                     }
                 )
-                val b = rng.nextInt(100)
-                when {
-                    b < 14 -> rewards.add(LootEntry(ItemType.FLARE, 1))
-                    b < 28 -> rewards.add(LootEntry(ItemType.EMPTY_CAN, 1))
-                    b < 42 -> rewards.add(LootEntry(ItemType.CHALK_TAPE, 2))
-                    b < 56 -> rewards.add(LootEntry(ItemType.ALMOND_WATER, 1))
-                    b < 68 -> rewards.add(LootEntry(ItemType.BATTERY_CELL, 1))
-                    b < 78 -> rewards.add(LootEntry(ItemType.BANDAGE, 1))
-                    b < 83 -> rewards.add(LootEntry(ItemType.FLASHLIGHT, 1, batteryPct = rng.nextInt(35, 95).toFloat()))
-                    b < 87 -> rewards.add(LootEntry(ItemType.CROWBAR, 1))
-                }
             }
 
             LevelType.LEVEL_1 -> {
@@ -65,7 +154,7 @@ object LootTable {
                     b < 18 -> rewards.add(LootEntry(ItemType.FLARE, 1))
                     b < 34 -> rewards.add(LootEntry(ItemType.BATTERY_CELL, 1))
                     b < 48 -> rewards.add(LootEntry(ItemType.ALMOND_WATER, 1))
-                    b < 58 -> rewards.add(LootEntry(ItemType.EXTINGUISHER, 1))
+                    b < 58 -> rewards.add(LootEntry(ItemType.EXTINGUISHER, 1, batteryPct = 100f))
                     b < 66 -> rewards.add(LootEntry(ItemType.EMPTY_CAN, 1))
                     b < 73 -> rewards.add(LootEntry(ItemType.BANDAGE, 1))
                     b < 79 -> rewards.add(LootEntry(ItemType.FLASHLIGHT, 1, batteryPct = rng.nextInt(30, 90).toFloat()))
@@ -91,7 +180,7 @@ object LootTable {
                     b < 42 -> rewards.add(LootEntry(ItemType.FLARE, 2))
                     b < 56 -> rewards.add(LootEntry(ItemType.ALMOND_WATER, 1))
                     b < 66 -> rewards.add(LootEntry(ItemType.BANDAGE, 1))
-                    b < 74 -> rewards.add(LootEntry(ItemType.EXTINGUISHER, 1))
+                    b < 74 -> rewards.add(LootEntry(ItemType.EXTINGUISHER, 1, batteryPct = 100f))
                     b < 80 -> rewards.add(LootEntry(ItemType.FLASHLIGHT, 1, batteryPct = rng.nextInt(40, 100).toFloat()))
                     b < 85 -> rewards.add(LootEntry(ItemType.WALKIE_RADIO, 1))
                 }

@@ -129,6 +129,8 @@ data class GameUiState(
     val nearCraftingTable: Boolean = false,
     val activeStorageId: String? = null,
     val activeCorpseId: String? = null,
+    val activeWorldContainerId: String? = null,
+    val activeStorageTitle: String = "CAJA DE BASE",
     val activeCorpseExpiresAtMs: Long = 0L,
     val storageSlots: List<InventorySlot> = InventoryState.emptySlotList(STORAGE_CRATE_SLOTS),
     val saveSlots: List<SaveSlotMeta> = emptyList(),
@@ -140,10 +142,21 @@ data class GameUiState(
     val multiplayer: MultiplayerUiSnapshot = MultiplayerUiSnapshot(),
     val account: AccountSession = AccountSession(),
     val isCloudOnlineMode: Boolean = false,
-    val cloudBackendLabel: String = "Respaldo Local",
+    val cloudBackendLabel: String = "Sesión local",
     val npcDialog: NpcDialogState? = null,
-    val updateState: AppUpdateState = AppUpdateState()
+    val updateState: AppUpdateState = AppUpdateState(),
+    val activeSettingsTab: SettingsTab = SettingsTab.AUDIO
 )
+
+enum class SettingsTab(val label: String) {
+    AUDIO("AUDIO"),
+    VOICE("VOZ"),
+    CONTROLS("CONTROLES"),
+    ACCOUNT("CUENTA / APP")
+}
+
+val EXIT_DISTANCE_PRESETS: List<Int> = listOf(4, 30, 50, 80, 100)
+const val GLOBAL_ONLINE_EXIT_CHUNK_DISTANCE: Int = 100
 
 class GameViewModel(application: Application) : AndroidViewModel(application), GameRenderCallbacks {
 
@@ -160,6 +173,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     val entityAI = EntityAI()
     val audioEngine = ProceduralAudioEngine()
     val buildMode = BuildModeManager()
+    val chalkMode = com.backrooms.vhs.game.ChalkStickerModeManager()
 
     val renderer = BackroomsRenderer(
         chunkManager = chunkManager,
@@ -168,6 +182,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         entity = entityAI,
         audioEngine = audioEngine,
         buildMode = buildMode,
+        chalkMode = chalkMode,
         callbacks = this
     )
 
@@ -394,8 +409,24 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 }
             }
 
-            override fun onRemoteChalkPlaced(level: LevelType, id: String, x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean) {
-                chunkManager.applyRemoteChalkMark(level, id, x, y, z, yawRad, onWall)
+            override fun onRemoteChalkPlaced(level: LevelType, mark: com.backrooms.vhs.game.ChalkMark) {
+                chunkManager.applyRemoteChalkMark(
+                    level = level,
+                    id = mark.id,
+                    x = mark.x,
+                    y = mark.y,
+                    z = mark.z,
+                    yawRad = mark.yawRad,
+                    onWall = mark.onWall,
+                    floor = mark.floor,
+                    nx = mark.nx,
+                    ny = mark.ny,
+                    nz = mark.nz,
+                    rotDeg = mark.rotDeg,
+                    stickerId = mark.stickerId,
+                    colorId = mark.colorId,
+                    text = mark.text
+                )
                 refreshMapSnapshot(level)
             }
 
@@ -551,12 +582,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             prefsRepo.settingsFlow.collect { saved ->
                 audioEngine.enabled = saved.audioEnabled
                 audioEngine.masterVolume = saved.audioVolume
-                if (_uiState.value.mode == GameScreenMode.TITLE) {
-                    renderer.isCreativeMode = saved.creativeMode
-                }
-                if (chunkManager.minExitDist != saved.minExitDist) {
-                    chunkManager.setMinExitDist(saved.minExitDist, playerState.x, playerState.z)
-                }
                 multiplayer.applyMicSettings(saved)
                 _uiState.update { state ->
                     val seedText = if (state.mode == GameScreenMode.TITLE) saved.seed.toString() else state.seedInput
@@ -583,10 +608,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         }
     }
 
-    fun createAndStartSlot(label: String, seed: Long, creative: Boolean) {
+    fun createAndStartSlot(
+        label: String,
+        seed: Long,
+        creative: Boolean,
+        exitChunkDistance: Int = 100
+    ) {
         buildMode.exit()
-        val meta = saveRepo.createSlot(label, seed, creative)
+        val clampedDist = exitChunkDistance.coerceIn(1, 200)
+        val meta = saveRepo.createSlot(label, seed, creative, clampedDist)
         mapManager.resetForNewGame(seed)
+        chunkManager.setMinExitDist(clampedDist, 0f, 0f)
         renderer.isCreativeMode = creative
         renderer.requestResetSeed = seed
         renderer.isTitleMode = false
@@ -608,9 +640,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 hasUnsavedChanges = true,
                 saveStatusText = null,
                 activeStorageId = null,
+                activeCorpseId = null,
+                activeWorldContainerId = null,
+                activeStorageTitle = "CAJA DE BASE",
                 storageSlots = InventoryState.emptySlotList(STORAGE_CRATE_SLOTS),
                 isCloudOnlineMode = false,
-                settings = it.settings.copy(creativeMode = creative, seed = seed),
+                settings = it.settings.copy(creativeMode = creative, seed = seed, minExitDist = clampedDist),
                 toastMessage = if (creative) "CREATIVO — Pruebas libres" else "NIVEL 0 — Explora y busca cintas VHS"
             )
         }
@@ -619,6 +654,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         viewModelScope.launch {
             prefsRepo.updateSeed(seed)
             prefsRepo.updateCreativeMode(creative)
+            prefsRepo.updateMinExitDist(clampedDist)
         }
         clearToastAfterDelay()
     }
@@ -629,6 +665,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             val meta = loaded.meta
             saveRepo.setLastActiveSlot(meta.id)
             val level = LevelType.entries.firstOrNull { it.id == meta.levelId } ?: LevelType.LEVEL_0
+            val slotExitDist = meta.exitChunkDistance.coerceIn(1, 200)
 
             if (loaded.worldStateJson != null) {
                 mapManager.importFromJson(meta.seed, loaded.worldStateJson)
@@ -636,6 +673,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 mapManager.resetForNewGame(meta.seed)
             }
 
+            chunkManager.setMinExitDist(slotExitDist, 0f, 0f)
             chunkManager.reset(meta.seed, level)
             val snap = loaded.player
             if (snap != null) {
@@ -669,6 +707,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     hasUnsavedChanges = false,
                     saveStatusText = null,
                     activeStorageId = null,
+                    activeCorpseId = null,
+                    activeWorldContainerId = null,
+                    activeStorageTitle = "CAJA DE BASE",
                     storageSlots = InventoryState.emptySlotList(STORAGE_CRATE_SLOTS),
                     visitedCells = mapManager.getVisitedSnapshot(level),
                     mapMarkers = mapManager.getMarkers(level),
@@ -892,12 +933,25 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         audioEngine.triggerCraftSound()
     }
 
-    fun openSettings() {
+    fun openSettings(initialTab: SettingsTab = SettingsTab.AUDIO) {
         val cur = _uiState.value.mode
-        if (cur == GameScreenMode.SETTINGS) return
+        if (cur == GameScreenMode.SETTINGS) {
+            _uiState.update { it.copy(activeSettingsTab = initialTab) }
+            return
+        }
         buildMode.exit()
         pauseSimulation()
-        _uiState.update { it.copy(mode = GameScreenMode.SETTINGS, previousMode = cur) }
+        _uiState.update {
+            it.copy(
+                mode = GameScreenMode.SETTINGS,
+                previousMode = cur,
+                activeSettingsTab = initialTab
+            )
+        }
+    }
+
+    fun selectSettingsTab(tab: SettingsTab) {
+        _uiState.update { it.copy(activeSettingsTab = tab) }
     }
 
     fun closeOverlay() {
@@ -913,6 +967,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 mode = resumeMode,
                 activeStorageId = if (resumeMode == GameScreenMode.PLAYING) null else it.activeStorageId,
                 activeCorpseId = if (resumeMode == GameScreenMode.PLAYING) null else it.activeCorpseId,
+                activeWorldContainerId = if (resumeMode == GameScreenMode.PLAYING) null else it.activeWorldContainerId,
                 activeCorpseExpiresAtMs = if (resumeMode == GameScreenMode.PLAYING) 0L else it.activeCorpseExpiresAtMs
             )
         }
@@ -1010,15 +1065,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         val inv = state.inventory
         val safeIdx = index.coerceIn(0, 4)
         val stack = inv.slotAt(safeIdx)?.item
+        renderer.isHoldingExtinguisher = false
         _uiState.update { it.copy(inventory = it.inventory.copy(selectedHotbarIndex = safeIdx)) }
         syncLocalHeldItem()
 
         if (stack == null) {
             if (buildMode.active) buildMode.exit()
+            if (chalkMode.active) chalkMode.exit()
             return
         }
 
         if (stack.type.isPlaceable) {
+            if (chalkMode.active) chalkMode.exit()
             if (buildMode.active && buildMode.selectedSlotIndex == safeIdx && buildMode.selectedItem == stack.type) {
                 buildMode.exit()
             } else {
@@ -1029,17 +1087,53 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         }
 
         if (buildMode.active) buildMode.exit()
+        if (stack.type != ItemType.CHALK_TAPE && chalkMode.active) chalkMode.exit()
+        // Strict equip-only rule on slots 1–5: never auto-throw, consume, or draw on selection.
+    }
 
+    /**
+     * Dedicated contextual action for the currently equipped hotbar item (LANZAR / USAR / STICKERS).
+     * Distinct from world interaction (E), dismantle (Q), and flashlight (F).
+     */
+    fun triggerEquippedItemAction() {
+        val state = _uiState.value
+        if (state.mode != GameScreenMode.PLAYING) return
+        val activeIdx = state.inventory.selectedHotbarIndex.coerceIn(0, 4)
+        val stack = state.inventory.slotAt(activeIdx)?.item ?: return
         when (stack.type) {
-            ItemType.ALMOND_WATER, ItemType.BATTERY_CELL, ItemType.BANDAGE -> {
-                useInventorySlot(safeIdx)
-            }
-            ItemType.EXTINGUISHER, ItemType.FLARE, ItemType.EMPTY_CAN, ItemType.CHALK_TAPE -> {
+            ItemType.FLARE, ItemType.EMPTY_CAN -> {
                 renderer.requestUseHotbar = stack.type
+            }
+            ItemType.ALMOND_WATER, ItemType.BATTERY_CELL, ItemType.BANDAGE -> {
+                useInventorySlot(activeIdx)
+            }
+            ItemType.CHALK_TAPE -> {
+                if (buildMode.active) buildMode.exit()
+                chalkMode.toggle()
+            }
+            ItemType.FLASHLIGHT -> {
+                if (stack.effectiveBatteryPct <= 0.1f && !renderer.isCreativeMode) {
+                    rechargeFlashlightFromHand()
+                } else {
+                    toggleFlashlight()
+                }
             }
             else -> Unit
         }
     }
+
+    fun setExtinguisherSpraying(active: Boolean) {
+        val isExt = renderer.localEquippedItem == ItemType.EXTINGUISHER
+        renderer.isHoldingExtinguisher = active && isExt && _uiState.value.mode == GameScreenMode.PLAYING
+    }
+
+    // --- Chalk / Tape 3D Sticker Mode Controls ---
+    fun selectChalkSticker(kind: com.backrooms.vhs.game.ChalkStickerKind) { chalkMode.selectSticker(kind) }
+    fun selectChalkColor(color: com.backrooms.vhs.game.ChalkColorKind) { chalkMode.selectColor(color) }
+    fun setChalkCustomText(text: String) { chalkMode.setCustomText(text) }
+    fun rotateChalkSticker(deltaDeg: Float = 45f) { chalkMode.rotateBy(deltaDeg) }
+    fun confirmChalkPlacement() { renderer.requestConfirmChalk = true }
+    fun cancelChalkMode() { chalkMode.exit() }
 
     fun rotateBuildLeft() { buildMode.rotateLeft() }
     fun rotateBuildRight() { buildMode.rotateRight() }
@@ -1265,12 +1359,38 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 showToast("Salud +45")
             }
 
+            stack.type == ItemType.CHALK_TAPE -> {
+                val destSlot = if (slotIdx in 0..4) slotIdx else {
+                    val destHotbar = inv.selectedHotbarIndex.coerceIn(0, 4)
+                    val swapped = inv.moveOrSwap(slotIdx, destHotbar)
+                    _uiState.update { it.copy(inventory = swapped, hasUnsavedChanges = true) }
+                    destHotbar
+                }
+                _uiState.update { it.copy(inventory = it.inventory.copy(selectedHotbarIndex = destSlot)) }
+                syncLocalHeldItem()
+                if (state.mode != GameScreenMode.PLAYING) closeOverlay()
+                if (buildMode.active) buildMode.exit()
+                chalkMode.enter()
+            }
+
             stack.type == ItemType.EXTINGUISHER ||
                 stack.type == ItemType.FLARE ||
-                stack.type == ItemType.EMPTY_CAN ||
-                stack.type == ItemType.CHALK_TAPE -> {
+                stack.type == ItemType.EMPTY_CAN -> {
+                val destSlot = if (slotIdx in 0..4) slotIdx else {
+                    val destHotbar = inv.selectedHotbarIndex.coerceIn(0, 4)
+                    val swapped = inv.moveOrSwap(slotIdx, destHotbar)
+                    _uiState.update { it.copy(inventory = swapped, hasUnsavedChanges = true) }
+                    destHotbar
+                }
+                _uiState.update { it.copy(inventory = it.inventory.copy(selectedHotbarIndex = destSlot)) }
+                syncLocalHeldItem()
                 if (state.mode != GameScreenMode.PLAYING) closeOverlay()
-                renderer.requestUseHotbar = stack.type
+                val hint = if (stack.type == ItemType.EXTINGUISHER) {
+                    "Extintor equipado · Mantén ACCIONAR para rociar"
+                } else {
+                    "${stack.type.displayName} equipada · Pulsa LANZAR"
+                }
+                showToast(hint)
             }
 
             else -> Unit
@@ -1348,10 +1468,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     fun transferPlayerToCrate(fromPlayerIdx: Int, toCrateIdx: Int?) {
         val state = _uiState.value
         val corpseId = state.activeCorpseId
+        val worldContainerId = state.activeWorldContainerId
         val storageId = state.activeStorageId
-        if (corpseId == null && storageId == null) return
+        if (corpseId == null && worldContainerId == null && storageId == null) return
 
-        if (corpseId == null && storageId != null && state.isCloudOnlineMode && !renderer.isCreativeMode) {
+        if (corpseId == null && worldContainerId == null && storageId != null && state.isCloudOnlineMode && !renderer.isCreativeMode) {
             viewModelScope.launch {
                 val sess = authManager.ensureGuestSession().getOrNull() ?: return@launch
                 val res = worldSyncClient.executeInventoryAction(
@@ -1376,10 +1497,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             fromIdx = fromPlayerIdx,
             preferredToIdx = toCrateIdx
         )
-        if (corpseId != null) {
-            mapManager.updateCorpseSlots(chunkManager.currentLevel, corpseId, nextCrate)
-        } else if (storageId != null) {
-            mapManager.updateStorageSlots(chunkManager.currentLevel, storageId, nextCrate)
+        when {
+            corpseId != null -> {
+                mapManager.updateCorpseSlots(chunkManager.currentLevel, corpseId, nextCrate)
+            }
+            worldContainerId != null -> {
+                val level = chunkManager.currentLevel
+                mapManager.setWorldContainerSlots(level, worldContainerId, nextCrate)
+                chunkManager.setContainerLootedStateById(level, worldContainerId, nextCrate.none { it.item != null })
+            }
+            storageId != null -> {
+                mapManager.updateStorageSlots(chunkManager.currentLevel, storageId, nextCrate)
+            }
         }
         _uiState.update {
             it.copy(
@@ -1395,10 +1524,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     fun transferCrateToPlayer(fromCrateIdx: Int, toPlayerIdx: Int?) {
         val state = _uiState.value
         val corpseId = state.activeCorpseId
+        val worldContainerId = state.activeWorldContainerId
         val storageId = state.activeStorageId
-        if (corpseId == null && storageId == null) return
+        if (corpseId == null && worldContainerId == null && storageId == null) return
 
-        if (corpseId == null && storageId != null && state.isCloudOnlineMode && !renderer.isCreativeMode) {
+        if (corpseId == null && worldContainerId == null && storageId != null && state.isCloudOnlineMode && !renderer.isCreativeMode) {
             viewModelScope.launch {
                 val sess = authManager.ensureGuestSession().getOrNull() ?: return@launch
                 val res = worldSyncClient.executeInventoryAction(
@@ -1442,7 +1572,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             }
             return
         }
-        if (storageId != null) {
+        if (worldContainerId != null) {
+            val level = chunkManager.currentLevel
+            val isNowEmpty = nextCrate.none { it.item != null }
+            mapManager.setWorldContainerSlots(level, worldContainerId, nextCrate)
+            chunkManager.setContainerLootedStateById(level, worldContainerId, isNowEmpty)
+            if (isNowEmpty) {
+                onContainerLootedSync(worldContainerId, level)
+                if (state.isCloudOnlineMode) {
+                    cloudOnlineSession.broadcastContainerLooted(level, worldContainerId)
+                }
+            }
+        } else if (storageId != null) {
             mapManager.updateStorageSlots(chunkManager.currentLevel, storageId, nextCrate)
         }
         _uiState.update {
@@ -1456,45 +1597,80 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         audioEngine.triggerCraftSound()
     }
 
-    fun takeAllFromCorpse() {
+    fun takeAllFromContainer() {
         val state = _uiState.value
-        val corpseId = state.activeCorpseId ?: return
-        var curCorpse = state.storageSlots
+        val corpseId = state.activeCorpseId
+        val worldContainerId = state.activeWorldContainerId
+        if (corpseId == null && worldContainerId == null) return
+
+        var curContainer = state.storageSlots
         var curPlayer = state.inventory.slots
         var movedAny = false
-        for (idx in curCorpse.indices) {
-            if (curCorpse[idx].item == null) continue
+        for (idx in curContainer.indices) {
+            if (curContainer[idx].item == null) continue
             val (nextC, nextP) = SlotOps.transferSlot(
-                from = curCorpse,
+                from = curContainer,
                 to = curPlayer,
                 fromIdx = idx,
                 preferredToIdx = null
             )
-            if (nextC != curCorpse) movedAny = true
-            curCorpse = nextC
+            if (nextC != curContainer) movedAny = true
+            curContainer = nextC
             curPlayer = nextP
         }
         if (!movedAny) {
             showToast("Tu inventario está lleno")
             return
         }
-        val stillExists = mapManager.updateCorpseSlots(chunkManager.currentLevel, corpseId, curCorpse)
-        _uiState.update {
-            it.copy(
-                inventory = it.inventory.copy(slots = curPlayer),
-                storageSlots = curCorpse,
-                hasUnsavedChanges = true
-            )
+
+        if (corpseId != null) {
+            val stillExists = mapManager.updateCorpseSlots(chunkManager.currentLevel, corpseId, curContainer)
+            _uiState.update {
+                it.copy(
+                    inventory = it.inventory.copy(slots = curPlayer),
+                    storageSlots = curContainer,
+                    hasUnsavedChanges = true
+                )
+            }
+            syncLocalHeldItem()
+            audioEngine.triggerCraftSound()
+            if (!stillExists) {
+                chunkManager.removeCorpse(chunkManager.currentLevel, corpseId)
+                refreshMapSnapshot(chunkManager.currentLevel)
+                closeOverlay()
+                showToast("Todo tu equipo ha sido recuperado")
+            } else {
+                showToast("Recuperado lo que cupo en tu inventario")
+            }
+            return
         }
-        syncLocalHeldItem()
-        audioEngine.triggerCraftSound()
-        if (!stillExists) {
-            chunkManager.removeCorpse(chunkManager.currentLevel, corpseId)
-            refreshMapSnapshot(chunkManager.currentLevel)
-            closeOverlay()
-            showToast("Todo tu equipo ha sido recuperado")
-        } else {
-            showToast("Recuperado lo que cupo en tu inventario")
+
+        if (worldContainerId != null) {
+            val level = chunkManager.currentLevel
+            val isNowEmpty = curContainer.none { it.item != null }
+            mapManager.setWorldContainerSlots(level, worldContainerId, curContainer)
+            chunkManager.setContainerLootedStateById(level, worldContainerId, isNowEmpty)
+            if (isNowEmpty) {
+                onContainerLootedSync(worldContainerId, level)
+                if (state.isCloudOnlineMode) {
+                    cloudOnlineSession.broadcastContainerLooted(level, worldContainerId)
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    inventory = it.inventory.copy(slots = curPlayer),
+                    storageSlots = curContainer,
+                    hasUnsavedChanges = true
+                )
+            }
+            syncLocalHeldItem()
+            audioEngine.triggerCraftSound()
+            if (isNowEmpty) {
+                closeOverlay()
+                showToast("${state.activeStorageTitle}: todo recogido")
+            } else {
+                showToast("Recogido lo que cupo en tu inventario")
+            }
         }
     }
 
@@ -1595,6 +1771,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         renderer.localEquippedItem = heldStack?.type
         if (heldStack?.type == ItemType.FLASHLIGHT) {
             renderer.pendingSetFlashlightBattery = heldStack.effectiveBatteryPct
+        }
+        if (heldStack?.type == ItemType.EXTINGUISHER) {
+            renderer.localExtinguisherChargePct = heldStack.effectiveBatteryPct
+        } else {
+            renderer.isHoldingExtinguisher = false
+        }
+        if (heldStack?.type != ItemType.CHALK_TAPE && chalkMode.active) {
+            chalkMode.exit()
         }
         multiplayer.setHasRadioItem(inv.itemCount(ItemType.WALKIE_RADIO) > 0)
     }
@@ -1732,6 +1916,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             cloudBoxVersions.clear()
             mapManager.resetForNewGame(199807L)
             mapManager.loadOnlineExploredMap(sess.userId)
+            // Global online server always enforces EXIT_CHUNK_DISTANCE = 100 regardless of local map presets
+            chunkManager.setMinExitDist(GLOBAL_ONLINE_EXIT_CHUNK_DISTANCE, 0f, 0f)
             chunkManager.reset(199807L, lvl)
 
             val isFreshAccount = (cloudState.posX == 20f && cloudState.posZ == 20f && cloudState.respawnBase == null)
@@ -1771,7 +1957,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     isCloudOnlineMode = true,
                     inventory = cloudState.inventory,
                     hasUnsavedChanges = false,
-                    toastMessage = "Nube activa (${worldSyncClient.backendLabel})"
+                    toastMessage = "Modo Online activo · Salidas: $GLOBAL_ONLINE_EXIT_CHUNK_DISTANCE chunks"
                 )
             }
             syncLocalHeldItem()
@@ -2037,59 +2223,69 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     }
 
     override fun onContainerLooted(prop: WorldProp) {
-        if (_uiState.value.isCloudOnlineMode && !renderer.isCreativeMode) {
-            val propId = prop.containerId ?: "prop_${prop.id}"
-            val px = (prop.aabb.minX + prop.aabb.maxX) * 0.5f
-            val pz = (prop.aabb.minZ + prop.aabb.maxZ) * 0.5f
-            val cx = kotlin.math.floor(px / Chunk.CHUNK_WORLD_SIZE).toInt()
-            val cz = kotlin.math.floor(pz / Chunk.CHUNK_WORLD_SIZE).toInt()
-            viewModelScope.launch {
-                val sess = authManager.ensureGuestSession().getOrNull() ?: return@launch
-                val res = worldSyncClient.executeInventoryAction(
-                    token = sess.token,
-                    intent = InventoryActionIntent.LootProp(
-                        level = chunkManager.currentLevel.id.toString(),
-                        expectedVersion = cloudInventoryVersion,
-                        chunkX = cx,
-                        chunkZ = cz,
-                        propId = propId
-                    )
-                )
-                if (res.ok) {
-                    cloudOnlineSession.broadcastContainerLooted(chunkManager.currentLevel, propId)
-                }
-                val summary = res.rewards.joinToString(" · ") { reward ->
-                    val name = ItemType.fromIdOrLegacy(reward.itemType)?.displayName ?: reward.itemType
-                    "+${reward.amount} $name"
-                }
-                applyCloudActionResult(
-                    res = res,
-                    onOkToast = if (summary.isNotEmpty()) "${prop.label}: $summary" else "${prop.label}: vacío"
-                )
-            }
+        if (_uiState.value.mode != GameScreenMode.PLAYING) return
+        val level = chunkManager.currentLevel
+        val cid = prop.containerId ?: "prop_${prop.id}"
+        if (prop.isInspectedEmpty || mapManager.isContainerInspectedEmpty(level, cid)) {
             return
         }
-        val seedKey = (prop.containerId?.hashCode()?.toLong() ?: prop.id) xor chunkManager.currentSeed
-        val rewards = LootTable.roll(chunkManager.currentLevel, seedKey)
-        _uiState.update { state ->
-            var inv = state.inventory
-            for (entry in rewards) {
-                inv = inv.addItem(
+        val existing = mapManager.getWorldContainerSlots(level, cid)
+        val containerSlots = if (existing != null) {
+            existing
+        } else if (prop.isLooted || mapManager.isContainerLooted(level, cid)) {
+            InventoryState.emptySlotList(STORAGE_CRATE_SLOTS).also {
+                mapManager.setWorldContainerSlots(level, cid, it)
+            }
+        } else {
+            val rollResult = LootTable.rollContainer(
+                worldSeed = chunkManager.currentSeed,
+                level = level,
+                floor = prop.containerFloor,
+                cx = prop.containerCx,
+                cz = prop.containerCz,
+                propIndex = prop.containerPropIndex
+            )
+            if (level == LevelType.LEVEL_0 && rollResult.entries.isEmpty()) {
+                // Fast diegetic empty-container feedback: NO blank modal!
+                audioEngine.triggerEmptyContainerSound()
+                chunkManager.markContainerInspectedEmptyById(level, cid)
+                val feedback = rollResult.loreNote
+                    ?: if (prop.id % 2L == 0L) "Vacía" else "Sin nada útil"
+                showToast(feedback)
+                return
+            }
+            var generated = InventoryState.emptySlotList(STORAGE_CRATE_SLOTS)
+            for (entry in rollResult.entries) {
+                generated = SlotOps.insertStackFirst(
+                    slots = generated,
                     type = entry.item,
                     amount = entry.amount,
                     batteryPct = entry.batteryPct,
-                    preferBackpack = true
+                    preferBackpack = false
                 )
             }
-            val summary = rewards.joinToString(" · ") { it.shortLabel() }
-            state.copy(
-                inventory = inv,
-                hasUnsavedChanges = true,
-                toastMessage = if (summary.isNotEmpty()) "${prop.label}: $summary" else "${prop.label}: vacío"
+            mapManager.setWorldContainerSlots(level, cid, generated)
+            chunkManager.setContainerLootedStateById(level, cid, generated.none { it.item != null })
+            generated
+        }
+
+        audioEngine.triggerDoorSound()
+        buildMode.exit()
+        chalkMode.exit()
+        pauseSimulation()
+        audioEngine.isPaused = true
+        _uiState.update {
+            it.copy(
+                mode = GameScreenMode.STORAGE,
+                previousMode = GameScreenMode.PLAYING,
+                activeStorageId = null,
+                activeCorpseId = null,
+                activeWorldContainerId = cid,
+                activeStorageTitle = prop.label.uppercase(),
+                activeCorpseExpiresAtMs = 0L,
+                storageSlots = containerSlots
             )
         }
-        syncLocalHeldItem()
-        clearToastAfterDelay()
     }
 
     override fun onDoorToggled(isOpen: Boolean) = Unit
@@ -2188,6 +2384,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 previousMode = GameScreenMode.PLAYING,
                 activeStorageId = structureId,
                 activeCorpseId = null,
+                activeWorldContainerId = null,
+                activeStorageTitle = "CAJA DE BASE",
                 activeCorpseExpiresAtMs = 0L,
                 storageSlots = snapshot
             )
@@ -2211,6 +2409,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 previousMode = GameScreenMode.PLAYING,
                 activeStorageId = null,
                 activeCorpseId = corpseId,
+                activeWorldContainerId = null,
+                activeStorageTitle = "MOCHILA DEL CADÁVER",
                 activeCorpseExpiresAtMs = record.expiresAtMs,
                 storageSlots = record.slots.toList()
             )
@@ -2266,6 +2466,41 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             }
         }
     }
+
+    override fun onExtinguisherChargeChanged(newChargePct: Float) {
+        _uiState.update { state ->
+            val activeIdx = state.inventory.selectedHotbarIndex
+            val active = state.inventory.slotAt(activeIdx)?.item
+            if (active != null && active.type == ItemType.EXTINGUISHER) {
+                state.copy(
+                    inventory = state.inventory.updateSlotBattery(activeIdx, newChargePct),
+                    hasUnsavedChanges = true
+                )
+            } else {
+                state
+            }
+        }
+    }
+
+    override fun onExtinguisherDepleted() {
+        _uiState.update { state ->
+            val activeIdx = state.inventory.selectedHotbarIndex
+            val active = state.inventory.slotAt(activeIdx)?.item
+            if (active != null && active.type == ItemType.EXTINGUISHER) {
+                state.copy(
+                    inventory = state.inventory.consumeFromSlot(activeIdx, 1),
+                    hasUnsavedChanges = true,
+                    toastMessage = "Extintor agotado"
+                )
+            } else {
+                state
+            }
+        }
+        syncLocalHeldItem()
+        clearToastAfterDelay()
+    }
+
+    override fun getChalkTapeCount(): Int = _uiState.value.inventory.itemCount(ItemType.CHALK_TAPE)
 
     override fun onCorpsesExpired(expiredIds: List<String>) {
         if (expiredIds.isEmpty()) return
@@ -2565,17 +2800,25 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         multiplayer.notifyWorldEvent("smoke", lvl, p.toString())
     }
 
-    override fun onChalkPlacedSync(id: String, x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean) {
+    override fun onChalkPlacedSync(mark: com.backrooms.vhs.game.ChalkMark) {
         val lvl = chunkManager.currentLevel
         if (_uiState.value.isCloudOnlineMode) {
-            cloudOnlineSession.broadcastChalkPlaced(lvl, id, x, y, z, yawRad, onWall)
+            cloudOnlineSession.broadcastChalkPlaced(lvl, mark)
         }
         val p = org.json.JSONObject()
-            .put("id", id)
-            .put("x", x.toDouble()).put("y", y.toDouble()).put("z", z.toDouble())
-            .put("yaw", yawRad.toDouble())
-            .put("onWall", onWall)
+            .put("id", mark.id)
+            .put("x", mark.x.toDouble()).put("y", mark.y.toDouble()).put("z", mark.z.toDouble())
+            .put("yaw", mark.yawRad.toDouble())
+            .put("onWall", mark.onWall)
+            .put("floor", mark.floor)
+            .put("nx", mark.nx.toDouble()).put("ny", mark.ny.toDouble()).put("nz", mark.nz.toDouble())
+            .put("rotDeg", mark.rotDeg.toDouble())
+            .put("stickerId", mark.stickerId)
+            .put("colorId", mark.colorId)
+            .put("text", mark.text.take(22))
         multiplayer.notifyWorldEvent("chalk", lvl, p.toString())
+        refreshMapSnapshot(lvl)
+        saveOnlineMapNow()
     }
 
     override fun onEntityBlindedSync(durationSec: Float) {
@@ -2627,14 +2870,27 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 "chalk" -> {
                     val id = obj.optString("id")
                     if (id.isNotBlank()) {
+                        val onWall = obj.optBoolean("onWall", false)
+                        val yaw = obj.optDouble("yaw", 0.0).toFloat()
+                        val nx = if (obj.has("nx")) obj.optDouble("nx", 0.0).toFloat() else if (onWall) kotlin.math.sin(yaw) else 0f
+                        val ny = if (obj.has("ny")) obj.optDouble("ny", if (onWall) 0.0 else 1.0).toFloat() else if (onWall) 0f else 1f
+                        val nz = if (obj.has("nz")) obj.optDouble("nz", 0.0).toFloat() else if (onWall) kotlin.math.cos(yaw) else 0f
                         chunkManager.applyRemoteChalkMark(
-                            level,
-                            id,
-                            obj.optDouble("x", 0.0).toFloat(),
-                            obj.optDouble("y", 0.04).toFloat(),
-                            obj.optDouble("z", 0.0).toFloat(),
-                            obj.optDouble("yaw", 0.0).toFloat(),
-                            obj.optBoolean("onWall", false)
+                            level = level,
+                            id = id,
+                            x = obj.optDouble("x", 0.0).toFloat(),
+                            y = obj.optDouble("y", 0.04).toFloat(),
+                            z = obj.optDouble("z", 0.0).toFloat(),
+                            yawRad = yaw,
+                            onWall = onWall,
+                            floor = obj.optInt("floor", 0),
+                            nx = nx,
+                            ny = ny,
+                            nz = nz,
+                            rotDeg = obj.optDouble("rotDeg", Math.toDegrees(yaw.toDouble())).toFloat(),
+                            stickerId = obj.optString("stickerId", com.backrooms.vhs.game.ChalkStickerKind.ARROW.id),
+                            colorId = obj.optString("colorId", com.backrooms.vhs.game.ChalkColorKind.YELLOW.id),
+                            text = obj.optString("text", "").take(22)
                         )
                         refreshMapSnapshot(level)
                     }
@@ -2748,6 +3004,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         renderer.isPaused = true
         renderer.isHoldingDismantle = false
         renderer.isHoldingSprint = false
+        renderer.isHoldingExtinguisher = false
         renderer.moveInputX = 0f
         renderer.moveInputY = 0f
     }

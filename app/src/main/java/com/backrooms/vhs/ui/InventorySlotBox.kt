@@ -179,11 +179,12 @@ fun InventorySlotBox(
                 }
             }
 
-            if (stack.type == ItemType.FLASHLIGHT) {
+            if (stack.type == ItemType.FLASHLIGHT || stack.type == ItemType.EXTINGUISHER) {
                 val bat = (stack.batteryPct ?: 100f).coerceIn(0f, 100f)
                 val batColor = when {
                     bat <= 10f -> BackroomsUiTheme.AccentRed
                     bat <= 35f -> BackroomsUiTheme.AccentAmber
+                    stack.type == ItemType.EXTINGUISHER -> BackroomsUiTheme.TextPrimary
                     else -> BackroomsUiTheme.AccentMint
                 }
                 Text(

@@ -119,6 +119,8 @@ class ExplorationMapManager(private val context: Context) {
     private val worldDropsByLevel = EnumMap<LevelType, MutableList<WorldDropRecord>>(LevelType::class.java)
     private val doorStatesByLevel = EnumMap<LevelType, ConcurrentHashMap<String, Boolean>>(LevelType::class.java)
     private val lootedContainersByLevel = EnumMap<LevelType, MutableSet<String>>(LevelType::class.java)
+    private val inspectedEmptyContainersByLevel = EnumMap<LevelType, MutableSet<String>>(LevelType::class.java)
+    private val worldContainerSlotsByLevel = EnumMap<LevelType, ConcurrentHashMap<String, MutableList<InventorySlot>>>(LevelType::class.java)
     private val dismantledPropsByLevel = EnumMap<LevelType, MutableSet<String>>(LevelType::class.java)
     private val chalkMarksByLevel = EnumMap<LevelType, MutableList<ChalkMark>>(LevelType::class.java)
     private val stickersByLevel = EnumMap<LevelType, MutableList<MapSticker>>(LevelType::class.java)
@@ -140,6 +142,8 @@ class ExplorationMapManager(private val context: Context) {
             worldDropsByLevel[lvl] = Collections.synchronizedList(ArrayList())
             doorStatesByLevel[lvl] = ConcurrentHashMap()
             lootedContainersByLevel[lvl] = Collections.synchronizedSet(HashSet())
+            inspectedEmptyContainersByLevel[lvl] = Collections.synchronizedSet(HashSet())
+            worldContainerSlotsByLevel[lvl] = ConcurrentHashMap()
             dismantledPropsByLevel[lvl] = Collections.synchronizedSet(HashSet())
             chalkMarksByLevel[lvl] = Collections.synchronizedList(ArrayList())
             stickersByLevel[lvl] = Collections.synchronizedList(ArrayList())
@@ -208,6 +212,8 @@ class ExplorationMapManager(private val context: Context) {
             worldDropsByLevel[lvl]?.clear()
             doorStatesByLevel[lvl]?.clear()
             lootedContainersByLevel[lvl]?.clear()
+            inspectedEmptyContainersByLevel[lvl]?.clear()
+            worldContainerSlotsByLevel[lvl]?.clear()
             dismantledPropsByLevel[lvl]?.clear()
             chalkMarksByLevel[lvl]?.clear()
             stickersByLevel[lvl]?.clear()
@@ -235,10 +241,22 @@ class ExplorationMapManager(private val context: Context) {
         }
         val gx = Chunk.worldToCellCoord(mark.x)
         val gz = Chunk.worldToCellCoord(mark.z)
+        val kind = com.backrooms.vhs.game.ChalkStickerKind.fromId(mark.stickerId)
+        val mapKind = when (kind) {
+            com.backrooms.vhs.game.ChalkStickerKind.ALERT,
+            com.backrooms.vhs.game.ChalkStickerKind.CROSS -> MarkerKind.WARNING
+            com.backrooms.vhs.game.ChalkStickerKind.REFUGE -> MarkerKind.BASE
+            com.backrooms.vhs.game.ChalkStickerKind.EXIT -> MarkerKind.BEACON
+            else -> MarkerKind.NOTE
+        }
+        val markerLabel = when {
+            mark.text.isNotBlank() -> mark.text.trim().take(18)
+            else -> "${kind.shortBadge} ${kind.label.uppercase()}"
+        }
         markersByLevel[level]?.let { mList ->
             synchronized(mList) {
                 if (mList.none { it.id == mark.id }) {
-                    mList.add(MapMarker(mark.id, level, gx, gz, MarkerKind.NOTE, "TIZA", false))
+                    mList.add(MapMarker(mark.id, level, gx, gz, mapKind, markerLabel, false))
                 }
             }
         }
@@ -269,8 +287,40 @@ class ExplorationMapManager(private val context: Context) {
         return lootedContainersByLevel[level]?.contains(containerId) == true
     }
 
+    fun isContainerInspectedEmpty(level: LevelType, containerId: String): Boolean {
+        return inspectedEmptyContainersByLevel[level]?.contains(containerId) == true
+    }
+
+    fun markContainerInspectedEmpty(level: LevelType, containerId: String) {
+        inspectedEmptyContainersByLevel[level]?.add(containerId)
+        lootedContainersByLevel[level]?.add(containerId)
+        scheduleSave(force = true)
+    }
+
     fun markContainerLooted(level: LevelType, containerId: String) {
         lootedContainersByLevel[level]?.add(containerId)
+        scheduleSave(force = true)
+    }
+
+    fun setContainerLootedState(level: LevelType, containerId: String, isEmpty: Boolean) {
+        val set = lootedContainersByLevel[level] ?: return
+        if (isEmpty) set.add(containerId) else set.remove(containerId)
+        scheduleSave(force = true)
+    }
+
+    fun getWorldContainerSlots(level: LevelType, containerId: String): List<InventorySlot>? {
+        return worldContainerSlotsByLevel[level]?.get(containerId)?.toList()
+    }
+
+    fun setWorldContainerSlots(level: LevelType, containerId: String, slots: List<InventorySlot>) {
+        val normalized = InventoryState.emptySlotList(STORAGE_CRATE_SLOTS).toMutableList()
+        for (i in 0 until STORAGE_CRATE_SLOTS) {
+            normalized[i] = slots.getOrNull(i)?.copy(index = i) ?: InventorySlot(i, null)
+        }
+        worldContainerSlotsByLevel[level]?.put(containerId, normalized)
+        val isEmpty = normalized.none { it.item != null }
+        val set = lootedContainersByLevel[level]
+        if (isEmpty) set?.add(containerId) else set?.remove(containerId)
         scheduleSave(force = true)
     }
 
@@ -893,6 +943,11 @@ class ExplorationMapManager(private val context: Context) {
                 val co = JSONObject()
                 co.put("id", cm.id); co.put("x", cm.x.toDouble()); co.put("y", cm.y.toDouble())
                 co.put("z", cm.z.toDouble()); co.put("yaw", cm.yawRad.toDouble()); co.put("w", cm.onWall)
+                co.put("f", cm.floor)
+                co.put("nx", cm.nx.toDouble()); co.put("ny", cm.ny.toDouble()); co.put("nz", cm.nz.toDouble())
+                co.put("rot", cm.rotDeg.toDouble())
+                co.put("sid", cm.stickerId); co.put("col", cm.colorId)
+                if (cm.text.isNotBlank()) co.put("txt", cm.text)
                 chalkArr.put(co)
             }
             lObj.put("cm", chalkArr)
@@ -1030,6 +1085,28 @@ class ExplorationMapManager(private val context: Context) {
             }
             lObj.put("lc", lootedArr)
 
+            val iecArr = JSONArray()
+            inspectedEmptyContainersByLevel[lvl]?.let { iec ->
+                synchronized(iec) { for (cid in iec) iecArr.put(cid) }
+            }
+            lObj.put("iec", iecArr)
+
+            val wcObj = JSONObject()
+            worldContainerSlotsByLevel[lvl]?.forEach { (cid, slotList) ->
+                val sArr = JSONArray()
+                for (slot in slotList) {
+                    val st = slot.item ?: continue
+                    val so = JSONObject()
+                    so.put("i", slot.index)
+                    so.put("t", st.type.id)
+                    so.put("c", st.count)
+                    if (st.batteryPct != null) so.put("b", st.batteryPct.toDouble())
+                    sArr.put(so)
+                }
+                wcObj.put(cid, sArr)
+            }
+            lObj.put("wc", wcObj)
+
             val dismArr = JSONArray()
             dismantledPropsByLevel[lvl]?.let { dism ->
                 synchronized(dism) { for (pid in dism) dismArr.put(pid) }
@@ -1041,6 +1118,11 @@ class ExplorationMapManager(private val context: Context) {
                 val co = JSONObject()
                 co.put("id", cm.id); co.put("x", cm.x.toDouble()); co.put("y", cm.y.toDouble())
                 co.put("z", cm.z.toDouble()); co.put("yaw", cm.yawRad.toDouble()); co.put("w", cm.onWall)
+                co.put("f", cm.floor)
+                co.put("nx", cm.nx.toDouble()); co.put("ny", cm.ny.toDouble()); co.put("nz", cm.nz.toDouble())
+                co.put("rot", cm.rotDeg.toDouble())
+                co.put("sid", cm.stickerId); co.put("col", cm.colorId)
+                if (cm.text.isNotBlank()) co.put("txt", cm.text)
                 chalkArr.put(co)
             }
             lObj.put("cm", chalkArr)
@@ -1232,6 +1314,38 @@ class ExplorationMapManager(private val context: Context) {
                     if (id.isNotBlank()) set.add(id)
                 }
             }
+            val iecArr = lObj.optJSONArray("iec")
+            if (iecArr != null) {
+                val set = inspectedEmptyContainersByLevel[lvl]!!
+                for (i in 0 until iecArr.length()) {
+                    val id = iecArr.optString(i)
+                    if (id.isNotBlank()) set.add(id)
+                }
+            }
+            val wcObj = lObj.optJSONObject("wc")
+            if (wcObj != null) {
+                val wcMap = worldContainerSlotsByLevel[lvl]!!
+                val keys = wcObj.keys()
+                while (keys.hasNext()) {
+                    val cid = keys.next()
+                    val sArr = wcObj.optJSONArray(cid) ?: continue
+                    val loaded = InventoryState.emptySlotList(STORAGE_CRATE_SLOTS).toMutableList()
+                    for (j in 0 until sArr.length()) {
+                        val so = sArr.optJSONObject(j) ?: continue
+                        val idx = so.optInt("i", -1)
+                        if (idx !in 0 until STORAGE_CRATE_SLOTS) continue
+                        val itType = ItemType.fromIdOrLegacy(so.optString("t", "")) ?: continue
+                        val cnt = so.optInt("c", 0).coerceIn(1, itType.maxStack)
+                        val bat = when {
+                            so.has("b") && !so.isNull("b") -> so.optDouble("b", 100.0).toFloat().coerceIn(0f, 100f)
+                            itType == ItemType.FLASHLIGHT || itType == ItemType.EXTINGUISHER -> 100f
+                            else -> null
+                        }
+                        loaded[idx] = InventorySlot(idx, ItemStack(itType, cnt, itType.maxStack, batteryPct = bat))
+                    }
+                    wcMap[cid] = loaded
+                }
+            }
             val dpArr = lObj.optJSONArray("dp")
             if (dpArr != null) {
                 val set = dismantledPropsByLevel[lvl]!!
@@ -1245,14 +1359,27 @@ class ExplorationMapManager(private val context: Context) {
                 val list = chalkMarksByLevel[lvl]!!
                 for (i in 0 until cmArr.length()) {
                     val co = cmArr.optJSONObject(i) ?: continue
+                    val onWall = co.optBoolean("w", false)
+                    val yaw = co.optDouble("yaw", 0.0).toFloat()
+                    val nx = if (co.has("nx")) co.optDouble("nx", 0.0).toFloat() else if (onWall) kotlin.math.sin(yaw) else 0f
+                    val ny = if (co.has("ny")) co.optDouble("ny", if (onWall) 0.0 else 1.0).toFloat() else if (onWall) 0f else 1f
+                    val nz = if (co.has("nz")) co.optDouble("nz", 0.0).toFloat() else if (onWall) kotlin.math.cos(yaw) else 0f
                     list.add(
                         ChalkMark(
                             id = co.optString("id", UUID.randomUUID().toString().take(8)),
                             x = co.optDouble("x", 0.0).toFloat(),
                             y = co.optDouble("y", 0.05).toFloat(),
                             z = co.optDouble("z", 0.0).toFloat(),
-                            yawRad = co.optDouble("yaw", 0.0).toFloat(),
-                            onWall = co.optBoolean("w", false)
+                            yawRad = yaw,
+                            onWall = onWall,
+                            floor = co.optInt("f", 0),
+                            nx = nx,
+                            ny = ny,
+                            nz = nz,
+                            rotDeg = co.optDouble("rot", Math.toDegrees(yaw.toDouble())).toFloat(),
+                            stickerId = co.optString("sid", com.backrooms.vhs.game.ChalkStickerKind.ARROW.id),
+                            colorId = co.optString("col", com.backrooms.vhs.game.ChalkColorKind.YELLOW.id),
+                            text = co.optString("txt", "").take(22)
                         )
                     )
                 }

@@ -321,7 +321,13 @@ class PlayerState {
      * - DARK: drops very slowly ONLY when flashlight is OFF
      * - ANOMALY / entity close: drops quickly
      */
-    fun updateSurvival(dt: Float, zone: ZoneType, isDarkZone: Boolean, entityDistance: Float) {
+    fun updateSurvival(
+        dt: Float,
+        zone: ZoneType,
+        isDarkZone: Boolean,
+        entityDistance: Float,
+        level: com.backrooms.vhs.world.LevelType = com.backrooms.vhs.world.LevelType.LEVEL_0
+    ) {
         elapsedTimeSec += dt
         currentZone = zone
         if (damageFlash > 0f) damageFlash = (damageFlash - dt * 2.4f).coerceAtLeast(0f)
@@ -338,7 +344,13 @@ class PlayerState {
 
             ZoneType.LIMINAL -> {
                 if (isDarkZone && !flashlightOn) {
-                    sanity = (sanity - dt * 0.65f).coerceAtLeast(0f)
+                    val darkRate = if (level == com.backrooms.vhs.world.LevelType.LEVEL_0) 0.55f else 0.65f
+                    sanity = (sanity - dt * darkRate).coerceAtLeast(0f)
+                } else if (level == com.backrooms.vhs.world.LevelType.LEVEL_0 && posture == FurniturePosture.NONE) {
+                    // Subtle atmospheric wear under humming Level 0 fluorescents — floored at 15% so scarce almond water never softlocks
+                    if (sanity > 15f) {
+                        sanity = (sanity - dt * 0.14f).coerceAtLeast(15f)
+                    }
                 }
             }
 

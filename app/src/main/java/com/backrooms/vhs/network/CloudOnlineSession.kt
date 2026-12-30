@@ -47,7 +47,7 @@ interface CloudOnlineCallbacks {
     fun onRemoteCanThrown(level: LevelType, x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float = 18f, bounced: Boolean = false) {}
     fun onRemoteExtinguisherUsed(level: LevelType, ox: Float, oy: Float, oz: Float, fx: Float, fz: Float, blindEntity: Boolean) {}
     fun onRemoteSmokeCloud(level: LevelType, x: Float, y: Float, z: Float, radius: Float, maxRadius: Float, lifeLeft: Float, maxLife: Float) {}
-    fun onRemoteChalkPlaced(level: LevelType, id: String, x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean) {}
+    fun onRemoteChalkPlaced(level: LevelType, mark: com.backrooms.vhs.game.ChalkMark) {}
     fun onRemoteEntityBlind(level: LevelType, durationSec: Float) {}
     fun onServerDoorBang(level: LevelType, x: Float, z: Float) {}
     fun onServerPlayerCaught(level: LevelType, targetUserId: String, x: Float, z: Float) {}
@@ -573,16 +573,22 @@ class CloudOnlineSession(
         syncClient.sendSectorMessage(obj.toString())
     }
 
-    fun broadcastChalkPlaced(level: LevelType, id: String, x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean) {
+    fun broadcastChalkPlaced(level: LevelType, mark: com.backrooms.vhs.game.ChalkMark) {
         if (!active || !connected) return
         val obj = JSONObject()
             .put("type", "voice_event")
             .put("eventKind", "chalk")
             .put("levelId", level.id)
-            .put("id", id)
-            .put("x", x.toDouble()).put("y", y.toDouble()).put("z", z.toDouble())
-            .put("yaw", yawRad.toDouble())
-            .put("onWall", onWall)
+            .put("id", mark.id)
+            .put("x", mark.x.toDouble()).put("y", mark.y.toDouble()).put("z", mark.z.toDouble())
+            .put("yaw", mark.yawRad.toDouble())
+            .put("onWall", mark.onWall)
+            .put("floor", mark.floor)
+            .put("nx", mark.nx.toDouble()).put("ny", mark.ny.toDouble()).put("nz", mark.nz.toDouble())
+            .put("rotDeg", mark.rotDeg.toDouble())
+            .put("stickerId", mark.stickerId)
+            .put("colorId", mark.colorId)
+            .put("text", mark.text.take(22))
         syncClient.sendSectorMessage(obj.toString())
     }
 
@@ -937,14 +943,29 @@ class CloudOnlineSession(
             "chalk" -> {
                 val id = obj.optString("id")
                 if (id.isNotBlank()) {
+                    val onWall = obj.optBoolean("onWall", false)
+                    val yaw = obj.optDouble("yaw", 0.0).toFloat()
+                    val nx = if (obj.has("nx")) obj.optDouble("nx", 0.0).toFloat() else if (onWall) kotlin.math.sin(yaw) else 0f
+                    val ny = if (obj.has("ny")) obj.optDouble("ny", if (onWall) 0.0 else 1.0).toFloat() else if (onWall) 0f else 1f
+                    val nz = if (obj.has("nz")) obj.optDouble("nz", 0.0).toFloat() else if (onWall) kotlin.math.cos(yaw) else 0f
                     callbacks.onRemoteChalkPlaced(
                         level = lvl,
-                        id = id,
-                        x = obj.optDouble("x", 0.0).toFloat(),
-                        y = obj.optDouble("y", 0.04).toFloat(),
-                        z = obj.optDouble("z", 0.0).toFloat(),
-                        yawRad = obj.optDouble("yaw", 0.0).toFloat(),
-                        onWall = obj.optBoolean("onWall", false)
+                        mark = com.backrooms.vhs.game.ChalkMark(
+                            id = id,
+                            x = obj.optDouble("x", 0.0).toFloat(),
+                            y = obj.optDouble("y", 0.04).toFloat(),
+                            z = obj.optDouble("z", 0.0).toFloat(),
+                            yawRad = yaw,
+                            onWall = onWall,
+                            floor = obj.optInt("floor", 0),
+                            nx = nx,
+                            ny = ny,
+                            nz = nz,
+                            rotDeg = obj.optDouble("rotDeg", Math.toDegrees(yaw.toDouble())).toFloat(),
+                            stickerId = obj.optString("stickerId", com.backrooms.vhs.game.ChalkStickerKind.ARROW.id),
+                            colorId = obj.optString("colorId", com.backrooms.vhs.game.ChalkColorKind.YELLOW.id),
+                            text = obj.optString("text", "").take(22)
+                        )
                     )
                 }
             }

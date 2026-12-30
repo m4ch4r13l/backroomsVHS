@@ -16,6 +16,7 @@ enum class UpdateCheckStatus {
     CHECKING,
     UP_TO_DATE,
     AVAILABLE,
+    UNAVAILABLE,
     ERROR
 }
 
@@ -132,11 +133,11 @@ class GitHubUpdateChecker(context: Context) {
 
         if (releaseJson == null) {
             return AppUpdateState(
-                status = UpdateCheckStatus.ERROR,
+                status = UpdateCheckStatus.UNAVAILABLE,
                 currentVersion = current,
                 repo = repo,
                 isRepoFixed = isFixed,
-                errorMessage = "No hay Releases publicados o el repo es privado"
+                errorMessage = "Actualizaciones no disponibles en compilación privada"
             )
         }
 

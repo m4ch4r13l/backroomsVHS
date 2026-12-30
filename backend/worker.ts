@@ -64,11 +64,19 @@ interface StructureRecord {
 interface ChalkMarkRecord {
   id: string;
   levelId: number;
+  floor?: number;
   x: number;
   y: number;
   z: number;
   yaw: number;
   onWall: boolean;
+  nx?: number;
+  ny?: number;
+  nz?: number;
+  rotDeg?: number;
+  stickerId?: string;
+  colorId?: string;
+  text?: string;
   authorId?: string;
   createdAt?: number;
 }
@@ -606,22 +614,24 @@ function rollServerLoot(
     else if (b < 80) out.push({ type: "FLASHLIGHT", amount: 1, batteryPct: 40 + nextInt(60) });
     else if (b < 85) out.push({ type: "WALKIE_RADIO", amount: 1 });
   } else {
-    if (p < 22) out.push({ type: "WOOD_PLANK", amount: 1 + nextInt(2) });
-    else if (p < 40) out.push({ type: "SCRAP_METAL", amount: 1 + nextInt(2) });
-    else if (p < 58) out.push({ type: "DUCT_TAPE", amount: 1 + nextInt(2) });
-    else if (p < 73) out.push({ type: "RAG_CLEAN", amount: 1 + nextInt(2) });
-    else if (p < 85) out.push({ type: "WIRE_PART", amount: 1 });
-    else if (p < 93) out.push({ type: "OLD_CELL", amount: 1 });
-    else out.push({ type: "CHEM_TUBE", amount: 1 });
-
-    if (b < 14) out.push({ type: "FLARE", amount: 1 });
-    else if (b < 28) out.push({ type: "EMPTY_CAN", amount: 1 });
-    else if (b < 42) out.push({ type: "CHALK_TAPE", amount: 2 });
-    else if (b < 56) out.push({ type: "ALMOND_WATER", amount: 1 });
-    else if (b < 68) out.push({ type: "BATTERY_CELL", amount: 1 });
-    else if (b < 78) out.push({ type: "BANDAGE", amount: 1 });
-    else if (b < 83) out.push({ type: "FLASHLIGHT", amount: 1, batteryPct: 35 + nextInt(60) });
-    else if (b < 87) out.push({ type: "CROWBAR", amount: 1 });
+    // Nivel 0: ~87% contenedores vacíos, orientado a supervivencia básica y orientación
+    if (nextInt(100) < 87) return out;
+    const roll = nextInt(100);
+    if (roll < 72) {
+      const common = nextInt(100);
+      if (common < 30) out.push({ type: "DUCT_TAPE", amount: 1 + nextInt(2) });
+      else if (common < 60) out.push({ type: "CHALK_TAPE", amount: 1 + nextInt(2) });
+      else if (common < 80) out.push({ type: "RAG_CLEAN", amount: 1 });
+      else out.push({ type: "EMPTY_CAN", amount: 1 });
+    } else if (roll < 95) {
+      const rare = nextInt(100);
+      if (rare < 28) out.push({ type: "BATTERY_CELL", amount: 1 });
+      else if (rare < 56) out.push({ type: "ALMOND_WATER", amount: 1 });
+      else if (rare < 80) out.push({ type: "BANDAGE", amount: 1 });
+      else out.push({ type: "OLD_CELL", amount: 1 });
+    } else {
+      out.push({ type: "VHS_TAPE", amount: 1 });
+    }
   }
   return out;
 }
@@ -1749,11 +1759,19 @@ export class SectorRoom {
                   loaded.push({
                     id: m.id,
                     levelId: Number.isFinite(Number(m.levelId)) ? Number(m.levelId) : levelId,
+                    floor: Number.isFinite(Number(m.floor)) ? Math.trunc(Number(m.floor)) : 0,
                     x: Number(m.x ?? 0),
                     y: Number(m.y ?? 0.04),
                     z: Number(m.z ?? 0),
                     yaw: Number(m.yaw ?? 0),
                     onWall: Boolean(m.onWall),
+                    nx: Number.isFinite(Number(m.nx)) ? Number(m.nx) : 0,
+                    ny: Number.isFinite(Number(m.ny)) ? Number(m.ny) : (Boolean(m.onWall) ? 0 : 1),
+                    nz: Number.isFinite(Number(m.nz)) ? Number(m.nz) : 0,
+                    rotDeg: Number.isFinite(Number(m.rotDeg)) ? Number(m.rotDeg) : 0,
+                    stickerId: typeof m.stickerId === "string" && m.stickerId.length <= 24 ? m.stickerId : "arrow",
+                    colorId: typeof m.colorId === "string" && m.colorId.length <= 16 ? m.colorId : "white",
+                    text: typeof m.text === "string" ? m.text.slice(0, 22) : "",
                     authorId: typeof m.authorId === "string" ? m.authorId : undefined,
                     createdAt: Number.isFinite(Number(m.createdAt)) ? Number(m.createdAt) : Date.now(),
                   });
@@ -2950,14 +2968,30 @@ export class SectorRoom {
 
     if (kind === "chalk") {
       const id = sanitizeId(msg.id, 64) || `chk_${Date.now()}_${this.eventSeq++}`;
+      const onWall = Boolean(msg.onWall);
+      const rawSticker = typeof msg.stickerId === "string" ? msg.stickerId.trim().toLowerCase() : "arrow";
+      const allowedStickers = new Set(["arrow", "cross", "alert", "exit", "refuge", "dot", "text"]);
+      const stickerId = allowedStickers.has(rawSticker) ? rawSticker : "arrow";
+      const rawColor = typeof msg.colorId === "string" ? msg.colorId.trim().toLowerCase() : "white";
+      const allowedColors = new Set(["white", "yellow", "red"]);
+      const colorId = allowedColors.has(rawColor) ? rawColor : "white";
+      const rawText = typeof msg.text === "string" ? msg.text.replace(/[\r\n\t]+/g, " ").trim().slice(0, 22) : "";
       const mark: ChalkMarkRecord = {
         id,
         levelId: lvlId,
+        floor: Math.trunc(clampNum(msg.floor, sender.floor, -10, 20)),
         x: clampNum(msg.x, sender.x, -100000, 100000),
-        y: clampNum(msg.y, 0.04, 0, 5),
+        y: clampNum(msg.y, 0.04, -20, 60),
         z: clampNum(msg.z, sender.z, -100000, 100000),
         yaw: clampNum(msg.yaw, 0, -Math.PI * 4, Math.PI * 4),
-        onWall: Boolean(msg.onWall),
+        onWall,
+        nx: clampNum(msg.nx, 0, -1, 1),
+        ny: clampNum(msg.ny, onWall ? 0 : 1, -1, 1),
+        nz: clampNum(msg.nz, 0, -1, 1),
+        rotDeg: clampNum(msg.rotDeg, 0, -360, 360),
+        stickerId,
+        colorId,
+        text: rawText,
         authorId: sender.userId,
         createdAt: Date.now(),
       };

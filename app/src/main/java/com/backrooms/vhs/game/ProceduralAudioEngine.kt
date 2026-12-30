@@ -82,6 +82,9 @@ class ProceduralAudioEngine {
         burstSamplesLeft = sampleRate / 5
     }
 
+    @Volatile
+    var isSprayingExtinguisher = false
+
     fun triggerExtinguisherSound() {
         burstType = 6
         burstSamplesLeft = (sampleRate * 0.85f).toInt()
@@ -90,6 +93,11 @@ class ProceduralAudioEngine {
     fun triggerCanClatter() {
         burstType = 7
         burstSamplesLeft = (sampleRate * 0.35f).toInt()
+    }
+
+    fun triggerEmptyContainerSound() {
+        burstType = 8
+        burstSamplesLeft = (sampleRate * 0.18f).toInt()
     }
 
     fun start() {
@@ -280,10 +288,23 @@ class ProceduralAudioEngine {
                         5 -> (sin(burstSamplesLeft * 0.04).toFloat() * 0.22f + filteredNoise * 0.18f) * (burstSamplesLeft / (sampleRate / 5f))
                         6 -> (white * 0.36f + filteredNoise * 0.22f) * (burstSamplesLeft / (sampleRate * 0.85f))
                         7 -> (sin(burstSamplesLeft * 0.38).toFloat() * 0.28f + white * 0.25f) * (burstSamplesLeft / (sampleRate * 0.35f))
+                        8 -> {
+                            // Short hollow dusty knock for empty Level 0 containers
+                            val env = (burstSamplesLeft / (sampleRate * 0.18f)).coerceIn(0f, 1f)
+                            (sin(burstSamplesLeft * 0.055).toFloat() * 0.24f + filteredNoise * 0.16f) * env * env
+                        }
                         else -> 0f
                     }
                     burstSamplesLeft--
                 }
+
+                // 5b. Continuous pressurized extinguisher smoke hiss while held
+                val spraySample = if (isSprayingExtinguisher) {
+                    (white * 0.26f + filteredNoise * 0.24f)
+                } else {
+                    0f
+                }
+                burstSample += spraySample
 
                 val duckCoeff = if (duckTarget < smoothedDuck) 0.0028f else 0.0007f
                 smoothedDuck += (duckTarget - smoothedDuck) * duckCoeff

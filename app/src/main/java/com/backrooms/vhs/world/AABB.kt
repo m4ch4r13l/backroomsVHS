@@ -105,6 +105,11 @@ data class WorldProp(
     val isContainer: Boolean = false,
     val containerId: String? = null,
     var isLooted: Boolean = false,
+    var isInspectedEmpty: Boolean = false,
+    val containerFloor: Int = 0,
+    val containerCx: Int = 0,
+    val containerCz: Int = 0,
+    val containerPropIndex: Int = 0,
     val isHideSpot: Boolean = false,
     val isFakeDoor: Boolean = false,
     val isNoClipRelic: Boolean = false,
@@ -143,10 +148,11 @@ data class WorldProp(
             seatPosture != FurniturePosture.NONE && isAnomalousFurniture -> "$label (anómalo)"
             seatPosture == FurniturePosture.SITTING -> "TOCA · Sentarse ($label)"
             seatPosture == FurniturePosture.LYING -> "TOCA · Acostarse ($label)"
+            isContainer && isInspectedEmpty -> "Revisada (vacía)"
             isHideSpot && isContainer && !isLooted -> "TOCA · Revisar / Esconderse"
             isContainer && !isLooted -> "TOCA · Abrir $label"
             isHideSpot -> "TOCA · Esconderse ($label)"
-            isContainer && isLooted -> "$label (vacío)"
+            isContainer && isLooted -> "TOCA · Abrir $label (vacío)"
             else -> label
         }
 }

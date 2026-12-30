@@ -38,6 +38,7 @@ import com.backrooms.vhs.ui.MainMenuOverlay
 import com.backrooms.vhs.ui.PauseOverlay
 import com.backrooms.vhs.ui.SaveSelectOverlay
 import com.backrooms.vhs.ui.SettingsOverlay
+import com.backrooms.vhs.ui.SettingsTab
 import com.backrooms.vhs.ui.StorageOverlay
 
 class MainActivity : ComponentActivity() {
@@ -204,6 +205,8 @@ private fun BackroomsAppRoot(
             GameScreenMode.PLAYING -> {
                 if (uiState.npcDialog != null) {
                     viewModel.dismissNpcDialog()
+                } else if (uiState.hud.chalk.active) {
+                    viewModel.cancelChalkMode()
                 } else if (uiState.hud.build.active) {
                     viewModel.cancelBuildMode()
                 } else {
@@ -211,6 +214,7 @@ private fun BackroomsAppRoot(
                 }
             }
             GameScreenMode.SAVE_SELECT -> viewModel.exitToMenuWithoutSave()
+            GameScreenMode.MULTIPLAYER -> viewModel.closeMultiplayer()
             GameScreenMode.PAUSED,
             GameScreenMode.CRT,
             GameScreenMode.INVENTORY,
@@ -244,11 +248,9 @@ private fun BackroomsAppRoot(
                 onContinue = viewModel::continueLastGame,
                 onNewGameCreate = viewModel::createAndStartSlot,
                 onOpenSaveSelect = viewModel::openSaveSelect,
-                onOpenSettings = viewModel::openSettings,
+                onOpenSettings = { viewModel.openSettings(SettingsTab.AUDIO) },
+                onOpenAccountSettings = { viewModel.openSettings(SettingsTab.ACCOUNT) },
                 onOpenMultiplayer = viewModel::openMultiplayer,
-                onLinkGoogle = { viewModel.linkAccountWithGoogle(localContext) },
-                onSignOutGoogle = { viewModel.signOutGoogle(localContext) },
-                onEnterCloudOnline = viewModel::enterCloudOnlineMode,
                 onOpenAppUpdate = { viewModel.openAppUpdateDownload(localContext) },
                 onSeedChanged = viewModel::onSeedInputChanged,
                 onRandomSeed = viewModel::randomizeSeedText
@@ -257,7 +259,7 @@ private fun BackroomsAppRoot(
             GameScreenMode.SAVE_SELECT -> SaveSelectOverlay(
                 slots = uiState.saveSlots,
                 seedInput = uiState.seedInput,
-                defaultCreative = uiState.settings.creativeMode,
+                defaultCreative = false,
                 onSeedChanged = viewModel::onSeedInputChanged,
                 onRandomSeed = viewModel::randomizeSeedText,
                 onLoadSlot = viewModel::loadSlotAndPlay,
@@ -277,6 +279,14 @@ private fun BackroomsAppRoot(
                 onHotbarSlotTap = viewModel::onHotbarSlotTap,
                 onToggleFlashlight = viewModel::toggleFlashlight,
                 onRechargeFlashlight = viewModel::rechargeFlashlightFromHand,
+                onEquippedItemAction = viewModel::triggerEquippedItemAction,
+                onExtinguisherSprayChange = viewModel::setExtinguisherSpraying,
+                onSelectChalkSticker = viewModel::selectChalkSticker,
+                onSelectChalkColor = viewModel::selectChalkColor,
+                onSetChalkCustomText = viewModel::setChalkCustomText,
+                onRotateChalk = { viewModel.rotateChalkSticker(45f) },
+                onConfirmChalkPlace = viewModel::confirmChalkPlacement,
+                onCancelChalk = viewModel::cancelChalkMode,
                 onOpenInventory = viewModel::openInventory,
                 onOpenMap = viewModel::openMap,
                 onOpenPause = viewModel::openPause,
@@ -298,6 +308,7 @@ private fun BackroomsAppRoot(
                 onSwitchLevelFloor = viewModel::switchLevelFloor,
                 onTeleportToNearestStair = viewModel::teleportToNearestStair,
                 onCyclePowerState = viewModel::cycleLevel1PowerState,
+                onDebugRemotePlayerChanged = viewModel::updateDebugRemotePlayer,
                 onClaimNpcSupplies = viewModel::claimNpcSupplies,
                 onDismissNpcDialog = viewModel::dismissNpcDialog,
                 onMouseCaptureRequest = onMouseCaptureRequest
@@ -310,7 +321,7 @@ private fun BackroomsAppRoot(
                 onResume = viewModel::closeOverlay,
                 onSave = { viewModel.saveCurrentGame() },
                 onSaveAndExit = viewModel::saveAndExitToMenu,
-                onOpenSettings = viewModel::openSettings,
+                onOpenSettings = { viewModel.openSettings(SettingsTab.AUDIO) },
                 onExitToMenuWithoutSave = viewModel::exitToMenuWithoutSave,
                 multiplayerBadge = if (uiState.multiplayer.role != NetworkRole.NONE) {
                     val mp = uiState.multiplayer
@@ -385,21 +396,21 @@ private fun BackroomsAppRoot(
             GameScreenMode.STORAGE -> StorageOverlay(
                 crateSlots = uiState.storageSlots,
                 playerSlots = uiState.inventory.slots,
+                containerTitle = uiState.activeStorageTitle,
+                isWorldContainer = uiState.activeWorldContainerId != null,
                 isCorpseBackpack = uiState.activeCorpseId != null,
                 corpseExpiresAtMs = uiState.activeCorpseExpiresAtMs,
                 onTransferPlayerToCrate = viewModel::transferPlayerToCrate,
                 onTransferCrateToPlayer = viewModel::transferCrateToPlayer,
-                onTakeAllFromCorpse = if (uiState.activeCorpseId != null) viewModel::takeAllFromCorpse else null,
+                onTakeAllFromContainer = if (uiState.activeCorpseId != null || uiState.activeWorldContainerId != null) viewModel::takeAllFromContainer else null,
                 onClose = viewModel::closeOverlay
             )
 
             GameScreenMode.SETTINGS -> SettingsOverlay(
                 uiState = uiState,
+                onSelectTab = viewModel::selectSettingsTab,
                 onAudioChanged = viewModel::updateAudioSettings,
                 onSensitivityChanged = viewModel::updateSensitivity,
-                onMinExitDistChanged = viewModel::updateMinExitDist,
-                onCreativeModeChanged = viewModel::updateCreativeMode,
-                onDebugRemotePlayerChanged = viewModel::updateDebugRemotePlayer,
                 onMicSettingsChanged = viewModel::updateMicSettings,
                 onMicPermissionResult = viewModel::onMicPermissionResult,
                 onStartMicTest = viewModel::startMicTest,
@@ -407,7 +418,6 @@ private fun BackroomsAppRoot(
                 onGetMicLevel = viewModel::getMicInputLevel,
                 onLinkGoogle = { viewModel.linkAccountWithGoogle(localContext) },
                 onSignOutGoogle = { viewModel.signOutGoogle(localContext) },
-                onSaveUpdateRepo = viewModel::saveUpdateRepoAndCheck,
                 onCheckAppUpdate = { viewModel.checkForAppUpdate() },
                 onOpenAppUpdate = { viewModel.openAppUpdateDownload(localContext) },
                 onClose = viewModel::closeOverlay
@@ -415,9 +425,11 @@ private fun BackroomsAppRoot(
 
             GameScreenMode.MULTIPLAYER -> MultiplayerOverlay(
                 mpState = uiState.multiplayer,
+                account = uiState.account,
+                settings = uiState.settings,
                 saveSlots = uiState.saveSlots,
                 defaultSeedInput = uiState.seedInput,
-                defaultCreative = uiState.settings.creativeMode,
+                onEnterCloudOnline = viewModel::enterCloudOnlineMode,
                 onStartHost = viewModel::hostMultiplayerRoom,
                 onStartLanScan = viewModel::scanLanRooms,
                 onStopLanScan = viewModel::stopLanScan,

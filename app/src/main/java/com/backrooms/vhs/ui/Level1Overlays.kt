@@ -57,9 +57,11 @@ import com.backrooms.vhs.world.LevelType
 @Composable
 fun CreativeDebugPanel(
     hud: HudSnapshot,
+    debugRemotePlayer: Boolean,
     onSwitchLevelFloor: (LevelType, Int) -> Unit,
     onTeleportToNearestStair: () -> Unit,
     onCyclePowerState: () -> Unit,
+    onDebugRemotePlayerChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -216,6 +218,33 @@ fun CreativeDebugPanel(
                             maxLines = 1
                         )
                     }
+                }
+
+                // Jugador de prueba (3ª persona) toggle (moved out of general Settings)
+                OutlinedButton(
+                    onClick = { onDebugRemotePlayerChanged(!debugRemotePlayer) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    shape = RoundedCornerShape(4.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (debugRemotePlayer) VhsColors.GlitchMint.copy(alpha = 0.20f) else VhsColors.PanelBg,
+                        contentColor = if (debugRemotePlayer) VhsColors.GlitchMint else VhsColors.PhosphorWhite
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("creative_btn_debug_player")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Person,
+                        contentDescription = "Jugador de prueba 3ª persona",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (debugRemotePlayer) "JUGADOR DE PRUEBA (3ªP): ON" else "JUGADOR DE PRUEBA (3ªP): OFF",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        maxLines = 1
+                    )
                 }
 
                 // Compact live telemetry readout
