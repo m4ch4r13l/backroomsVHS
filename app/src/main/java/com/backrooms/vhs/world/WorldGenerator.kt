@@ -16,6 +16,7 @@ class WorldGenerator(
 ) {
     private val propIdGen = AtomicLong(1L)
     private val level0Gen = Level0WorldGenerator(seed, minExitDist)
+    val level1Gen = Level1WorldGenerator(seed, minExitDist)
 
     private data class RoomRect(
         val x0: Int,
@@ -37,10 +38,16 @@ class WorldGenerator(
         chunkX: Int,
         chunkZ: Int,
         level: LevelType,
-        mapManager: ExplorationMapManager? = null
+        mapManager: ExplorationMapManager? = null,
+        floor: Int = 0,
+        isPortalPreview: Boolean = false,
+        powerState: Level1PowerState = Level1PowerState.LIGHT_ON
     ): Chunk {
         if (level == LevelType.LEVEL_0) {
             return level0Gen.generateChunk(chunkX, chunkZ, mapManager)
+        }
+        if (level == LevelType.LEVEL_1) {
+            return level1Gen.generateChunk(chunkX, chunkZ, floor, isPortalPreview, powerState, mapManager)
         }
         val size = Chunk.CHUNK_SIZE
         val cells = Array(size) { lx ->

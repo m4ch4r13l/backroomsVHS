@@ -42,6 +42,77 @@ class ProceduralTextures {
         textureMap[MaterialId.TOOLBOX_RED] = uploadBitmap(createToolboxBitmap(64), linear = false)
         textureMap[MaterialId.HAZMAT_SUIT] = uploadBitmap(createHazmatSuitBitmap(32), linear = false)
         textureMap[MaterialId.HAZMAT_DARK] = uploadBitmap(createHazmatDarkBitmap(32), linear = false)
+        // Level 1 multi-floor industrial materials
+        textureMap[MaterialId.CONCRETE_DARK] = uploadBitmap(createTintedConcreteBitmap(64, 0x73, 0x80, 0x8C), linear = false)
+        textureMap[MaterialId.CONCRETE_UPPER] = uploadBitmap(createTintedConcreteBitmap(64, 0x9A, 0xA8, 0xB8), linear = false)
+        textureMap[MaterialId.FLOOR_L1_DARK] = uploadBitmap(createTintedConcreteBitmap(64, 0x48, 0x52, 0x5C), linear = false)
+        textureMap[MaterialId.FLOOR_L1_MAIN] = uploadBitmap(createTintedConcreteBitmap(64, 0x5C, 0x66, 0x70), linear = false)
+        textureMap[MaterialId.FLOOR_L1_UPPER] = uploadBitmap(createTintedConcreteBitmap(64, 0x6B, 0x76, 0x82), linear = false)
+        textureMap[MaterialId.PUDDLE] = uploadBitmap(createRealisticPuddleBitmap(128), linear = true)
+        textureMap[MaterialId.PARK_STRIPE] = uploadBitmap(createLampBitmap(16, 0xFA, 0xCC, 0x15), linear = false)
+        textureMap[MaterialId.DRIVE_ARROW] = uploadBitmap(createLampBitmap(16, 0xD2, 0xDC, 0xE6), linear = false)
+        textureMap[MaterialId.CRATE_BLUE] = uploadBitmap(createTintedConcreteBitmap(32, 0x2A, 0x98, 0xC9, noise = 18), linear = false)
+        textureMap[MaterialId.STAIR_SIGN_UP] = uploadBitmap(createLampBitmap(16, 0x38, 0xBD, 0xF8), linear = false)
+        textureMap[MaterialId.STAIR_SIGN_DOWN] = uploadBitmap(createLampBitmap(16, 0x22, 0xC5, 0x5E), linear = false)
+        textureMap[MaterialId.NPC_SUIT] = uploadBitmap(createTintedConcreteBitmap(16, 0x2D, 0xD4, 0xBF, noise = 10), linear = false)
+        textureMap[MaterialId.NPC_SKIN] = uploadBitmap(createLampBitmap(16, 0xF1, 0xD5, 0xB8), linear = false)
+        textureMap[MaterialId.STAIR_PIT] = uploadBitmap(createLampBitmap(16, 0x06, 0x06, 0x08), linear = false)
+    }
+
+    private fun createRealisticPuddleBitmap(size: Int): Bitmap {
+        val pixels = IntArray(size * size)
+        val rng = Random(9137)
+        val half = size * 0.5f
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val nx = (x - half) / half
+                val ny = (y - half) / half
+                val dist = kotlin.math.sqrt(nx * nx + ny * ny)
+                val microNoise = rng.nextInt(-6, 7)
+
+                // Damp concrete ring around outer perimeter fading into glossy standing water center
+                val ripple = kotlin.math.sin(dist * 34f) * (1f - dist).coerceIn(0f, 1f) * 7f
+                val gleamDx = (nx + 0.16f) * 1.45f
+                val gleamDy = (ny + 0.24f) * 2.85f
+                val gleam = kotlin.math.exp(-(gleamDx * gleamDx + gleamDy * gleamDy) * 6.5f)
+                val spec = (gleam * 74f).toInt()
+
+                val r: Int
+                val g: Int
+                val b: Int
+                if (dist > 0.72f) {
+                    // Wet darkened concrete rim blending gently toward floor shade
+                    val edgeT = ((dist - 0.72f) / 0.28f).coerceIn(0f, 1f)
+                    r = (48f + edgeT * 38f + microNoise).toInt().coerceIn(0, 255)
+                    g = (58f + edgeT * 36f + microNoise).toInt().coerceIn(0, 255)
+                    b = (68f + edgeT * 34f + microNoise).toInt().coerceIn(0, 255)
+                } else {
+                    // Standing dark slate-blue water with subtle concentric ripple & overhead reflection
+                    val depth = (1f - dist / 0.72f).coerceIn(0f, 1f)
+                    r = (26f - depth * 8f + ripple + spec + microNoise * 0.4f).toInt().coerceIn(0, 255)
+                    g = (44f - depth * 10f + ripple + spec * 1.04f + microNoise * 0.4f).toInt().coerceIn(0, 255)
+                    b = (58f - depth * 10f + ripple * 1.1f + spec * 1.10f + microNoise * 0.4f).toInt().coerceIn(0, 255)
+                }
+                pixels[y * size + x] = Color.rgb(r, g, b)
+            }
+        }
+        return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun createTintedConcreteBitmap(size: Int, br: Int, bg: Int, bb: Int, noise: Int = 22): Bitmap {
+        val pixels = IntArray(size * size)
+        val rng = Random(br * 31 + bg * 17 + bb * 7)
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val n = rng.nextInt(-noise, noise + 1)
+                val seam = if (x == 0 || y == 0 || x == size - 1 || y == size - 1) -22 else 0
+                val r = (br + n + seam).coerceIn(0, 255)
+                val g = (bg + n + seam).coerceIn(0, 255)
+                val b = (bb + n + seam).coerceIn(0, 255)
+                pixels[y * size + x] = Color.rgb(r, g, b)
+            }
+        }
+        return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
     }
 
     fun getTextureId(mat: MaterialId): Int = textureMap[mat] ?: (textureMap[MaterialId.WALLPAPER] ?: 0)

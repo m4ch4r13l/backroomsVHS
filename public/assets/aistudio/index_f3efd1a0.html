@@ -1,0 +1,951 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Backrooms Nivel 1 — Escaleras Bidireccionales y Carga Vertical</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, monospace; }
+    body { margin: 0; overflow: hidden; background: #0a0907; color: #e8e1c5; }
+    #c { display: block; width: 100vw; height: 100vh; }
+    .hud {
+      position: fixed; top: 12px; left: 12px; z-index: 10;
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      background: rgba(18, 16, 12, 0.92); padding: 10px 12px;
+      border-radius: 8px; border: 1px solid #4f462c; font-size: 13px;
+      max-width: calc(100vw - 260px);
+    }
+    input, select, button {
+      background: #11100c; color: #f3e49c; border: 1px solid #695e3a;
+      padding: 5px 8px; border-radius: 4px; font-size: 13px;
+    }
+    input[type="number"] { width: 56px; }
+    input[type="range"] { padding: 0; width: 70px; accent-color: #d9b84a; }
+    button { background: #544a29; cursor: pointer; font-weight: bold; }
+    button:hover { background: #6f6237; }
+    button.active { background: #2f7a4d; border-color: #6ee7b7; color: #fff; }
+    button.warn { background: #7a2f2f; border-color: #fca5a5; color: #fff; }
+    button.tp { background: #3b4f7a; border-color: #93c5fd; color: #fff; }
+    button.floor-btn { background: #263140; border-color: #5b7290; color: #dbeafe; }
+    button.floor-btn.active { background: #0284c7; border-color: #7dd3fc; color: #fff; }
+    .info {
+      position: fixed; bottom: 12px; left: 12px; z-index: 10;
+      background: rgba(18, 16, 12, 0.88); padding: 6px 10px;
+      border-radius: 6px; border: 1px solid #3d3622; font-size: 12px; color: #cfc6a6;
+    }
+    .legend {
+      position: fixed; top: 12px; right: 12px; z-index: 10;
+      background: rgba(18, 16, 12, 0.9); padding: 8px 12px;
+      border-radius: 8px; border: 1px solid #3d3622; font-size: 11px;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .legend span { display: flex; align-items: center; gap: 6px; }
+    .sw { width: 11px; height: 11px; display: inline-block; border: 1px solid #000; }
+    label.chk { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+    #tooltip {
+      position: fixed; pointer-events: none; display: none; z-index: 50;
+      background: rgba(15, 14, 10, 0.94); color: #f8efc2;
+      border: 1px solid #8a7c4a; border-radius: 6px; padding: 5px 9px;
+      font-size: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.6); white-space: nowrap;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="hud">
+    <strong>Nivel 1 — Escaleras Bidireccionales</strong>
+    <div style="display:flex;gap:3px;align-items:center;">
+      <span style="color:#cfc6a6">Piso:</span>
+      <button class="floor-btn" data-floor="-1">-1</button>
+      <button class="floor-btn active" data-floor="0">0</button>
+      <button class="floor-btn" data-floor="1">+1</button>
+    </div>
+    <input id="seed" type="text" value="nivel-1" size="8" />
+    <button id="applyBtn">Aplicar</button>
+    <button id="randBtn">Azar</button>
+    <button id="centerBtn">(0,0)</button>
+    <label class="chk">Dist. escaleras:
+      <input id="exitDist" type="number" min="1" max="50" value="2" /> chunks
+    </label>
+    <button id="tpExitBtn" class="tp">Ir a escalera</button>
+    <button id="flatBtn" class="active">Modo sin luz real (ON)</button>
+    <button id="powerBtn" title="Ciclo de apagón del Nivel 1">Apagón: LIGHT_ON</button>
+    <label class="chk">Radio:
+      <select id="radiusSel">
+        <option value="2">5×5 chunks (16×16)</option>
+        <option value="1" selected>3×3 chunks (16×16)</option>
+      </select>
+    </label>
+    <label class="chk">Ambiente:
+      <input id="ambSlider" type="range" min="0" max="0.4" step="0.02" value="0.04" />
+    </label>
+    <label class="chk"><input id="showChunks" type="checkbox" checked /> Bordes 16×16</label>
+    <label class="chk"><input id="showHighlights" type="checkbox" checked /> Marcatextos</label>
+    <label class="chk"><input id="showPortalChunk" type="checkbox" checked /> Preview chunk conectado</label>
+  </div>
+
+  <div class="legend">
+    <span><i class="sw" style="background:#facc15"></i>Estacionamiento (2×2 / 2×4)</span>
+    <span><i class="sw" style="background:#94a3b8"></i>Pasillos de concreto</span>
+    <span><i class="sw" style="background:#64748b"></i>Almacén abierto (racks/tarimas)</span>
+    <span><i class="sw" style="background:#ec4899"></i>Chunk 3 habitaciones</span>
+    <span><i class="sw" style="background:#38bdf8"></i>Escalera → Sube piso (clic)</span>
+    <span><i class="sw" style="background:#22c55e"></i>Escalera → Baja piso (clic)</span>
+    <span><i class="sw" style="background:#2dd4bf"></i>NPC / Asentamiento</span>
+    <span><i class="sw" style="background:#f43f5e"></i>Entidad (Smiler/Hound/Stealer)</span>
+    <span><i class="sw" style="background:#a855f7"></i>Borde chunk vinculado (otro piso)</span>
+  </div>
+
+  <div id="tooltip"></div>
+  <canvas id="c"></canvas>
+  <div class="info" id="info">Cargando...</div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const CFG = {
+      CHUNK: 16,
+      TILE: 1.0,
+      WALL_H: 3.1,
+      FLOOR_STEP_Y: 4.8,
+      WALL_T: 0.16,
+      DOOR_W: 1.35,
+      DOOR_H: 3.1 * 0.80,
+      MAX_WARP: 0.015,
+      MAX_ACTIVE_LIGHTS: 12
+    };
+
+    const FLOOR_PROFILES = {
+      '-1': {
+        name: 'Sótano (-1)',
+        bgFlat: 0x0d1218, bgReal: 0x020305, fogColor: 0x0e141c, fogDensity: 0.016,
+        floorTint: 0x48525c, wallTint: 0x73808c, puddleProb: 0.88, entityMult: 1.45,
+        parkingChance: 0.42, corridorCutoff: 0.36, warehouseCutoff: 0.68
+      },
+      '0': {
+        name: 'Principal (0)',
+        bgFlat: 0x131922, bgReal: 0x030508, fogColor: 0x141c26, fogDensity: 0.013,
+        floorTint: 0x5c6670, wallTint: 0x8d9aa8, puddleProb: 0.65, entityMult: 1.0,
+        parkingChance: 0.34, corridorCutoff: 0.42, warehouseCutoff: 0.68
+      },
+      '1': {
+        name: 'Entrepiso (+1)',
+        bgFlat: 0x19202b, bgReal: 0x05080c, fogColor: 0x1b2430, fogDensity: 0.011,
+        floorTint: 0x6b7682, wallTint: 0x9aa8b8, puddleProb: 0.25, entityMult: 0.72,
+        parkingChance: 0.22, corridorCutoff: 0.30, warehouseCutoff: 0.64
+      }
+    };
+
+    const ZONE = { PARKING: 0, WAREHOUSE: 1, CORRIDORS: 2, SPLIT_3_ROOMS: 3 };
+    const ZONE_NAMES = {
+      [ZONE.PARKING]:       'Estacionamiento (2×2 / 2×4)',
+      [ZONE.WAREHOUSE]:     'Almacén abierto (racks/tarimas)',
+      [ZONE.CORRIDORS]:     'Pasillos de concreto',
+      [ZONE.SPLIT_3_ROOMS]: 'Chunk 3 habitaciones'
+    };
+
+    const POWER_STATES = ['LIGHT_ON', 'FLICKER', 'BLACKOUT'];
+    const ENTITY_WEIGHTS_BY_POWER = {
+      LIGHT_ON: [
+        { id: 'Faceling', color: 0xe2e8f0, w: 0.45 },
+        { id: 'Skin-Stealer', color: 0xfb7185, w: 0.30 },
+        { id: 'Hound', color: 0xf97316, w: 0.15 },
+        { id: 'Smiler', color: 0xffffff, w: 0.10 }
+      ],
+      FLICKER: [
+        { id: 'Skin-Stealer', color: 0xfb7185, w: 0.35 },
+        { id: 'Hound', color: 0xf97316, w: 0.25 },
+        { id: 'Smiler', color: 0xffffff, w: 0.25 },
+        { id: 'Faceling', color: 0xe2e8f0, w: 0.15 }
+      ],
+      BLACKOUT: [
+        { id: 'Smiler', color: 0xffffff, w: 0.45 },
+        { id: 'Hound', color: 0xf97316, w: 0.35 },
+        { id: 'Skin-Stealer', color: 0xfb7185, w: 0.15 },
+        { id: 'Faceling', color: 0xe2e8f0, w: 0.05 }
+      ]
+    };
+
+    const state = {
+      seed: 'nivel-1',
+      floor: 0,
+      loadRadius: 1,
+      minExitDist: 2,
+      flatMode: true,
+      powerState: 'LIGHT_ON',
+      showPortalChunk: true,
+      lastEntryPortal: null // { floor, cx, cz } chunk de origen por donde se ingresó
+    };
+
+    const canvas = document.getElementById('c');
+    const tooltip = document.getElementById('tooltip');
+    const infoEl = document.getElementById('info');
+
+    window.addEventListener('error', (ev) => {
+      infoEl.textContent = `Error JS: ${ev.message}`;
+    });
+
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x131922);
+    scene.fog = new THREE.FogExp2(0x141c26, 0.013);
+
+    let frustumSize = 42;
+    const aspect = window.innerWidth / window.innerHeight;
+    const camera = new THREE.OrthographicCamera(
+      -frustumSize * aspect / 2, frustumSize * aspect / 2,
+      frustumSize / 2, -frustumSize / 2, 0.1, 400
+    );
+    camera.position.set(52, 46, 52);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(8, 0, 8);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.minZoom = 0.18;
+    controls.maxZoom = 3.8;
+    controls.maxPolarAngle = Math.PI / 2.15;
+    controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+    controls.screenSpacePanning = false;
+    controls.update();
+
+    const hemi = new THREE.HemisphereLight(0xdcebf7, 0x1e2630, 0.78);
+    const sun = new THREE.DirectionalLight(0xe6f2ff, 1.05);
+    sun.position.set(45, 75, 35);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(sun.shadow.camera, { left: -65, right: 65, top: 65, bottom: -65, far: 200 });
+    sun.shadow.bias = -0.0005;
+    scene.add(hemi, sun, sun.target);
+
+    const ambientReal = new THREE.AmbientLight(0x161d26, 0.0);
+    scene.add(ambientReal);
+
+    const lightPool = Array.from({ length: CFG.MAX_ACTIVE_LIGHTS }, () => {
+      const pl = new THREE.PointLight(0xdcebf7, 0, 14, 1.6);
+      pl.visible = false;
+      scene.add(pl);
+      return pl;
+    });
+
+    function hash2(x, y, seed = 1) {
+      let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
+      n = (n ^ (n >>> 13)) | 0;
+      return ((Math.imul(n, 1274126177) ^ (n >>> 16)) >>> 0) / 4294967296;
+    }
+
+    function makeTex128(drawFn, rx = 1, ry = 1) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      drawFn(c.getContext('2d'), 128);
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(rx, ry);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      return tex;
+    }
+
+    const TEX = {
+      concrete: makeTex128((ctx, s) => {
+        ctx.fillStyle = '#cbd5e1'; ctx.fillRect(0, 0, s, s);
+        for (let i = 0; i < 1000; i++) {
+          ctx.fillStyle = hash2(i, 3, 44) > 0.5 ? 'rgba(0,0,0,0.13)' : 'rgba(255,255,255,0.08)';
+          ctx.fillRect(Math.floor(hash2(i, 1, 44) * s), Math.floor(hash2(i, 2, 44) * s), 2, 2);
+        }
+        ctx.strokeStyle = 'rgba(20,25,30,0.28)'; ctx.lineWidth = 2; ctx.strokeRect(2, 2, s - 4, s - 4);
+      }),
+      wood: makeTex128((ctx, s) => {
+        ctx.fillStyle = '#c89b6e'; ctx.fillRect(0, 0, s, s);
+        for (let y = 0; y < s; y++) ctx.fillStyle = 'rgba(40,20,5,0.12)', ctx.fillRect(0, y, s, 1);
+      }),
+      metal: makeTex128((ctx, s) => {
+        ctx.fillStyle = '#cfd4d8'; ctx.fillRect(0, 0, s, s);
+        for (let i = 0; i < 400; i++) ctx.fillStyle = 'rgba(0,0,0,0.10)', ctx.fillRect(Math.floor(hash2(i,1,55)*s), Math.floor(hash2(i,2,55)*s), 2, 2);
+      })
+    };
+
+    const MAT = {
+      wall: new THREE.MeshStandardMaterial({ color: 0x8d9aa8, map: TEX.concrete, roughness: 0.92 }),
+      floor: new THREE.MeshStandardMaterial({ color: 0x5c6670, map: TEX.concrete, roughness: 0.95 }),
+      puddle: new THREE.MeshStandardMaterial({ color: 0x2c4559, roughness: 0.08, metalness: 0.35, transparent: true, opacity: 0.65 }),
+      parkStripe: new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.78 }),
+      driveArrow: new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.50 }),
+      medSheet: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.9 }),
+      npcSuit: new THREE.MeshStandardMaterial({ color: 0x2dd4bf, emissive: 0x0f766e, emissiveIntensity: 0.35 }),
+      npcHead: new THREE.MeshStandardMaterial({ color: 0xf1d5b8, roughness: 0.8 }),
+      wood: new THREE.MeshStandardMaterial({ color: 0x9e7144, map: TEX.wood, roughness: 0.82 }),
+      woodDark: new THREE.MeshStandardMaterial({ color: 0x634326, map: TEX.wood, roughness: 0.86 }),
+      metalDark: new THREE.MeshStandardMaterial({ color: 0x3b3f45, map: TEX.metal, roughness: 0.5, metalness: 0.55 }),
+      metalOlive: new THREE.MeshStandardMaterial({ color: 0x666e5d, map: TEX.metal, roughness: 0.68, metalness: 0.4 }),
+      door: new THREE.MeshStandardMaterial({ color: 0xb56834, map: TEX.wood, roughness: 0.75 }),
+      concreteDark: new THREE.MeshStandardMaterial({ color: 0x526278, map: TEX.concrete, roughness: 0.92 }),
+      stairPit: new THREE.MeshBasicMaterial({ color: 0x050507 }),
+      exitSignUp: new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+      exitSignDown: new THREE.MeshBasicMaterial({ color: 0x22c55e }),
+      crate: new THREE.MeshStandardMaterial({ color: 0x38bdf8, map: TEX.wood, roughness: 0.65 }),
+      crateTrim: new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.7 }),
+      beaconGlow: new THREE.MeshStandardMaterial({ color: 0xff9f1c, emissive: 0xd97706, emissiveIntensity: 1.6 }),
+      pillarTrim: new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.9 }),
+      pillarBand: new THREE.MeshBasicMaterial({ color: 0xfacc15 }),
+      curb: new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.9 }),
+      fixtureFrame: new THREE.MeshStandardMaterial({ color: 0x302e28, roughness: 0.6 }),
+      tube: {
+        on:   new THREE.MeshBasicMaterial({ color: 0xdcebf7 }),
+        warm: new THREE.MeshBasicMaterial({ color: 0xffdf9e }),
+        off:  new THREE.MeshBasicMaterial({ color: 0x292822 })
+      },
+      halo: {
+        cold: new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.22, depthWrite: false }),
+        warm: new THREE.MeshBasicMaterial({ color: 0xffc864, transparent: true, opacity: 0.26, depthWrite: false })
+      },
+      highlight: {
+        [ZONE.PARKING]:       new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.13, depthWrite: false }),
+        [ZONE.WAREHOUSE]:     new THREE.MeshBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.14, depthWrite: false }),
+        [ZONE.CORRIDORS]:     new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.15, depthWrite: false }),
+        [ZONE.SPLIT_3_ROOMS]: new THREE.MeshBasicMaterial({ color: 0xec4899, transparent: true, opacity: 0.22, depthWrite: false })
+      },
+      chunkEdge: new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.24 }),
+      portalEdge: new THREE.LineBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.85 })
+    };
+
+    const GEO = {
+      box: new THREE.BoxGeometry(1, 1, 1),
+      cyl: new THREE.CylinderGeometry(0.5, 0.5, 1, 10),
+      sphere: new THREE.SphereGeometry(0.5, 10, 8),
+      oct: new THREE.OctahedronGeometry(0.42),
+      puddle: new THREE.CircleGeometry(1.35, 14).rotateX(-Math.PI / 2),
+      pit: new THREE.PlaneGeometry(3.2, 4.6).rotateX(-Math.PI / 2),
+      tube: new THREE.BoxGeometry(1.48, 0.05, 0.07),
+      halo: new THREE.CircleGeometry(2.3, 20).rotateX(-Math.PI / 2),
+      chunkEdge: new THREE.EdgesGeometry(new THREE.BoxGeometry(CFG.CHUNK * CFG.TILE, 0.05, CFG.CHUNK * CFG.TILE)),
+      highlight: new THREE.PlaneGeometry(CFG.CHUNK * CFG.TILE - 0.15, CFG.CHUNK * CFG.TILE - 0.15).rotateX(-Math.PI / 2)
+    };
+    const SHARED_GEOS = new Set(Object.values(GEO));
+
+    function addPart(parent, geo, mat, sx, sy, sz, px=0, py=0, pz=0, rx=0, ry=0, rz=0) {
+      const m = new THREE.Mesh(geo, mat);
+      m.scale.set(sx, sy, sz); m.position.set(px, py, pz);
+      if (rx||ry||rz) m.rotation.set(rx, ry, rz);
+      parent.add(m); return m;
+    }
+
+    function tagGroup(g, label, extra = null) {
+      g.userData.label = label;
+      if (extra) Object.assign(g.userData, extra);
+      g.traverse(c => {
+        if (c.isMesh) {
+          c.userData.label = label;
+          if (extra) Object.assign(c.userData, extra);
+          c.castShadow = true; c.receiveShadow = true;
+        }
+      });
+      return g;
+    }
+
+    const PROPS = {
+      cot() { const g = new THREE.Group(); addPart(g, GEO.box, MAT.metalOlive, 1.34, 0.08, 0.62, 0, 0.32, 0); return tagGroup(g, 'Catre de campamento'); },
+      gurney() { const g = new THREE.Group(); addPart(g, GEO.box, MAT.metalDark, 1.7, 0.12, 0.75, 0, 0.52, 0); addPart(g, GEO.box, MAT.medSheet, 1.64, 0.12, 0.70, 0, 0.64, 0); return tagGroup(g, 'Camilla'); },
+      desk() { const g = new THREE.Group(); addPart(g, GEO.box, MAT.wood, 1.3, 0.06, 0.65, 0, 0.69, 0); addPart(g, GEO.box, MAT.metalDark, 0.36, 0.32, 0.32, -0.22, 0.92, -0.06); return tagGroup(g, 'Escritorio con PC vieja'); },
+      chair(lbl = 'Silla') { const g = new THREE.Group(); addPart(g, GEO.box, MAT.metalDark, 0.42, 0.07, 0.40, 0, 0.42, 0); addPart(g, GEO.box, MAT.metalDark, 0.38, 0.34, 0.06, 0, 0.76, -0.18); return tagGroup(g, lbl); },
+      crate() { const g = new THREE.Group(); addPart(g, GEO.box, MAT.crate, 0.78, 0.68, 0.78, 0, 0.34, 0); addPart(g, GEO.box, MAT.crateTrim, 0.82, 0.08, 0.16, 0, 0.35, 0); return tagGroup(g, 'Caja de suministros'); },
+      pallet() {
+        const g = new THREE.Group();
+        addPart(g, GEO.box, MAT.woodDark, 1.35, 0.14, 1.05, 0, 0.07, 0);
+        addPart(g, GEO.box, MAT.crate, 0.58, 0.52, 0.58, -0.24, 0.40, 0.10);
+        return tagGroup(g, 'Tarima de almacén');
+      },
+      rack() {
+        const g = new THREE.Group();
+        addPart(g, GEO.box, MAT.metalDark, 2.0, 1.8, 0.65, 0, 0.90, 0);
+        addPart(g, GEO.box, MAT.crate, 0.55, 0.38, 0.45, -0.45, 1.98, 0);
+        return tagGroup(g, 'Rack de almacén');
+      },
+      curb() { const g = new THREE.Group(); addPart(g, GEO.box, MAT.curb, 1.5, 0.14, 0.22, 0, 0.07, 0); return tagGroup(g, 'Tope de estacionamiento'); },
+      barricade(w = 2.8) { const g = new THREE.Group(); addPart(g, GEO.box, MAT.woodDark, w, 0.85, 0.16, 0, 0.42, 0); return tagGroup(g, 'Barricada'); },
+      beacon() { const g = new THREE.Group(); addPart(g, GEO.cyl, MAT.beaconGlow, 0.34, 1.25, 0.34, 0, 0.66, 0); return tagGroup(g, 'Baliza de asentamiento'); },
+      npc(role = 'NPC') { const g = new THREE.Group(); addPart(g, GEO.cyl, MAT.npcSuit, 0.48, 1.15, 0.48, 0, 0.58, 0); addPart(g, GEO.sphere, MAT.npcHead, 0.32, 0.32, 0.32, 0, 1.32, 0); return tagGroup(g, `NPC: ${role}`); },
+      entity(name, colorHex) {
+        const g = new THREE.Group();
+        const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+        addPart(g, GEO.cyl, mat, 0.34, 1.5, 0.34, 0, 0.75, 0);
+        addPart(g, GEO.oct, mat, 0.58, 0.58, 0.58, 0, 1.68, 0);
+        return tagGroup(g, `Entidad: ${name}`);
+      },
+      door(w, h) {
+        const g = new THREE.Group();
+        addPart(g, GEO.box, MAT.door, w - 0.08, h - 0.04, 0.09, 0, (h - 0.04) / 2, 0);
+        for (const sx of [-w / 2 + 0.03, w / 2 - 0.03]) addPart(g, GEO.box, MAT.woodDark, 0.06, h, 0.14, sx, h / 2, 0);
+        return tagGroup(g, 'Puerta de conexión');
+      },
+      pillar(h = CFG.WALL_H, striped = false) {
+        const g = new THREE.Group();
+        addPart(g, GEO.box, MAT.wall, 0.64, h - 0.16, 0.64, 0, h / 2, 0);
+        addPart(g, GEO.box, MAT.pillarTrim, 0.76, 0.14, 0.76, 0, 0.07, 0);
+        if (striped) addPart(g, GEO.box, MAT.pillarBand, 0.67, 0.30, 0.67, 0, 0.90, 0);
+        return tagGroup(g, striped ? 'Columna de estacionamiento' : 'Columna de concreto');
+      },
+      stairStructure(fromFloor, toFloor, cx, cz) {
+        const isUp = toFloor > fromFloor;
+        const g = new THREE.Group();
+        const pit = new THREE.Mesh(GEO.pit, MAT.stairPit); pit.position.y = 0.02; g.add(pit);
+        for (let i = 0; i < 8; i++) {
+          const yStep = isUp ? (0.14 + i * 0.24) : (-0.04 - i * 0.18);
+          addPart(g, GEO.box, i % 2 === 0 ? MAT.concreteDark : MAT.wall, 2.5, 0.16, 0.48, 0, yStep, -1.65 + i * 0.46);
+        }
+        addPart(g, GEO.box, MAT.concreteDark, 2.8, 1.3, 0.18, 0, 0.65, -2.05);
+        addPart(g, GEO.box, isUp ? MAT.exitSignUp : MAT.exitSignDown, 0.95, 0.28, 0.08, 0, 2.25, -2.0);
+        const dirText = isUp ? `Subir al Piso ${toFloor > 0 ? '+' + toFloor : toFloor}` : `Bajar al Piso ${toFloor}`;
+        return tagGroup(g, `Escalera (CLIC) → ${dirText}`, { stairPortal: { fromFloor, toFloor, cx, cz } });
+      },
+      fixture(lightState, kind) {
+        const g = new THREE.Group();
+        addPart(g, GEO.box, MAT.fixtureFrame, 1.6, 0.07, 0.38, 0, 0.035, 0);
+        const onMat = MAT.tube[kind] || MAT.tube.on;
+        const mat = lightState === 'off' ? MAT.tube.off : onMat;
+        const t1 = addPart(g, GEO.tube, mat, 1, 1, 1, 0, 0, -0.08);
+        const t2 = addPart(g, GEO.tube, mat, 1, 1, 1, 0, 0,  0.08);
+        return { group: g, tubes: [t1, t2], onMat };
+      }
+    };
+
+    const dummy = new THREE.Object3D();
+    const chunkGroups = new Map();
+    const pickableObjects = [];
+    const lightSources = [];
+
+    function makeRng(str) {
+      let h = 2166136261 >>> 0;
+      for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return () => {
+        h += 0x6D2B79F5;
+        let t = Math.imul(h ^ (h >>> 15), 1 | h);
+        t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function pickEntityByPower(rng, powerState) {
+      const pool = ENTITY_WEIGHTS_BY_POWER[powerState] || ENTITY_WEIGHTS_BY_POWER.LIGHT_ON;
+      let r = rng();
+      for (const item of pool) { r -= item.w; if (r <= 0) return item; }
+      return pool[0];
+    }
+
+    function applyFloorAndPowerVisuals() {
+      const fp = FLOOR_PROFILES[String(state.floor)];
+      const blackout = state.powerState === 'BLACKOUT';
+      scene.background.setHex(blackout ? 0x020305 : (state.flatMode ? fp.bgFlat : fp.bgReal));
+      scene.fog = new THREE.FogExp2(blackout ? 0x020305 : fp.fogColor, blackout ? fp.fogDensity + 0.01 : fp.fogDensity);
+      MAT.floor.color.setHex(fp.floorTint);
+      MAT.wall.color.setHex(fp.wallTint);
+    }
+
+    function getWorldVertex(gx, gy, floor = state.floor) {
+      const rng = makeRng(`${state.seed}|F${floor}|V|${gx}|${gy}`);
+      return {
+        x: (gx + (rng() * 2 - 1) * CFG.MAX_WARP) * CFG.TILE,
+        z: (gy + (rng() * 2 - 1) * CFG.MAX_WARP) * CFG.TILE
+      };
+    }
+
+    function getParkingBlock(cx, cy, floor = state.floor) {
+      const fp = FLOOR_PROFILES[String(floor)];
+      const bx = Math.floor(cx / 2);
+      const by = Math.floor(cy / 2);
+      const rng = makeRng(`${state.seed}|F${floor}|P2|${bx}|${by}`);
+      if (rng() >= fp.parkingChance) return null;
+      const pairX = (bx % 2 === 0) ? bx : bx - 1;
+      const rngWide = makeRng(`${state.seed}|F${floor}|P2W|${pairX}|${by}`);
+      if (rngWide() < 0.30) return { id: `f${floor}_p2x4_${pairX}_${by}`, wide: true };
+      return { id: `f${floor}_p2x2_${bx}_${by}`, wide: false };
+    }
+
+    function getZone(cx, cy, floor = state.floor) {
+      const fp = FLOOR_PROFILES[String(floor)];
+      if (cx === 0 && cy === 0) return ZONE.CORRIDORS;
+      if (getParkingBlock(cx, cy, floor)) return ZONE.PARKING;
+      const rng = makeRng(`${state.seed}|F${floor}|Z|${cx}|${cy}`);
+      const r = rng();
+      if (r < fp.corridorCutoff) return ZONE.CORRIDORS;
+      if (r < fp.warehouseCutoff) return ZONE.WAREHOUSE;
+      return ZONE.SPLIT_3_ROOMS;
+    }
+
+    // Sistema bidireccional simétrico de escaleras: la MISMA escalera une dos pisos adyacentes
+    function getStairConnection(cx, cy, floor) {
+      const dist = Math.hypot(cx, cy);
+      if (dist < state.minExitDist) return null;
+
+      // Arista vertical entre Piso 0 y Piso +1 (mismas coordenadas y rotación en ambos pisos)
+      if (floor === 0 || floor === 1) {
+        const rUp = makeRng(`${state.seed}|STAIR_0_1|${cx}|${cy}`);
+        if (rUp() < 0.14) {
+          return {
+            targetFloor: floor === 0 ? 1 : 0,
+            lx: 4.5 + rUp() * 7.0,
+            lz: 4.5 + rUp() * 7.0,
+            rot: Math.floor(rUp() * 4) * (Math.PI / 2)
+          };
+        }
+      }
+      // Arista vertical entre Piso -1 y Piso 0
+      if (floor === -1 || floor === 0) {
+        const rDn = makeRng(`${state.seed}|STAIR_-1_0|${cx}|${cy}`);
+        if (rDn() < 0.14) {
+          return {
+            targetFloor: floor === 0 ? -1 : 0,
+            lx: 4.5 + rDn() * 7.0,
+            lz: 4.5 + rDn() * 7.0,
+            rot: Math.floor(rDn() * 4) * (Math.PI / 2)
+          };
+        }
+      }
+      return null;
+    }
+
+    function getSharedBorder(axis, bx, by, floor) {
+      const arr = new Uint8Array(CFG.CHUNK);
+      const cA = axis === 'H' ? [bx, by - 1] : [bx - 1, by];
+      const cB = [bx, by];
+      const zA = getZone(cA[0], cA[1], floor);
+      const zB = getZone(cB[0], cB[1], floor);
+
+      if (zA === ZONE.PARKING && zB === ZONE.PARKING) {
+        const pA = getParkingBlock(cA[0], cA[1], floor);
+        const pB = getParkingBlock(cB[0], cB[1], floor);
+        if (pA && pB && pA.id === pB.id) return arr;
+      }
+      if (zA === ZONE.WAREHOUSE && zB === ZONE.WAREHOUSE) return arr;
+      if (zA === ZONE.CORRIDORS && zB === ZONE.CORRIDORS) {
+        arr.fill(1);
+        for (let i = 3; i <= 5; i++) arr[i] = 0;
+        for (let i = 10; i <= 12; i++) arr[i] = 0;
+        return arr;
+      }
+      if (zA === ZONE.SPLIT_3_ROOMS || zB === ZONE.SPLIT_3_ROOMS) {
+        arr.fill(1);
+        const d1 = (Math.abs(bx * 7 + by * 13 + floor * 3 + (axis === 'H' ? 2 : 5)) % 4) + 2;
+        const d2 = (Math.abs(bx * 11 + by * 5 + floor * 7 + (axis === 'H' ? 4 : 9)) % 4) + 10;
+        arr[d1] = 2; arr[d1 + 1] = 2;
+        arr[d2] = 2; arr[d2 + 1] = 2;
+        return arr;
+      }
+      for (let i = 4; i <= 11; i++) arr[i] = 0;
+      arr[0] = arr[1] = arr[14] = arr[15] = 1;
+      return arr;
+    }
+
+    function makeInstanced(geo, mat, transforms, label, cast = true, recv = true) {
+      if (!transforms.length) return null;
+      const im = new THREE.InstancedMesh(geo, mat, transforms.length);
+      im.castShadow = cast; im.receiveShadow = recv; im.userData.label = label;
+      transforms.forEach((m, i) => im.setMatrixAt(i, m));
+      im.instanceMatrix.needsUpdate = true;
+      return im;
+    }
+
+    function pushSegmentMatrix(list, a, b, h, thick) {
+      const dx = b.x - a.x, dz = b.z - a.z;
+      dummy.position.set((a.x + b.x) / 2, h / 2, (a.z + b.z) / 2);
+      dummy.rotation.set(0, -Math.atan2(dz, dx), 0);
+      dummy.scale.set(Math.hypot(dx, dz) + thick * 0.6, h, thick);
+      dummy.updateMatrix();
+      list.push(dummy.matrix.clone());
+    }
+
+    function registerPickable(obj) {
+      if (!obj) return;
+      if (obj.isGroup) obj.traverse(c => { if (c.isMesh && c.userData.label) pickableObjects.push(c); });
+      else if (obj.userData && obj.userData.label) pickableObjects.push(obj);
+    }
+
+    function createChunk(cx, cy, floor = state.floor, isPortalPreview = false) {
+      const fp = FLOOR_PROFILES[String(floor)];
+      const key = `${floor}:${cx},${cy}`;
+      if (chunkGroups.has(key)) return chunkGroups.get(key);
+
+      const C = CFG.CHUNK, H = CFG.WALL_H;
+      const rng = makeRng(`${state.seed}|F${floor}|L1|C|${cx}|${cy}`);
+      const zone = getZone(cx, cy, floor);
+      const gx0 = cx * C, gy0 = cy * C;
+      const yOffset = (floor - state.floor) * CFG.FLOOR_STEP_Y;
+
+      const hWall = Array.from({ length: C + 1 }, () => new Uint8Array(C));
+      const vWall = Array.from({ length: C }, () => new Uint8Array(C + 1));
+      const top = getSharedBorder('H', cx, cy, floor), bottom = getSharedBorder('H', cx, cy + 1, floor);
+      const left = getSharedBorder('V', cx, cy, floor), right = getSharedBorder('V', cx + 1, cy, floor);
+      for (let i = 0; i < C; i++) { hWall[0][i] = top[i]; hWall[C][i] = bottom[i]; vWall[i][0] = left[i]; vWall[i][C] = right[i]; }
+
+      const group = new THREE.Group();
+      group.position.y = yOffset;
+      group.userData = { halos: [], lights: [], hasStair: false, isPortalPreview, floor, cx, cy };
+      const pillars = [], props = [], fixtures = [];
+
+      // Charcos
+      const puddleCount = rng() < fp.puddleProb ? (floor === -1 ? 3 : 2) : 0;
+      for (let i = 0; i < puddleCount; i++) {
+        const pd = new THREE.Mesh(GEO.puddle, MAT.puddle);
+        const sc = 0.85 + rng() * 1.1;
+        pd.scale.set(sc, 1, sc * 0.75);
+        pd.position.set(gx0 + 3 + rng() * 10, 0.02, gy0 + 3 + rng() * 10);
+        pd.userData.label = `Charco (${fp.name})`;
+        group.add(pd); registerPickable(pd);
+      }
+
+      if (zone === ZONE.PARKING) {
+        const blk = getParkingBlock(cx, cy, floor);
+        for (const px of [4, 12]) for (const pz of [4, 12]) pillars.push({ x: px, y: pz, striped: true });
+        for (const sx of [2.5, 5.8, 9.1, 12.4]) {
+          addPart(group, GEO.box, MAT.parkStripe, 0.14, 0.02, 4.0, gx0 + sx, 0.02, gy0 + 3.2);
+          addPart(group, GEO.box, MAT.parkStripe, 0.14, 0.02, 4.0, gx0 + sx, 0.02, gy0 + 12.8);
+        }
+        for (let lx = 2; lx <= 14; lx += 4) addPart(group, GEO.box, MAT.driveArrow, 2.2, 0.02, 0.18, gx0 + lx, 0.022, gy0 + 8.0);
+        for (const cx2 of [4.15, 7.45, 10.75]) {
+          if (rng() < 0.6) props.push({ x: cx2, y: 1.5, kind: 'curb' });
+          if (rng() < 0.6) props.push({ x: cx2, y: 14.5, kind: 'curb' });
+        }
+        if (blk && blk.wide && rng() < 0.35) props.push({ x: 8, y: 8, kind: 'pallet' });
+      } else if (zone === ZONE.CORRIDORS) {
+        for (const r of [4, 12]) for (let x = 0; x < C; x++) if (x !== 3 && x !== 4 && x !== 11 && x !== 12) hWall[r][x] = 1;
+        for (const c of [4, 12]) for (let y = 0; y < C; y++) if (y !== 3 && y !== 4 && y !== 11 && y !== 12) vWall[y][c] = 1;
+        pillars.push({ x: 7.5, y: 7.5, striped: false });
+        if (rng() < 0.45) props.push({ x: 2.2, y: 8.0, kind: 'crate' });
+      } else if (zone === ZONE.WAREHOUSE) {
+        for (const px of [3, 13]) for (const pz of [3, 13]) pillars.push({ x: px, y: pz, striped: false });
+        props.push({ x: 5.5, y: 5.0, kind: 'rack' }, { x: 10.5, y: 11.0, kind: 'rack' }, { x: 8.0, y: 8.0, kind: 'pallet' });
+        if (floor === 1 && rng() < 0.6) props.push({ x: 5.5, y: 11.0, kind: 'rack' });
+      } else if (zone === ZONE.SPLIT_3_ROOMS) {
+        const mainSplit = 9 + Math.floor(rng() * 2);
+        const subSplit = 6 + Math.floor(rng() * 3);
+        const orient = rng() < 0.5;
+        const rooms = orient
+          ? [
+              { cx: mainSplit * 0.5, cz: 8, kind: 'rack' },
+              { cx: mainSplit + (C - mainSplit) * 0.5, cz: subSplit * 0.5, kind: 'desk' },
+              { cx: mainSplit + (C - mainSplit) * 0.5, cz: subSplit + (C - subSplit) * 0.5, kind: 'gurney' }
+            ]
+          : [
+              { cx: 8, cz: mainSplit * 0.5, kind: 'pallet' },
+              { cx: subSplit * 0.5, cz: mainSplit + (C - mainSplit) * 0.5, kind: 'crate' },
+              { cx: subSplit + (C - subSplit) * 0.5, cz: mainSplit + (C - subSplit) * 0.5, kind: 'chair' }
+            ];
+        if (orient) {
+          for (let y = 0; y < C; y++) vWall[y][mainSplit] = 1;
+          vWall[3][mainSplit] = 2; vWall[12][mainSplit] = 2;
+          for (let x = mainSplit; x < C; x++) hWall[subSplit][x] = 1;
+          hWall[subSplit][mainSplit + 2] = 2;
+        } else {
+          for (let x = 0; x < C; x++) hWall[mainSplit][x] = 1;
+          hWall[mainSplit][3] = 2; hWall[mainSplit][12] = 2;
+          for (let y = mainSplit; y < C; y++) vWall[y][subSplit] = 1;
+          vWall[mainSplit + 2][subSplit] = 2;
+        }
+        let hasSettlement = false;
+        const settlementProb = floor === 1 ? 0.065 : floor === 0 ? 0.045 : 0.020;
+        for (const r of rooms) {
+          props.push({ x: r.cx, y: r.cz, kind: r.kind });
+          if (!hasSettlement && rng() < settlementProb) {
+            hasSettlement = true;
+            const bc = PROPS.beacon(); bc.position.set(gx0 + r.cx - 1.1, 0, gy0 + r.cz); group.add(bc); registerPickable(bc);
+            const cot = PROPS.cot(); cot.position.set(gx0 + r.cx + 1.1, 0, gy0 + r.cz - 0.8); group.add(cot); registerPickable(cot);
+            const npc = PROPS.npc('Comerciante'); npc.position.set(gx0 + r.cx, 0, gy0 + r.cz + 0.9); group.add(npc); registerPickable(npc);
+            fixtures.push({ x: r.cx, y: r.cz, color: 0xffdf9e, intensity: 18, dist: 12, state: 'on', kind: 'warm' });
+          }
+        }
+      }
+
+      // Escalera bidireccional determinista (conecta exactamente el mismo (cx, cy) entre pisos)
+      const stairConn = getStairConnection(cx, cy, floor);
+      if (stairConn) {
+        const st = PROPS.stairStructure(floor, stairConn.targetFloor, cx, cy);
+        st.position.set(gx0 + stairConn.lx, 0, gy0 + stairConn.lz);
+        st.rotation.y = stairConn.rot;
+        group.add(st); registerPickable(st);
+        group.userData.hasStair = true;
+        group.userData.stairTarget = stairConn.targetFloor;
+      }
+
+      if (!isPortalPreview && (zone !== ZONE.SPLIT_3_ROOMS || !group.userData.lights.length)) {
+        const baseChance = state.powerState === 'BLACKOUT' ? 0.58 : state.powerState === 'FLICKER' ? 0.32 : 0.14;
+        if (rng() < Math.min(0.88, baseChance * fp.entityMult)) {
+          const ent = pickEntityByPower(rng, state.powerState);
+          const em = PROPS.entity(ent.id, ent.color);
+          em.position.set(gx0 + 4 + rng() * 8, 0, gy0 + 4 + rng() * 8);
+          group.add(em); registerPickable(em);
+        }
+      }
+
+      for (const gy of [4, 12]) for (const gx of [4, 12]) {
+        const r = rng();
+        const st = state.powerState === 'BLACKOUT' ? 'off'
+          : state.powerState === 'FLICKER' ? (r < 0.72 ? 'flicker' : 'off')
+          : (floor === -1 && r < 0.38 ? 'flicker' : r < 0.18 ? 'flicker' : 'on');
+        fixtures.push({ x: gx, y: gy, color: floor === -1 ? 0xb5d3eb : 0xdcebf7, intensity: 14, dist: 13, state: st, kind: 'cold' });
+      }
+
+      const floorGeo = new THREE.BufferGeometry();
+      const pos = new Float32Array(C * C * 18), uvs = new Float32Array(C * C * 12);
+      let pi = 0, ui = 0;
+      for (let y = 0; y < C; y++) for (let x = 0; x < C; x++) {
+        const a = getWorldVertex(gx0 + x, gy0 + y, floor), b = getWorldVertex(gx0 + x + 1, gy0 + y, floor);
+        const c = getWorldVertex(gx0 + x + 1, gy0 + y + 1, floor), d = getWorldVertex(gx0 + x, gy0 + y + 1, floor);
+        pos.set([a.x,0,a.z, c.x,0,c.z, b.x,0,b.z, a.x,0,a.z, d.x,0,d.z, c.x,0,c.z], pi); pi += 18;
+        uvs.set([0,0, 1,1, 1,0, 0,0, 0,1, 1,1], ui); ui += 12;
+      }
+      floorGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      floorGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      floorGeo.computeVertexNormals();
+      const floorMesh = new THREE.Mesh(floorGeo, MAT.floor);
+      floorMesh.receiveShadow = true;
+      floorMesh.userData.label = `${isPortalPreview ? '[PREVIEW VINCULADO] ' : ''}${fp.name} — ${ZONE_NAMES[zone]} (${cx}, ${cy})`;
+      group.add(floorMesh); registerPickable(floorMesh);
+
+      const wallList = [];
+      const handleSeg = (t, a, b) => {
+        if (t === 0) return;
+        if (t !== 2) { pushSegmentMatrix(wallList, a, b, H, CFG.WALL_T); return; }
+        const dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz), ang = -Math.atan2(dz, dx);
+        const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, dw = Math.min(CFG.DOOR_W, len);
+        const dObj = PROPS.door(dw, CFG.DOOR_H); dObj.position.set(mx, 0, mz); dObj.rotation.y = ang;
+        group.add(dObj); registerPickable(dObj);
+        const lh = H - CFG.DOOR_H;
+        if (lh > 0.05) { dummy.position.set(mx, CFG.DOOR_H + lh / 2, mz); dummy.rotation.set(0, ang, 0); dummy.scale.set(len + CFG.WALL_T * 0.6, lh, CFG.WALL_T); dummy.updateMatrix(); wallList.push(dummy.matrix.clone()); }
+      };
+      for (let y = 0; y <= C; y++) for (let x = 0; x < C; x++) handleSeg(hWall[y][x], getWorldVertex(gx0 + x, gy0 + y, floor), getWorldVertex(gx0 + x + 1, gy0 + y, floor));
+      for (let y = 0; y < C; y++) for (let x = 0; x <= C; x++) handleSeg(vWall[y][x], getWorldVertex(gx0 + x, gy0 + y, floor), getWorldVertex(gx0 + x, gy0 + y + 1, floor));
+
+      for (const p of pillars) { const v = getWorldVertex(gx0 + p.x + 0.5, gy0 + p.y + 0.5, floor); const col = PROPS.pillar(H, p.striped); col.position.set(v.x, 0, v.z); group.add(col); registerPickable(col); }
+      for (const p of props) {
+        const obj = p.kind === 'barricade' ? PROPS.barricade(p.w) : PROPS[p.kind]();
+        const v = getWorldVertex(gx0 + p.x, gy0 + p.y, floor);
+        obj.position.set(v.x, 0, v.z); obj.rotation.y = p.rotY || 0; group.add(obj); registerPickable(obj);
+      }
+      for (const f of fixtures) {
+        const v = getWorldVertex(gx0 + f.x, gy0 + f.y), yPos = H + 0.05;
+        const fx = PROPS.fixture(f.state, f.kind); fx.group.position.set(v.x, yPos, v.z); group.add(fx.group); registerPickable(fx.group);
+        if (f.state !== 'off') {
+          const halo = new THREE.Mesh(GEO.halo, MAT.halo[f.kind] || MAT.halo.cold);
+          halo.position.set(v.x, 0.03, v.z); halo.visible = state.flatMode; group.add(halo); group.userData.halos.push(halo);
+          const src = { x: v.x, y: yOffset + yPos - 0.14, z: v.z, color: f.color, intensity: f.intensity, dist: f.dist, flicker: f.state === 'flicker', phase: rng() * 100, tubes: fx.tubes, onMat: fx.onMat };
+          lightSources.push(src); group.userData.lights.push(src);
+        }
+      }
+
+      const imWall = makeInstanced(GEO.box, MAT.wall, wallList, `Muro (${ZONE_NAMES[zone]})`);
+      if (imWall) { group.add(imWall); registerPickable(imWall); }
+
+      const border = new THREE.LineSegments(GEO.chunkEdge, isPortalPreview ? MAT.portalEdge : MAT.chunkEdge);
+      border.position.set(gx0 + C / 2, 0.04, gy0 + C / 2);
+      border.visible = isPortalPreview ? true : document.getElementById('showChunks').checked;
+      border.userData.isBorder = !isPortalPreview;
+      group.add(border);
+
+      if (MAT.highlight[zone]) {
+        const hl = new THREE.Mesh(GEO.highlight, MAT.highlight[zone]);
+        hl.position.set(gx0 + C / 2, 0.025, gy0 + C / 2);
+        hl.visible = document.getElementById('showHighlights').checked;
+        hl.userData.isHighlight = true; group.add(hl);
+      }
+
+      scene.add(group); chunkGroups.set(key, group); return group;
+    }
+
+    function disposeGroup(g) {
+      g.traverse(o => { const i = pickableObjects.indexOf(o); if (i !== -1) pickableObjects.splice(i, 1); if (o.geometry && !SHARED_GEOS.has(o.geometry)) o.geometry.dispose(); });
+      if (g.userData.lights) for (const s of g.userData.lights) { const i = lightSources.indexOf(s); if (i !== -1) lightSources.splice(i, 1); }
+    }
+
+    function updateVisibleChunks() {
+      const fp = FLOOR_PROFILES[String(state.floor)];
+      const C = CFG.CHUNK * CFG.TILE;
+      const cx = Math.floor(controls.target.x / C), cz = Math.floor(controls.target.z / C);
+      const needed = new Set();
+
+      // 1. Carga los chunks del piso activo (radio alrededor de la cámara)
+      for (let dz = -state.loadRadius; dz <= state.loadRadius; dz++) {
+        for (let dx = -state.loadRadius; dx <= state.loadRadius; dx++) {
+          const ncx = cx + dx, ncz = cz + dz;
+          const k = `${state.floor}:${ncx},${ncz}`;
+          needed.add(k);
+          createChunk(ncx, ncz, state.floor, false);
+
+          // 2. Si este chunk tiene escalera, precarga SOLO ese único chunk superior/inferior conectado
+          if (state.showPortalChunk) {
+            const sc = getStairConnection(ncx, ncz, state.floor);
+            if (sc) {
+              const pk = `${sc.targetFloor}:${ncx},${ncz}`;
+              needed.add(pk);
+              createChunk(ncx, ncz, sc.targetFloor, true);
+            }
+          }
+        }
+      }
+
+      // 3. Mantiene cargado el chunk del piso por donde ingresaste al subir/bajar
+      if (state.showPortalChunk && state.lastEntryPortal && state.lastEntryPortal.floor !== state.floor) {
+        const ep = state.lastEntryPortal;
+        const ek = `${ep.floor}:${ep.cx},${ep.cz}`;
+        needed.add(ek);
+        createChunk(ep.cx, ep.cz, ep.floor, true);
+      }
+
+      for (const [k, g] of chunkGroups) {
+        if (!needed.has(k)) { scene.remove(g); disposeGroup(g); chunkGroups.delete(k); }
+      }
+
+      sun.position.set(controls.target.x + 45, 75, controls.target.z + 35);
+      sun.target.position.copy(controls.target);
+      const previewCount = Array.from(chunkGroups.values()).filter(g => g.userData.isPortalPreview).length;
+      infoEl.textContent = `Nivel 1 | ${fp.name} | Chunk (${cx}, ${cz}) | Activos: ${chunkGroups.size - previewCount} | Previews otro piso: ${previewCount} | Apagón: ${state.powerState}`;
+    }
+
+    function travelByStair(fromFloor, toFloor, cx, cz) {
+      state.lastEntryPortal = { floor: fromFloor, cx, cz };
+      state.floor = toFloor;
+      document.querySelectorAll('.floor-btn').forEach(b => b.classList.toggle('active', parseInt(b.dataset.floor, 10) === toFloor));
+      const tx = cx * CFG.CHUNK + 8, tz = cz * CFG.CHUNK + 8;
+      controls.target.set(tx, 0, tz);
+      camera.position.set(tx + 44, 46, tz + 44);
+      controls.update();
+      clearWorld();
+    }
+
+    function updateLightPool(sec) {
+      if (state.flatMode) { for (const pl of lightPool) pl.visible = false; return; }
+      const tx = controls.target.x, tz = controls.target.z;
+      lightSources.sort((a, b) => ((a.x - tx) ** 2 + (a.z - tz) ** 2) - ((b.x - tx) ** 2 + (b.z - tz) ** 2));
+      for (let i = 0; i < lightPool.length; i++) {
+        const pl = lightPool[i], src = lightSources[i];
+        if (!src) { pl.visible = false; continue; }
+        const on = src.flicker ? (Math.sin(sec * 18 + src.phase) * Math.sin(sec * 4.3 + src.phase * 2)) > -0.55 : true;
+        pl.visible = true; pl.position.set(src.x, src.y, src.z); pl.color.setHex(src.color);
+        pl.intensity = on ? src.intensity : src.intensity * 0.08; pl.distance = src.dist;
+      }
+    }
+
+    const clearWorld = () => {
+      for (const g of chunkGroups.values()) { scene.remove(g); disposeGroup(g); }
+      chunkGroups.clear();
+      applyFloorAndPowerVisuals();
+      updateVisibleChunks();
+    };
+
+    document.querySelectorAll('.floor-btn').forEach(btn => {
+      btn.onclick = () => {
+        const nextF = parseInt(btn.dataset.floor, 10);
+        if (nextF === state.floor) return;
+        const cx = Math.floor(controls.target.x / CFG.CHUNK);
+        const cz = Math.floor(controls.target.z / CFG.CHUNK);
+        state.lastEntryPortal = { floor: state.floor, cx, cz };
+        state.floor = nextF;
+        document.querySelectorAll('.floor-btn').forEach(b => b.classList.toggle('active', b === btn));
+        clearWorld();
+      };
+    });
+
+    document.getElementById('powerBtn').onclick = (e) => {
+      const idx = POWER_STATES.indexOf(state.powerState);
+      state.powerState = POWER_STATES[(idx + 1) % POWER_STATES.length];
+      e.target.textContent = `Apagón: ${state.powerState}`;
+      e.target.classList.toggle('warn', state.powerState === 'BLACKOUT');
+      clearWorld();
+    };
+    document.getElementById('flatBtn').onclick = (e) => {
+      state.flatMode = !state.flatMode; e.target.classList.toggle('active', state.flatMode);
+      e.target.textContent = state.flatMode ? 'Modo sin luz real (ON)' : 'Ver luz real';
+      hemi.visible = sun.visible = renderer.shadowMap.enabled = state.flatMode;
+      ambientReal.intensity = state.flatMode ? 0.0 : parseFloat(document.getElementById('ambSlider').value);
+      for (const g of chunkGroups.values()) for (const h of g.userData.halos) h.visible = state.flatMode;
+      applyFloorAndPowerVisuals(); updateVisibleChunks();
+    };
+    document.getElementById('applyBtn').onclick = () => { state.seed = document.getElementById('seed').value || '0'; state.minExitDist = Math.max(1, parseInt(document.getElementById('exitDist').value, 10) || 2); state.lastEntryPortal = null; clearWorld(); };
+    document.getElementById('exitDist').onchange = () => { state.minExitDist = Math.max(1, parseInt(document.getElementById('exitDist').value, 10) || 2); clearWorld(); };
+    document.getElementById('randBtn').onclick = () => { state.seed = 'n1-' + Math.floor(Math.random() * 99999); document.getElementById('seed').value = state.seed; state.lastEntryPortal = null; clearWorld(); };
+    document.getElementById('centerBtn').onclick = () => { controls.target.set(8, 0, 8); camera.position.set(52, 46, 52); controls.update(); updateVisibleChunks(); };
+    document.getElementById('tpExitBtn').onclick = () => {
+      const sR = Math.max(1, Math.floor(state.minExitDist));
+      for (let r = sR; r <= sR + 20; r++) {
+        for (let cx = -r; cx <= r; cx++) for (let cz = -r; cz <= r; cz++) {
+          if (Math.abs(cx) !== r && Math.abs(cz) !== r) continue;
+          if (getStairConnection(cx, cz, state.floor)) {
+            const tx = cx * CFG.CHUNK + 8, tz = cz * CFG.CHUNK + 8;
+            controls.target.set(tx, 0, tz); camera.position.set(tx + 44, 46, tz + 44); controls.update(); updateVisibleChunks(); return;
+          }
+        }
+      }
+    };
+    document.getElementById('radiusSel').onchange = e => {
+      state.loadRadius = parseInt(e.target.value, 10); frustumSize = state.loadRadius === 2 ? 56 : 42;
+      const a = window.innerWidth / window.innerHeight; camera.left = -frustumSize * a / 2; camera.right = frustumSize * a / 2; camera.top = frustumSize / 2; camera.bottom = -frustumSize / 2;
+      camera.updateProjectionMatrix(); updateVisibleChunks();
+    };
+    document.getElementById('ambSlider').oninput = e => { if (!state.flatMode) ambientReal.intensity = parseFloat(e.target.value); };
+    document.getElementById('showChunks').onchange = e => { for (const g of chunkGroups.values()) g.traverse(o => { if (o.userData.isBorder) o.visible = e.target.checked; }); };
+    document.getElementById('showHighlights').onchange = e => { for (const g of chunkGroups.values()) g.traverse(o => { if (o.userData.isHighlight) o.visible = e.target.checked; }); };
+    document.getElementById('showPortalChunk').onchange = e => { state.showPortalChunk = e.target.checked; updateVisibleChunks(); };
+
+    const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2(-999, -999);
+    let pointerDirty = false, mx = 0, my = 0;
+    canvas.addEventListener('pointermove', e => { const r = canvas.getBoundingClientRect(); pointer.x = ((e.clientX - r.left) / r.width) * 2 - 1; pointer.y = -((e.clientY - r.top) / r.height) * 2 + 1; mx = e.clientX; my = e.clientY; pointerDirty = true; });
+    canvas.addEventListener('pointerleave', () => { pointer.set(-999, -999); tooltip.style.display = 'none'; pointerDirty = false; });
+    canvas.addEventListener('click', (e) => {
+      const r = canvas.getBoundingClientRect();
+      const clickPtr = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      raycaster.setFromCamera(clickPtr, camera);
+      const hits = raycaster.intersectObjects(pickableObjects, false);
+      if (hits.length && hits[0].object.userData.stairPortal) {
+        const sp = hits[0].object.userData.stairPortal;
+        travelByStair(sp.fromFloor, sp.toFloor, sp.cx, sp.cz);
+      }
+    });
+
+    const keys = {};
+    window.addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+    window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+    window.addEventListener('resize', () => {
+      const a = window.innerWidth / window.innerHeight; camera.left = -frustumSize * a / 2; camera.right = frustumSize * a / 2; camera.top = frustumSize / 2; camera.bottom = -frustumSize / 2;
+      camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    applyFloorAndPowerVisuals(); updateVisibleChunks();
+    const fwd = new THREE.Vector3(), rgt = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    let lastChunkCheck = 0;
+
+    function animate(t) {
+      requestAnimationFrame(animate);
+      camera.getWorldDirection(fwd); fwd.y = 0; fwd.normalize(); rgt.crossVectors(fwd, up).normalize();
+      const spd = 0.48;
+      if (keys['w'] || keys['arrowup'])    { controls.target.addScaledVector(fwd, spd);  camera.position.addScaledVector(fwd, spd); }
+      if (keys['s'] || keys['arrowdown'])  { controls.target.addScaledVector(fwd, -spd); camera.position.addScaledVector(fwd, -spd); }
+      if (keys['a'] || keys['arrowleft'])  { controls.target.addScaledVector(rgt, -spd); camera.position.addScaledVector(rgt, -spd); }
+      if (keys['d'] || keys['arrowright']) { controls.target.addScaledVector(rgt, spd);  camera.position.addScaledVector(rgt, spd); }
+      if (t - lastChunkCheck > 220) { updateVisibleChunks(); lastChunkCheck = t; }
+      updateLightPool(t * 0.001);
+      if (pointerDirty) {
+        pointerDirty = false; raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster.intersectObjects(pickableObjects, false);
+        if (hits.length && hits[0].object.userData.label) { tooltip.textContent = hits[0].object.userData.label; tooltip.style.left = (mx + 14) + 'px'; tooltip.style.top = (my + 14) + 'px'; tooltip.style.display = 'block'; }
+        else tooltip.style.display = 'none';
+      }
+      controls.update(); renderer.render(scene, camera);
+    }
+    animate(0);
+  </script>
+</body>
+</html>

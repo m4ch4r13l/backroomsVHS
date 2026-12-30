@@ -6,6 +6,7 @@ import com.backrooms.vhs.world.Chunk
 import com.backrooms.vhs.world.ChunkManager
 import com.backrooms.vhs.world.Direction
 import com.backrooms.vhs.world.DoorInstance
+import com.backrooms.vhs.world.Level1EntityKind
 import com.backrooms.vhs.world.PropType
 import com.backrooms.vhs.world.WallType
 import com.backrooms.vhs.world.WorldProp
@@ -43,6 +44,8 @@ class EntityAI {
     var yawRad: Float = 0f
     var behavior: EntityBehavior = EntityBehavior.PATROL
     var blindedTimer: Float = 0f
+    @Volatile
+    var level1Kind: Level1EntityKind? = null
 
     // Telemetry exposed to EntityAnimator
     var currentSpeed: Float = 0f
@@ -197,15 +200,18 @@ class EntityAI {
             stateTimer = 0f
         }
 
-        // Real detection range accounting for flashlight, sprint, dark zones, crouching & hiding
-        val detectRange = when {
+        // Real detection range accounting for flashlight, sprint, dark zones, crouching, hiding & Level 1 entity kind
+        val l1Kind = level1Kind
+        val visionMult = if (l1Kind != null) (l1Kind.visionRange / 16.5f) else 1.0f
+        val baseDetect = when {
             player.isHidden && !player.flashlightOn -> 0.75f
             player.flashlightOn -> 20.0f
             player.isSprinting -> 16.0f
-            playerInDark -> 3.0f
+            playerInDark -> if (l1Kind == Level1EntityKind.SMILER) 12.5f else 3.0f
             player.isCrouching -> 4.6f
             else -> 9.5f
         }
+        val detectRange = if (player.isHidden && !player.flashlightOn) baseDetect else baseDetect * visionMult
 
         // Directional awareness: wider FOV when actively searching/chasing or when player uses light/sprints
         val angleToPlayer = atan2(dx, dz)
@@ -338,10 +344,11 @@ class EntityAI {
                     pickNewPatrolPoint(player.x, player.z, chunkManager)
                     repathTimer = 0f
                 }
+                val speedMult = level1Kind?.speedMult ?: 1.0f
                 followPathTo(
                     goalX = patrolTargetX,
                     goalZ = patrolTargetZ,
-                    speed = 1.25f,
+                    speed = 1.25f * speedMult,
                     dt = dt,
                     allowBreakDoors = false,
                     allowSafeRooms = false,
@@ -355,10 +362,11 @@ class EntityAI {
 
             EntityBehavior.INVESTIGATE -> {
                 doorBreakProgress = 0f
+                val speedMult = level1Kind?.speedMult ?: 1.0f
                 followPathTo(
                     goalX = investigateX,
                     goalZ = investigateZ,
-                    speed = 1.95f,
+                    speed = 1.95f * speedMult,
                     dt = dt,
                     allowBreakDoors = true,
                     allowSafeRooms = false,
@@ -372,13 +380,14 @@ class EntityAI {
 
             EntityBehavior.CHASE -> {
                 doorBreakProgress = 0f
+                val speedMult = level1Kind?.speedMult ?: 1.0f
                 val gx = if (canSeePlayer) player.x else if (hasLastKnownPos) lastKnownX else player.x
                 val gz = if (canSeePlayer) player.z else if (hasLastKnownPos) lastKnownZ else player.z
                 val allowSafe = playerInSafe && dist < 5.5f && canSeePlayer
                 followPathTo(
                     goalX = gx,
                     goalZ = gz,
-                    speed = if (canSeePlayer) 2.75f else 2.35f,
+                    speed = (if (canSeePlayer) 2.75f else 2.35f) * speedMult,
                     dt = dt,
                     allowBreakDoors = true,
                     allowSafeRooms = allowSafe,

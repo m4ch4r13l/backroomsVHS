@@ -194,6 +194,10 @@ class ProximityVoiceManager(
         var hpPrevX = 0f
         var hpPrevY = 0f
         var lpPrevY = 0f
+        // Per-speaker concrete room echo line (220 ms @ 16 kHz) used strictly for proximity chat (NOT radio)
+        val echoBuf = FloatArray(3520)
+        var echoCursor = 0
+        var echoLp = 0f
         val dedupRing = Array(DEDUP_RING_SIZE) { DedupEntry() }
         var dedupCursor = 0
         @Volatile var lastActiveMs = 0L
@@ -786,13 +790,34 @@ class ProximityVoiceManager(
             val leftVol = gain * ((1f - panDot * 0.40f).coerceIn(0.50f, 1.0f))
             val rightVol = gain * ((1f + panDot * 0.40f).coerceIn(0.50f, 1.0f))
             val pGain = voicePlaybackGain.coerceIn(1.0f, 6.0f)
+            // Moderate distance-scaled concrete echo: subtle close up (0.14), richer across the hall (0.40)
+            val echoDistT = ((dist - 2.0f) / (MAX_HEAR_DIST - 2.0f)).coerceIn(0f, 1f)
+            val echoWet = 0.14f + echoDistT * 0.26f
+            val eBuf = q.echoBuf
+            val eLen = eBuf.size
+            val tap1 = 1152 // ~72 ms early wall reflection
+            val tap2 = 2048 // ~128 ms mid concrete reflection
+            val tap3 = 2912 // ~182 ms trailing slapback
 
             for (i in 0 until FRAME_SAMPLES) {
                 val raw = frame.samples[i] / 32768f
                 val boosted = raw * pGain
-                val clean = (boosted / (1f + abs(boosted) * 0.50f)).coerceIn(-0.98f, 0.98f)
-                mixLeft[i] += clean * leftVol
-                mixRight[i] += clean * rightVol
+                val dry = (boosted / (1f + abs(boosted) * 0.50f)).coerceIn(-0.98f, 0.98f)
+
+                val cur = q.echoCursor
+                var i1 = cur - tap1; if (i1 < 0) i1 += eLen
+                var i2 = cur - tap2; if (i2 < 0) i2 += eLen
+                var i3 = cur - tap3; if (i3 < 0) i3 += eLen
+
+                val rawEcho = eBuf[i1] * 0.52f + eBuf[i2] * 0.31f + eBuf[i3] * 0.18f
+                // Soft low-pass damping simulating matte concrete wall absorption
+                q.echoLp = q.echoLp * 0.52f + rawEcho * 0.48f
+                eBuf[cur] = (dry + q.echoLp * 0.24f).coerceIn(-0.98f, 0.98f)
+                q.echoCursor = (cur + 1) % eLen
+
+                val withEcho = (dry * (1f - echoWet * 0.18f) + q.echoLp * echoWet).coerceIn(-0.98f, 0.98f)
+                mixLeft[i] += withEcho * leftVol
+                mixRight[i] += withEcho * rightVol
             }
         }
     }

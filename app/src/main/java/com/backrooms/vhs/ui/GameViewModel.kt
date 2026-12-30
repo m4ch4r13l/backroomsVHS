@@ -98,6 +98,15 @@ val PLACEABLE_ITEMS: List<ItemType> = listOf(
     ItemType.MAP_BEACON
 )
 
+data class NpcDialogState(
+    val npcId: String,
+    val role: String,
+    val dialogue: String,
+    val stairHint: String,
+    val canClaimSupplies: Boolean,
+    val cooldownText: String = ""
+)
+
 data class GameUiState(
     val mode: GameScreenMode = GameScreenMode.TITLE,
     val previousMode: GameScreenMode = GameScreenMode.TITLE,
@@ -125,7 +134,8 @@ data class GameUiState(
     val multiplayer: MultiplayerUiSnapshot = MultiplayerUiSnapshot(),
     val account: AccountSession = AccountSession(),
     val isCloudOnlineMode: Boolean = false,
-    val cloudBackendLabel: String = "Respaldo Local"
+    val cloudBackendLabel: String = "Respaldo Local",
+    val npcDialog: NpcDialogState? = null
 )
 
 class GameViewModel(application: Application) : AndroidViewModel(application), GameRenderCallbacks {
@@ -174,6 +184,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     private var cloudLastChunkX: Int = Int.MIN_VALUE
     @Volatile
     private var cloudLastChunkZ: Int = Int.MIN_VALUE
+    private val npcCooldowns = ConcurrentHashMap<String, Long>()
 
     val multiplayer: MultiplayerSessionManager = MultiplayerSessionManager(
         context = application,
@@ -1869,6 +1880,104 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         clearToastAfterDelay()
     }
 
+    override fun onInteractNpc(npc: com.backrooms.vhs.world.Level1Npc) {
+        val now = System.currentTimeMillis()
+        val readyAt = npcCooldowns[npc.id] ?: 0L
+        val remainingSec = ((readyAt - now) / 1000L).toInt().coerceAtLeast(0)
+        val canClaim = remainingSec == 0
+
+        val nearestStair = chunkManager.findNearestLevel1Stair(npc.floor, npc.x, npc.z)
+        val stairHint = if (nearestStair != null) {
+            val npcCx = Chunk.worldToChunkCoord(npc.x)
+            val npcCz = Chunk.worldToChunkCoord(npc.z)
+            val dx = nearestStair.chunkX - npcCx
+            val dz = nearestStair.chunkZ - npcCz
+            val chunkDist = kotlin.math.hypot(dx.toDouble(), dz.toDouble()).toInt()
+            val dir = when {
+                chunkDist == 0 -> "en este mismo sector"
+                else -> {
+                    val ns = when {
+                        dz < -0.5 -> "Norte"
+                        dz > 0.5 -> "Sur"
+                        else -> ""
+                    }
+                    val ew = when {
+                        dx > 0.5 -> "Este"
+                        dx < -0.5 -> "Oeste"
+                        else -> ""
+                    }
+                    val combined = if (ns.isNotEmpty() && ew.isNotEmpty()) "$ns-$ew" else ns + ew
+                    "al $combined (~$chunkDist chunks)"
+                }
+            }
+            val targetFloorLabel = if (nearestStair.toFloor > 0) "+${nearestStair.toFloor}" else "${nearestStair.toFloor}"
+            val verb = if (nearestStair.isUp) "sube" else "baja"
+            "Escalera $verb al Piso $targetFloorLabel $dir."
+        } else {
+            "No detecto escaleras activas cerca de este piso."
+        }
+
+        val dialogue = when {
+            npc.role.contains("Comerciante", ignoreCase = true) ->
+                "Mantente cerca de las balizas cálidas. Si se corta la luz, no mires a los Smilers."
+            else ->
+                "Este refugio es estable por ahora. Te marco la salida vertical más cercana si necesitas moverte."
+        }
+
+        _uiState.update {
+            it.copy(
+                npcDialog = NpcDialogState(
+                    npcId = npc.id,
+                    role = npc.role,
+                    dialogue = dialogue,
+                    stairHint = stairHint,
+                    canClaimSupplies = canClaim,
+                    cooldownText = if (canClaim) "" else "ESPERA ${remainingSec}s"
+                )
+            )
+        }
+    }
+
+    fun claimNpcSupplies() {
+        val dialog = _uiState.value.npcDialog ?: return
+        if (!dialog.canClaimSupplies) return
+        val now = System.currentTimeMillis()
+        npcCooldowns[dialog.npcId] = now + 90_000L
+        renderer.pendingAlmondWaterHeal = true
+        renderer.pendingBandageHeal = true
+        _uiState.update { state ->
+            val inv = state.inventory
+                .addItem(ItemType.ALMOND_WATER, 1)
+                .addItem(ItemType.BANDAGE, 1)
+            state.copy(
+                inventory = inv,
+                hasUnsavedChanges = true,
+                npcDialog = dialog.copy(canClaimSupplies = false, cooldownText = "ESPERA 90s")
+            )
+        }
+        syncLocalHeldItem()
+        audioEngine.triggerCraftSound()
+        showToast("Curado + 1 Agua de Almendras + 1 Venda")
+    }
+
+    fun dismissNpcDialog() {
+        _uiState.update { it.copy(npcDialog = null) }
+    }
+
+    fun switchLevelFloor(level: LevelType, floor: Int) {
+        _uiState.update { it.copy(npcDialog = null) }
+        renderer.requestSwitchLevelFloor = Pair(level, floor)
+    }
+
+    fun teleportToNearestStair() {
+        _uiState.update { it.copy(npcDialog = null) }
+        renderer.requestTeleportToNearestStair = true
+    }
+
+    fun cycleLevel1PowerState() {
+        renderer.requestCyclePowerState = true
+    }
+
     override fun onToast(message: String) {
         showToast(message)
     }
@@ -1901,6 +2010,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     override fun onLevelChanged(level: LevelType) {
         buildMode.exit()
+        _uiState.update { it.copy(npcDialog = null) }
         lastObservedMapVersion = -1
         lastObservedLevel = level
         refreshMapSnapshot(level)

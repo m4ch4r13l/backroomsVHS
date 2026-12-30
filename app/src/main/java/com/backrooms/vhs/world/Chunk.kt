@@ -22,7 +22,21 @@ enum class MaterialId(val id: Int) {
     CARDBOARD(18),
     TOOLBOX_RED(19),
     HAZMAT_SUIT(20),
-    HAZMAT_DARK(21)
+    HAZMAT_DARK(21),
+    CONCRETE_DARK(22),
+    CONCRETE_UPPER(23),
+    FLOOR_L1_DARK(24),
+    FLOOR_L1_MAIN(25),
+    FLOOR_L1_UPPER(26),
+    PUDDLE(27),
+    PARK_STRIPE(28),
+    DRIVE_ARROW(29),
+    CRATE_BLUE(30),
+    STAIR_SIGN_UP(31),
+    STAIR_SIGN_DOWN(32),
+    NPC_SUIT(33),
+    NPC_SKIN(34),
+    STAIR_PIT(35)
 }
 
 data class LampNode(
@@ -192,6 +206,17 @@ class Chunk(
     val fixtures: MutableList<CeilingFixture> = ArrayList(12)
     val decoProps: MutableList<DecoProp> = ArrayList(48)
     val debrisItems: MutableList<DebrisItem> = ArrayList(64)
+
+    // Level 1 multi-floor geometry, bidirectional stairs, settlement NPC, and entity spawn info
+    var floor: Int = 0
+    var isPortalPreview: Boolean = false
+    var useLevel1Geometry: Boolean = false
+    var level1Zone: Level1Zone? = null
+    var level1FloorProfile: Level1FloorProfile? = null
+    var stairPortal: StairPortal? = null
+    var level1Npc: Level1Npc? = null
+    val level1Decos: MutableList<Level1DecoItem> = ArrayList(64)
+    var level1EntitySpawn: Level1EntityKind? = null
 
     @Volatile
     var dirtyMesh: Boolean = true

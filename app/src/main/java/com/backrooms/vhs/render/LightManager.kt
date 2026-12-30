@@ -2,6 +2,9 @@ package com.backrooms.vhs.render
 
 import com.backrooms.vhs.world.Chunk
 import com.backrooms.vhs.world.LampNode
+import com.backrooms.vhs.world.Level1FloorProfile
+import com.backrooms.vhs.world.Level1PowerState
+import com.backrooms.vhs.world.LevelType
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -32,7 +35,7 @@ class LightManager {
 
     val activeFlares: MutableList<ActiveFlare> = ArrayList(maxLights)
 
-    private class ScoredLight(val node: LampNode, val distSq: Float)
+    private class ScoredLight(val node: LampNode, val distSq: Float, val yOffset: Float, val isLevel1: Boolean)
 
     private val candidates = ArrayList<ScoredLight>(128)
 
@@ -41,7 +44,9 @@ class LightManager {
         playerZ: Float,
         timeSec: Float,
         chunks: Collection<Chunk>,
-        extraLamps: List<LampNode> = emptyList()
+        extraLamps: List<LampNode> = emptyList(),
+        activeFloor: Int = 0,
+        powerState: Level1PowerState = Level1PowerState.LIGHT_ON
     ): Float {
         candidates.clear()
         activeFlares.clear()
@@ -52,19 +57,26 @@ class LightManager {
             val dz = node.z - playerZ
             val dSq = dx * dx + dz * dz
             if (dSq < 42f * 42f) {
-                candidates.add(ScoredLight(node, dSq * 0.25f)) // Prioritize player flares in light pool
+                candidates.add(ScoredLight(node, dSq * 0.25f, 0f, false)) // Prioritize player flares in light pool
             }
         }
 
         for (chunk in chunks) {
+            val isL1 = chunk.level == LevelType.LEVEL_1
+            val yOff = if (isL1 && chunk.isPortalPreview) {
+                (chunk.floor - activeFloor) * Level1FloorProfile.FLOOR_STEP_Y
+            } else 0f
             val lamps = chunk.lamps
+            val isPreview = isL1 && chunk.isPortalPreview
             for (i in lamps.indices) {
                 val node = lamps[i]
+                if (isPreview && node.isBeacon && !node.isRedAnomaly) continue
                 val dx = node.x - playerX
                 val dz = node.z - playerZ
                 val dSq = dx * dx + dz * dz
                 if (dSq < 42f * 42f) {
-                    candidates.add(ScoredLight(node, dSq))
+                    val sortKey = if (isPreview) dSq + 24f else dSq
+                    candidates.add(ScoredLight(node, sortKey, yOff, isL1))
                 }
             }
         }
@@ -77,13 +89,21 @@ class LightManager {
         for (i in 0 until count) {
             val scored = candidates[i]
             val node = scored.node
-            val flicker = computeFlicker(node, timeSec)
+            var flicker = if (scored.isLevel1 && !node.isBeacon && !node.isStableRefuge) {
+                when (powerState) {
+                    Level1PowerState.BLACKOUT -> 0f
+                    Level1PowerState.FLICKER -> computeFlicker(node, timeSec) * (if (sin(timeSec * 16f + node.phase) > -0.25f) 0.92f else 0.08f)
+                    Level1PowerState.LIGHT_ON -> 1.0f // Strictly steady outside FLICKER event
+                }
+            } else {
+                computeFlicker(node, timeSec)
+            }
             if (i == 0) nearestFlicker = flicker
 
             val effectiveIntensity = node.intensity * flicker
             val base = i * 4
             lightPosRadius[base] = node.x
-            lightPosRadius[base + 1] = node.y
+            lightPosRadius[base + 1] = node.y + scored.yOffset
             lightPosRadius[base + 2] = node.z
             lightPosRadius[base + 3] = node.radius
 

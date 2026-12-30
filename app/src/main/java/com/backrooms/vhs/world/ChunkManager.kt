@@ -30,6 +30,18 @@ class ChunkManager(
         private set
 
     @Volatile
+    var currentFloor: Int = 0
+        private set
+
+    @Volatile
+    var powerState: Level1PowerState = Level1PowerState.LIGHT_ON
+        private set
+
+    @Volatile
+    var lastEntryPortal: EntryPortalRef? = null
+        private set
+
+    @Volatile
     var minExitDist: Int = initialMinExitDist.coerceAtLeast(1)
         private set
 
@@ -37,7 +49,7 @@ class ChunkManager(
     private var generationEpoch = 0L
 
     private var generator = WorldGenerator(seed, minExitDist)
-    private val chunks = ConcurrentHashMap<Long, Chunk>()
+    private val chunks = ConcurrentHashMap<ChunkKey, Chunk>()
     private val placedIdGen = AtomicLong(1_000_000L)
 
     private val worker = Executors.newSingleThreadExecutor { r ->
@@ -49,10 +61,156 @@ class ChunkManager(
 
     val pendingGpuDisposal: MutableList<Int> = java.util.Collections.synchronizedList(ArrayList())
 
+    private fun activeKey(cx: Int, cz: Int): ChunkKey = ChunkKey(currentLevel.id, currentFloor, cx, cz)
+
+    private fun findActiveChunkByLongKey(chunkKey: Long): Chunk? {
+        for (c in chunks.values) {
+            if (!c.isPortalPreview && c.level == currentLevel && c.floor == currentFloor && c.key == chunkKey) {
+                return c
+            }
+        }
+        return null
+    }
+
+    fun getLevel1FloorProfile(): Level1FloorProfile = Level1FloorProfile.fromFloor(currentFloor)
+
+    fun getCurrentLevel1Zone(x: Float, z: Float): Level1Zone? = getChunkAtWorld(x, z)?.level1Zone
+
+    fun getActiveChunkCount(): Int {
+        var n = 0
+        for (c in chunks.values) if (!c.isPortalPreview) n++
+        return n
+    }
+
+    fun getPortalPreviewCount(): Int {
+        var n = 0
+        for (c in chunks.values) if (c.isPortalPreview) n++
+        return n
+    }
+
+    fun findNearestLevel1Stair(originFloor: Int, nearX: Float, nearZ: Float): StairPortal? {
+        val cx = Chunk.worldToChunkCoord(nearX)
+        val cz = Chunk.worldToChunkCoord(nearZ)
+        return generator.level1Gen.findNearestStair(originFloor, cx, cz)
+    }
+
+    fun getStairPortalAt(x: Float, z: Float): StairPortal? {
+        return getChunkAtWorld(x, z)?.stairPortal
+    }
+
+    fun setLevelAndFloor(
+        level: LevelType,
+        floor: Int,
+        entryPortal: EntryPortalRef? = null,
+        reloadAroundX: Float? = null,
+        reloadAroundZ: Float? = null
+    ) {
+        generationEpoch++
+        currentLevel = level
+        currentFloor = if (level == LevelType.LEVEL_1) floor.coerceIn(-1, 1) else 0
+        lastEntryPortal = if (level == LevelType.LEVEL_1) entryPortal else null
+        clearChunks()
+        val (sx, sz) = if (reloadAroundX != null && reloadAroundZ != null) {
+            Pair(reloadAroundX, reloadAroundZ)
+        } else {
+            getSafeSpawnPoint()
+        }
+        requestChunksAround(sx, sz)
+    }
+
+    /**
+     * Seamless Level 1 floor swap without black fade or empty frames:
+     * - Drops every chunk from previous floors immediately (freeing their GPU VBOs).
+     * - Promotes any already-loaded destination preview chunk in-place (preserving its GPU VBOs on screen).
+     * - Rebuilds promoted chunk geometry/colliders on the worker so the return staircase appears smoothly.
+     * - Immediately requests surrounding destination-floor chunks behind the thick Level 1 fog.
+     */
+    fun promoteFloorSeamlessly(toFloor: Int, playerX: Float, playerZ: Float) {
+        val lvl = currentLevel
+        if (lvl != LevelType.LEVEL_1) return
+        val nextFloor = toFloor.coerceIn(-1, 1)
+        if (nextFloor == currentFloor) return
+
+        val epoch = ++generationEpoch
+        currentFloor = nextFloor
+        lastEntryPortal = null
+
+        val promoted = ArrayList<Chunk>(2)
+        val iterator = chunks.entries.iterator()
+        while (iterator.hasNext()) {
+            val (ck, c) = iterator.next()
+            if (ck.levelId == lvl.id && ck.floor != nextFloor) {
+                for (batch in c.gpuBatches) {
+                    pendingGpuDisposal.add(batch.vboId)
+                }
+                c.gpuBatches = emptyList()
+                iterator.remove()
+            } else if (ck.levelId == lvl.id && ck.floor == nextFloor && c.isPortalPreview) {
+                c.isPortalPreview = false
+                promoted.add(c)
+            }
+        }
+
+        if (promoted.isNotEmpty()) {
+            val gen = generator
+            val activePower = powerState
+            val mm = mapManager
+            worker.execute {
+                for (c in promoted) {
+                    if (generationEpoch != epoch) return@execute
+                    val rebuilt = gen.generateChunk(
+                        c.chunkX, c.chunkZ, lvl, mm, nextFloor,
+                        isPortalPreview = false, powerState = activePower
+                    )
+                    mm?.getStructuresInChunk(lvl, c.chunkX, c.chunkZ)?.forEach { rec ->
+                        injectStructureIntoChunk(rebuilt, rec)
+                    }
+                    rebuilt.rebuildColliders()
+                    val newBatches = MeshBuilder.buildChunkMeshes(rebuilt)
+                    if (generationEpoch != epoch) return@execute
+                    synchronized(c) {
+                        c.wallColliders.clear()
+                        c.wallColliders.addAll(rebuilt.wallColliders)
+                        c.solidColliders.clear()
+                        c.solidColliders.addAll(rebuilt.solidColliders)
+                        c.props.clear()
+                        c.props.addAll(rebuilt.props)
+                        c.doors.clear()
+                        c.doors.addAll(rebuilt.doors)
+                        c.lamps.clear()
+                        c.lamps.addAll(rebuilt.lamps)
+                        c.level1Decos.clear()
+                        c.level1Decos.addAll(rebuilt.level1Decos)
+                        c.stairPortal = rebuilt.stairPortal
+                        c.level1Npc = rebuilt.level1Npc
+                        c.level1EntitySpawn = rebuilt.level1EntitySpawn
+                        c.cpuBatches = newBatches
+                        c.dirtyMesh = true
+                    }
+                }
+            }
+        }
+
+        requestChunksAround(playerX, playerZ)
+    }
+
+    fun setPowerState(next: Level1PowerState, reloadAroundX: Float, reloadAroundZ: Float) {
+        if (next == powerState) return
+        generationEpoch++
+        powerState = next
+        if (currentLevel == LevelType.LEVEL_1) {
+            clearChunks()
+            requestChunksAround(reloadAroundX, reloadAroundZ)
+        }
+    }
+
     fun reset(seed: Long, level: LevelType) {
         generationEpoch++
         currentSeed = seed
         currentLevel = level
+        currentFloor = 0
+        powerState = Level1PowerState.LIGHT_ON
+        lastEntryPortal = null
         generator = WorldGenerator(seed, minExitDist)
         clearChunks()
         val (sx, sz) = getSafeSpawnPoint()
@@ -88,10 +246,19 @@ class ChunkManager(
         targetChunkZ.set(pcz)
 
         val unloadDist = loadRadius + 1
+        val lvl = currentLevel
+        val flr = currentFloor
+        val entry = lastEntryPortal
         val iterator = chunks.entries.iterator()
         while (iterator.hasNext()) {
-            val c = iterator.next().value
-            if (abs(c.chunkX - pcx) > unloadDist || abs(c.chunkZ - pcz) > unloadDist) {
+            val (ck, c) = iterator.next()
+            val isEntryRetained = lvl == LevelType.LEVEL_1 && entry != null &&
+                entry.floor != flr && ck.levelId == lvl.id &&
+                ck.floor == entry.floor && ck.cx == entry.chunkX && ck.cz == entry.chunkZ
+            val outOfRange = ck.levelId != lvl.id ||
+                abs(ck.cx - pcx) > unloadDist || abs(ck.cz - pcz) > unloadDist ||
+                (ck.floor != flr && !c.isPortalPreview)
+            if (outOfRange && !isEntryRetained) {
                 for (batch in c.gpuBatches) {
                     pendingGpuDisposal.add(batch.vboId)
                 }
@@ -104,7 +271,9 @@ class ChunkManager(
 
         val epoch = generationEpoch
         val gen = generator
-        val lvl = currentLevel
+        val activeLvl = currentLevel
+        val activeFlr = currentFloor
+        val activePower = powerState
         val mm = mapManager
         worker.execute {
             try {
@@ -112,6 +281,8 @@ class ChunkManager(
                     val cxCenter = targetChunkX.get()
                     val czCenter = targetChunkZ.get()
                     var builtOne = false
+
+                    // 1. Load active floor chunks inside loadRadius
                     outer@ for (ring in 0..loadRadius) {
                         for (dx in -ring..ring) {
                             for (dz in -ring..ring) {
@@ -119,10 +290,10 @@ class ChunkManager(
                                 if (generationEpoch != epoch) break@outer
                                 val cx = cxCenter + dx
                                 val cz = czCenter + dz
-                                val key = Chunk.chunkKey(cx, cz)
+                                val key = ChunkKey(activeLvl.id, activeFlr, cx, cz)
                                 if (!chunks.containsKey(key)) {
-                                    val chunk = gen.generateChunk(cx, cz, lvl, mm)
-                                    mm?.getStructuresInChunk(lvl, cx, cz)?.forEach { rec ->
+                                    val chunk = gen.generateChunk(cx, cz, activeLvl, mm, activeFlr, isPortalPreview = false, powerState = activePower)
+                                    mm?.getStructuresInChunk(activeLvl, cx, cz)?.forEach { rec ->
                                         injectStructureIntoChunk(chunk, rec)
                                     }
                                     chunk.rebuildColliders()
@@ -136,6 +307,48 @@ class ChunkManager(
                             }
                         }
                     }
+
+                    // 2. Selective vertical streaming: ONLY preload the single connected (cx, cz) chunk
+                    //    for visible Level 1 chunks that contain a bidirectional stair.
+                    if (!builtOne && activeLvl == LevelType.LEVEL_1 && generationEpoch == epoch) {
+                        portalLoop@ for (dx in -loadRadius..loadRadius) {
+                            for (dz in -loadRadius..loadRadius) {
+                                if (generationEpoch != epoch) break@portalLoop
+                                val cx = cxCenter + dx
+                                val cz = czCenter + dz
+                                val sc = gen.level1Gen.getStairConnection(cx, cz, activeFlr) ?: continue
+                                val pKey = ChunkKey(activeLvl.id, sc.targetFloor, cx, cz)
+                                if (!chunks.containsKey(pKey)) {
+                                    val preview = gen.generateChunk(cx, cz, activeLvl, mm, sc.targetFloor, isPortalPreview = true, powerState = activePower)
+                                    preview.rebuildColliders()
+                                    preview.cpuBatches = MeshBuilder.buildChunkMeshes(preview)
+                                    if (generationEpoch == epoch) {
+                                        chunks[pKey] = preview
+                                    }
+                                    builtOne = true
+                                    break@portalLoop
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Keep the entry portal chunk from the previous floor loaded so player can return
+                    if (!builtOne && activeLvl == LevelType.LEVEL_1 && generationEpoch == epoch) {
+                        val ep = lastEntryPortal
+                        if (ep != null && ep.floor != activeFlr) {
+                            val epKey = ChunkKey(activeLvl.id, ep.floor, ep.chunkX, ep.chunkZ)
+                            if (!chunks.containsKey(epKey)) {
+                                val preview = gen.generateChunk(ep.chunkX, ep.chunkZ, activeLvl, mm, ep.floor, isPortalPreview = true, powerState = activePower)
+                                preview.rebuildColliders()
+                                preview.cpuBatches = MeshBuilder.buildChunkMeshes(preview)
+                                if (generationEpoch == epoch) {
+                                    chunks[epKey] = preview
+                                }
+                                builtOne = true
+                            }
+                        }
+                    }
+
                     if (!builtOne) break
                 }
             } finally {
@@ -145,13 +358,13 @@ class ChunkManager(
     }
 
     fun getChunkAtWorld(x: Float, z: Float): Chunk? {
-        return chunks[Chunk.chunkKey(Chunk.worldToChunkCoord(x), Chunk.worldToChunkCoord(z))]
+        return chunks[activeKey(Chunk.worldToChunkCoord(x), Chunk.worldToChunkCoord(z))]
     }
 
     fun getCellGlobal(gx: Int, gz: Int): ArchitectureCell? {
         val cx = kotlin.math.floor(gx.toDouble() / Chunk.CHUNK_SIZE).toInt()
         val cz = kotlin.math.floor(gz.toDouble() / Chunk.CHUNK_SIZE).toInt()
-        val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: return null
+        val chunk = chunks[activeKey(cx, cz)] ?: return null
         val lx = gx - cx * Chunk.CHUNK_SIZE
         val lz = gz - cz * Chunk.CHUNK_SIZE
         if (lx !in 0 until Chunk.CHUNK_SIZE || lz !in 0 until Chunk.CHUNK_SIZE) return null
@@ -179,7 +392,7 @@ class ChunkManager(
         val maxCz = Chunk.worldToChunkCoord(z + margin)
         for (cx in minCx..maxCx) {
             for (cz in minCz..maxCz) {
-                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                val chunk = chunks[activeKey(cx, cz)] ?: continue
                 synchronized(chunk) {
                     out.addAll(chunk.solidColliders)
                     for (door in chunk.doors) {
@@ -202,7 +415,7 @@ class ChunkManager(
         val maxCz = Chunk.worldToChunkCoord(z + radius)
         for (cx in minCx..maxCx) {
             for (cz in minCz..maxCz) {
-                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                val chunk = chunks[activeKey(cx, cz)] ?: continue
                 out.addAll(chunk.wallColliders)
             }
         }
@@ -216,7 +429,7 @@ class ChunkManager(
         val maxCz = Chunk.worldToChunkCoord(z + radius)
         for (cx in minCx..maxCx) {
             for (cz in minCz..maxCz) {
-                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                val chunk = chunks[activeKey(cx, cz)] ?: continue
                 synchronized(chunk) { out.addAll(chunk.props) }
             }
         }
@@ -231,7 +444,7 @@ class ChunkManager(
         val rSq = (radius + 1.5f) * (radius + 1.5f)
         for (cx in minCx..maxCx) {
             for (cz in minCz..maxCz) {
-                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                val chunk = chunks[activeKey(cx, cz)] ?: continue
                 synchronized(chunk) {
                     for (door in chunk.doors) {
                         val dx = door.hingeX - x
@@ -247,6 +460,7 @@ class ChunkManager(
 
     fun updateDoorAnimations(dt: Float) {
         for (chunk in chunks.values) {
+            if (chunk.isPortalPreview) continue
             val doors = chunk.doors
             for (i in doors.indices) {
                 doors[i].stepAnimation(dt)
@@ -280,7 +494,7 @@ class ChunkManager(
         val maxCz = Chunk.worldToChunkCoord(maxOf(az, bz) + 0.5f)
         for (cx in minCx..maxCx) {
             for (cz in minCz..maxCz) {
-                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                val chunk = chunks[activeKey(cx, cz)] ?: continue
                 val walls = chunk.warpedWalls
                 for (i in walls.indices) {
                     val w = walls[i]
@@ -302,7 +516,7 @@ class ChunkManager(
         var bestDSq = rSq
         for (cx in minCx..maxCx) {
             for (cz in minCz..maxCz) {
-                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                val chunk = chunks[activeKey(cx, cz)] ?: continue
                 synchronized(chunk) {
                     for (door in chunk.doors) {
                         if (door.isOpen || door.openAngleRad >= 0.55f) continue
@@ -355,7 +569,7 @@ class ChunkManager(
         val rSq = (radius + 1.5f) * (radius + 1.5f)
         for (cx in minCx..maxCx) {
             for (cz in minCz..maxCz) {
-                val chunk = chunks[Chunk.chunkKey(cx, cz)] ?: continue
+                val chunk = chunks[activeKey(cx, cz)] ?: continue
                 synchronized(chunk) {
                     for (door in chunk.doors) {
                         if (door.openAngleRad >= 0.55f) continue
@@ -385,7 +599,7 @@ class ChunkManager(
 
     fun markContainerLooted(prop: WorldProp): Boolean {
         if (!prop.isContainer || prop.isLooted) return false
-        val chunk = chunks[prop.chunkKey] ?: return false
+        val chunk = findActiveChunkByLongKey(prop.chunkKey) ?: return false
         synchronized(chunk) {
             prop.isLooted = true
         }
@@ -397,7 +611,7 @@ class ChunkManager(
     }
 
     fun removeProp(prop: WorldProp): Boolean {
-        val chunk = chunks[prop.chunkKey] ?: return false
+        val chunk = findActiveChunkByLongKey(prop.chunkKey) ?: return false
         val removed = synchronized(chunk) {
             val ok = chunk.props.removeAll { it.id == prop.id }
             if (ok) {
@@ -541,6 +755,7 @@ class ChunkManager(
         var bestDist = Float.MAX_VALUE
         var best: Pair<Float, Float>? = null
         for (chunk in chunks.values) {
+            if (chunk.isPortalPreview) continue
             synchronized(chunk) {
                 for (p in chunk.props) {
                     if (p.type == PropType.COT_BED || p.isCrtDesk) {

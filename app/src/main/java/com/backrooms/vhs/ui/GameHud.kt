@@ -300,7 +300,12 @@ fun ActiveGameHud(
     onTuneRadio: (com.backrooms.vhs.audio.RadioFrequency) -> Unit = {},
     onSaveRadioFavorite: (Int) -> Unit = {},
     onApplyRadioFavorite: (Int) -> Unit = {},
-    onToggleMutePeer: (String) -> Unit = {}
+    onToggleMutePeer: (String) -> Unit = {},
+    onSwitchLevelFloor: (com.backrooms.vhs.world.LevelType, Int) -> Unit = { _, _ -> },
+    onTeleportToNearestStair: () -> Unit = {},
+    onCyclePowerState: () -> Unit = {},
+    onClaimNpcSupplies: () -> Unit = {},
+    onDismissNpcDialog: () -> Unit = {}
 ) {
     val hud = uiState.hud
     val build = hud.build
@@ -387,6 +392,15 @@ fun ActiveGameHud(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.White.copy(alpha = hud.blindOverlayAlpha))
+            )
+        }
+
+        // Smooth fade overlay during Level 1 bidirectional stair transitions
+        if (hud.stairFadeAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = hud.stairFadeAlpha.coerceIn(0f, 1f)))
             )
         }
 
@@ -834,6 +848,19 @@ fun ActiveGameHud(
                 )
             }
 
+            // Collapsible Creative Mode dev panel (Level 0 / Level 1 floors, nearest stair, blackout cycle)
+            if (hud.creativeMode) {
+                CreativeDebugPanel(
+                    hud = hud,
+                    onSwitchLevelFloor = onSwitchLevelFloor,
+                    onTeleportToNearestStair = onTeleportToNearestStair,
+                    onCyclePowerState = onCyclePowerState,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (build.active || uiState.toastMessage != null) 44.dp else 4.dp)
+                )
+            }
+
             // Bottom-left: Joystick + compact CORRER button with integrated stamina bar
             Row(
                 modifier = Modifier
@@ -1019,6 +1046,16 @@ fun ActiveGameHud(
                     }
                 }
             }
+        }
+
+        // Settlement merchant/guide NPC dialog card
+        val activeNpcDialog = uiState.npcDialog
+        if (activeNpcDialog != null) {
+            NpcDialogOverlay(
+                dialog = activeNpcDialog,
+                onClaimSupplies = onClaimNpcSupplies,
+                onClose = onDismissNpcDialog
+            )
         }
     }
 }

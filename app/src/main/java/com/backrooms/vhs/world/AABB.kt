@@ -80,7 +80,8 @@ enum class PropType {
     DOOR_WALL,
     SOFA_SEAT,
     ARMCHAIR_SEAT,
-    CHAIR_SEAT
+    CHAIR_SEAT,
+    NPC_GUIDE
 }
 
 data class WorldProp(
@@ -119,11 +120,14 @@ data class WorldProp(
     val seatX: Float = aabb.centerX,
     val seatY: Float = 0f,
     val seatZ: Float = aabb.centerZ,
-    val seatYawRad: Float = 0f
+    val seatYawRad: Float = 0f,
+    val isNpc: Boolean = false,
+    val npcId: String? = null
 ) {
     val displayPrompt: String
         get() = when {
             isTransition -> "TOCA · $label"
+            isNpc -> "TOCA · Hablar ($label)"
             type == PropType.DEATH_CRATE -> "TOCA · Recuperar equipo"
             isCrtDesk -> "TOCA · Escritorio CRT"
             type == PropType.CRAFTING_BENCH -> "TOCA · Mesa de Crafteo"

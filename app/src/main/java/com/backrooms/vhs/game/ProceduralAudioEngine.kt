@@ -46,6 +46,12 @@ class ProceduralAudioEngine {
     var voiceDucking = false
 
     @Volatile
+    var activeLevelId = 0
+
+    @Volatile
+    var level1PowerOrdinal = 0 // 0=LIGHT_ON, 1=FLICKER, 2=BLACKOUT
+
+    @Volatile
     private var burstType = 0 // 1=pickup/dismantle, 2=craft, 3=damage, 4=noclip
 
     @Volatile
@@ -151,7 +157,15 @@ class ProceduralAudioEngine {
         var stepTimer = 0
         var stepEnv = 0.0f
         var filteredNoise = 0.0f
+        var ventNoise = 0.0f
+        var ventLfoPhase = 0.0
+        var cavernPhase = 0.0
         var dronePhase = 0.0
+        var dripCountdown = (sampleRate * 1.4f).toInt()
+        var dripEnv = 0.0f
+        var dripPhase = 0.0
+        var dripFreq = 980.0
+        var buzzTimer = 0.0f
 
         while (running) {
             val active = enabled && !isPaused
@@ -160,6 +174,8 @@ class ProceduralAudioEngine {
             val humFreq = baseHumFreq.toDouble()
             val stat = staticIntensity.coerceIn(0f, 1f)
             val prox = entityProximity.coerceIn(0f, 1f)
+            val isL1 = activeLevelId == 1
+            val l1Power = level1PowerOrdinal
 
             for (i in 0 until chunkSamples) {
                 if (!active) {
@@ -167,9 +183,58 @@ class ProceduralAudioEngine {
                     continue
                 }
 
-                // 1. Fluorescent ballast hum (60 Hz fundamental + 120 Hz harmonic + slow pulse)
-                val lfo = 0.85 + 0.15 * sin(phaseLfo)
-                val hum = (sin(phase1) * 0.11 + sin(phase2) * 0.055) * lfo
+                val white = rng.nextFloat() * 2f - 1f
+                filteredNoise = filteredNoise * 0.72f + white * 0.28f
+
+                val ambientSample: Double
+                if (isL1) {
+                    // 1a. Level 1 electric lamp hum modulated strictly by powerState
+                    val lampAmp = when (l1Power) {
+                        2 -> 0.0 // BLACKOUT -> silent fixtures
+                        1 -> {   // FLICKER -> intermittent buzz/sputter
+                            buzzTimer += 1f / sampleRate
+                            if (sin(buzzTimer * 15.0) > -0.25) 0.075 else 0.012
+                        }
+                        else -> 0.068 // LIGHT_ON -> steady subtle industrial ballast hum
+                    }
+                    val humL1 = (sin(phase1) * 0.85 + sin(phase2) * 0.45) * lampAmp
+
+                    // 1b. Industrial ventilation rumble (very low band-limited noise + slow breathing LFO)
+                    ventNoise = ventNoise * 0.968f + white * 0.032f
+                    val ventLfo = 0.72 + 0.28 * sin(ventLfoPhase)
+                    ventLfoPhase += 2.0 * PI * 0.14 / sampleRate
+                    if (ventLfoPhase > 2.0 * PI) ventLfoPhase -= 2.0 * PI
+                    val ventSample = ventNoise * 0.42 * ventLfo
+
+                    // 1c. Deep concrete hall echo/cavern resonance (38 Hz + 57 Hz subtle bed)
+                    val cavern = (sin(cavernPhase) * 0.042 + sin(cavernPhase * 1.5) * 0.020)
+                    cavernPhase += 2.0 * PI * 38.0 / sampleRate
+                    if (cavernPhase > 2.0 * PI) cavernPhase -= 2.0 * PI
+
+                    // 1d. Distant resonant water drips with natural pitch sweep
+                    dripCountdown--
+                    if (dripCountdown <= 0) {
+                        dripCountdown = (sampleRate * (1.25f + rng.nextFloat() * 2.85f)).toInt()
+                        dripEnv = 0.18f + rng.nextFloat() * 0.12f
+                        dripFreq = 720.0 + rng.nextDouble() * 520.0
+                        dripPhase = 0.0
+                    }
+                    var dripSample = 0.0
+                    if (dripEnv > 0.001f) {
+                        dripSample = sin(dripPhase) * dripEnv
+                        dripPhase += 2.0 * PI * dripFreq / sampleRate
+                        dripFreq *= 0.99972 // slight downward pitch tail like echoing drop in concrete
+                        dripEnv *= 0.9983f
+                    }
+
+                    ambientSample = humL1 + ventSample + cavern + dripSample + filteredNoise * (0.02f + stat * 0.20f)
+                } else {
+                    // Classic Level 0 fluorescent ballast hum (60 Hz fundamental + 120 Hz harmonic + slow pulse)
+                    val lfo = 0.85 + 0.15 * sin(phaseLfo)
+                    val hum = (sin(phase1) * 0.11 + sin(phase2) * 0.055) * lfo
+                    val staticSample = filteredNoise * (0.04f + stat * 0.26f)
+                    ambientSample = hum + staticSample
+                }
 
                 phase1 += 2.0 * PI * humFreq / sampleRate
                 phase2 += 2.0 * PI * (humFreq * 2.0) / sampleRate
@@ -177,11 +242,6 @@ class ProceduralAudioEngine {
                 if (phase1 > 2.0 * PI) phase1 -= 2.0 * PI
                 if (phase2 > 2.0 * PI) phase2 -= 2.0 * PI
                 if (phaseLfo > 2.0 * PI) phaseLfo -= 2.0 * PI
-
-                // 2. Tape hiss / VHS static filtered noise
-                val white = rng.nextFloat() * 2f - 1f
-                filteredNoise = filteredNoise * 0.72f + white * 0.28f
-                val staticSample = filteredNoise * (0.04f + stat * 0.26f)
 
                 // 3. Entity proximity dread drone (low detuned dissonance)
                 var drone = 0.0
@@ -224,7 +284,7 @@ class ProceduralAudioEngine {
                     burstSamplesLeft--
                 }
 
-                val mix = (hum + staticSample + drone + stepSample + burstSample) * vol
+                val mix = (ambientSample + drone + stepSample + burstSample) * vol
                 val clamped = mix.coerceIn(-0.95, 0.95)
                 buffer[i] = (clamped * 32767.0).toInt().toShort()
             }

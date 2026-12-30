@@ -47,11 +47,16 @@ object MeshBuilder {
     }
 
     fun buildChunkMeshes(chunk: Chunk): List<CpuMeshBatch> {
-        if (chunk.useLevel0Geometry) {
-            val baseBatches = Level0MeshBuilder.buildChunkMeshes(chunk)
+        if (chunk.useLevel0Geometry || chunk.useLevel1Geometry) {
+            val baseBatches = if (chunk.useLevel1Geometry) {
+                Level1MeshBuilder.buildChunkMeshes(chunk)
+            } else {
+                Level0MeshBuilder.buildChunkMeshes(chunk)
+            }
             if (chunk.props.isEmpty()) return baseBatches
             val propBufs = EnumMap<MaterialId, VertexBuffer>(MaterialId::class.java)
             for (wp in chunk.props) {
+                if (chunk.useLevel1Geometry && !wp.isPlayerStructure) continue
                 buildPropMesh(propBufs, wp)
             }
             if (propBufs.isEmpty()) return baseBatches
@@ -415,6 +420,7 @@ object MeshBuilder {
         val a = prop.aabb
 
         when (prop.type) {
+            PropType.NPC_GUIDE -> Unit // Drawn by Level1MeshBuilder
             PropType.WOOD_CRATE -> {
                 addBox(buf(MaterialId.CRATE_WOOD), a.minX + 0.03f, a.minY, a.minZ + 0.03f, a.maxX - 0.03f, a.maxY, a.maxZ - 0.03f, 1.2f, 0.95f)
                 addBox(buf(MaterialId.WOOD_TRIM), a.minX, a.minY, a.minZ, a.maxX, a.minY + 0.06f, a.maxZ, 1.2f, 0.80f)

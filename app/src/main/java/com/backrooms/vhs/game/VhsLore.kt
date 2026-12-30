@@ -119,6 +119,64 @@ object VhsLore {
         return ExitHint(false, "SIN SEÑAL", "---", 0, 0, 0, 0f)
     }
 
+    /**
+     * Locates the nearest genuine Level 0 EXIT_STAIRS chunk (→ Level 1) beyond minExitDist
+     * so the Creative/Developer menu can teleport straight to it for transition testing.
+     */
+    fun findNearestLevel0ExitStairs(
+        seed: Long,
+        minExitDist: Int,
+        playerX: Float,
+        playerZ: Float
+    ): ExitHint {
+        val gen = Level0WorldGenerator(seed, minExitDist)
+        val pcx = Chunk.worldToChunkCoord(playerX)
+        val pcz = Chunk.worldToChunkCoord(playerZ)
+        val startRing = maxOf(0, minExitDist - hypot(pcx.toDouble(), pcz.toDouble()).toInt() - 1)
+        val maxRing = startRing + 64
+
+        for (ring in startRing..maxRing) {
+            var bestDist = Float.MAX_VALUE
+            var bestCx = 0
+            var bestCz = 0
+            var found = false
+            for (dx in -ring..ring) {
+                for (dz in -ring..ring) {
+                    if (maxOf(kotlin.math.abs(dx), kotlin.math.abs(dz)) != ring) continue
+                    val cx = pcx + dx
+                    val cz = pcz + dz
+                    if (gen.classifyChunkZone(cx, cz) == Level0Zone.EXIT_STAIRS) {
+                        val wx = (cx + 0.5f) * Chunk.CHUNK_WORLD_SIZE
+                        val wz = (cz + 0.5f) * Chunk.CHUNK_WORLD_SIZE
+                        val d = hypot(wx - playerX, wz - playerZ)
+                        if (d < bestDist) {
+                            bestDist = d
+                            bestCx = cx
+                            bestCz = cz
+                            found = true
+                        }
+                    }
+                }
+            }
+            if (found) {
+                val wx = (bestCx + 0.5f) * Chunk.CHUNK_WORLD_SIZE
+                val wz = (bestCz + 0.5f) * Chunk.CHUNK_WORLD_SIZE
+                val vx = wx - playerX
+                val vz = wz - playerZ
+                return ExitHint(
+                    found = true,
+                    zoneLabel = "EXIT_STAIRS",
+                    directionLabel = cardinalFromVector(vx, vz),
+                    distanceMeters = bestDist.toInt(),
+                    chunkX = bestCx,
+                    chunkZ = bestCz,
+                    angleRad = atan2(vx, -vz)
+                )
+            }
+        }
+        return ExitHint(false, "SIN SEÑAL", "---", 0, 0, 0, 0f)
+    }
+
     private fun cardinalFromVector(vx: Float, vz: Float): String {
         val deg = ((Math.toDegrees(atan2(vx.toDouble(), (-vz).toDouble())) + 360.0) % 360.0)
         return when {

@@ -111,7 +111,9 @@ private fun BackroomsAppRoot(
     ) {
         when (uiState.mode) {
             GameScreenMode.PLAYING -> {
-                if (uiState.hud.build.active) {
+                if (uiState.npcDialog != null) {
+                    viewModel.dismissNpcDialog()
+                } else if (uiState.hud.build.active) {
                     viewModel.cancelBuildMode()
                 } else {
                     viewModel.openPause()
@@ -197,7 +199,12 @@ private fun BackroomsAppRoot(
                 onTuneRadio = viewModel::tuneRadio,
                 onSaveRadioFavorite = viewModel::saveRadioFavorite,
                 onApplyRadioFavorite = viewModel::applyRadioFavorite,
-                onToggleMutePeer = viewModel::toggleMutePeer
+                onToggleMutePeer = viewModel::toggleMutePeer,
+                onSwitchLevelFloor = viewModel::switchLevelFloor,
+                onTeleportToNearestStair = viewModel::teleportToNearestStair,
+                onCyclePowerState = viewModel::cycleLevel1PowerState,
+                onClaimNpcSupplies = viewModel::claimNpcSupplies,
+                onDismissNpcDialog = viewModel::dismissNpcDialog
             )
 
             GameScreenMode.PAUSED -> PauseOverlay(
