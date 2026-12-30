@@ -618,9 +618,47 @@ object MeshBuilder {
                 addBox(buf(MaterialId.LAMP_AMBER), cx - 0.075f, 0.08f, cz - 0.075f, cx + 0.075f, 0.16f, cz + 0.075f, 1f, 0.95f)
             }
 
-            PropType.DEATH_CRATE -> {
-                addBox(buf(MaterialId.CRATE_WOOD), a.minX, a.minY, a.minZ, a.maxX, a.maxY, a.maxZ, 1f, 0.96f)
-                addBox(buf(MaterialId.BEACON_GLOW), a.minX + 0.08f, a.maxY, a.minZ + 0.08f, a.maxX - 0.08f, a.maxY + 0.08f, a.maxZ - 0.08f, 1f, 1.0f)
+            PropType.CORPSE_BACKPACK -> {
+                val cx = a.centerX
+                val cz = a.centerZ
+                // Compact dark tactical backpack lying on the floor beside the fallen body
+                addBox(buf(MaterialId.HAZMAT_DARK), cx - 0.21f, 0f, cz - 0.14f, cx + 0.21f, 0.34f, cz + 0.14f, 1.4f, 0.94f)
+                // Front zippered utility pouch
+                addBox(buf(MaterialId.BASEBOARD), cx - 0.16f, 0.04f, cz + 0.14f, cx + 0.16f, 0.24f, cz + 0.21f, 1.2f, 0.90f)
+                // Top flap & carry handle
+                addBox(buf(MaterialId.HAZMAT_SUIT), cx - 0.18f, 0.31f, cz - 0.13f, cx + 0.18f, 0.37f, cz + 0.13f, 1.0f, 0.92f)
+                // Subtle glowing amber locator tag so the player can spot their backpack in dim corridors
+                addBox(buf(MaterialId.BEACON_GLOW), cx - 0.05f, 0.37f, cz - 0.05f, cx + 0.05f, 0.41f, cz + 0.05f, 1.0f, 1.0f)
+            }
+
+            PropType.DROPPED_ITEM -> {
+                val cx = a.centerX
+                val cz = a.centerZ
+                val it = prop.pickupItem
+                when (it) {
+                    com.backrooms.vhs.game.ItemType.FLASHLIGHT -> {
+                        addBox(buf(MaterialId.HAZMAT_DARK), cx - 0.14f, 0f, cz - 0.05f, cx + 0.06f, 0.09f, cz + 0.05f, 1.2f, 0.94f)
+                        addBox(buf(MaterialId.METAL), cx + 0.06f, 0f, cz - 0.065f, cx + 0.15f, 0.11f, cz + 0.065f, 1.2f, 0.98f)
+                        addBox(buf(MaterialId.LAMP_AMBER), cx + 0.14f, 0.01f, cz - 0.05f, cx + 0.165f, 0.10f, cz + 0.05f, 1.0f, 1.0f)
+                    }
+                    com.backrooms.vhs.game.ItemType.EXTINGUISHER -> {
+                        addBox(buf(MaterialId.TOOLBOX_RED), cx - 0.09f, 0f, cz - 0.09f, cx + 0.09f, 0.42f, cz + 0.09f, 1f, 0.96f)
+                        addBox(buf(MaterialId.METAL), cx - 0.04f, 0.42f, cz - 0.04f, cx + 0.04f, 0.52f, cz + 0.04f, 1f, 0.94f)
+                    }
+                    com.backrooms.vhs.game.ItemType.ALMOND_WATER -> {
+                        addBox(buf(MaterialId.METAL), cx - 0.06f, 0f, cz - 0.06f, cx + 0.06f, 0.24f, cz + 0.06f, 1f, 0.96f)
+                        addBox(buf(MaterialId.LAMP_STABLE), cx - 0.065f, 0.08f, cz - 0.065f, cx + 0.065f, 0.17f, cz + 0.065f, 1f, 1f)
+                    }
+                    com.backrooms.vhs.game.ItemType.FLARE -> {
+                        addBox(buf(MaterialId.TOOLBOX_RED), cx - 0.12f, 0f, cz - 0.04f, cx + 0.12f, 0.08f, cz + 0.04f, 1.2f, 0.96f)
+                        addBox(buf(MaterialId.LAMP_RED), cx + 0.10f, 0.01f, cz - 0.042f, cx + 0.14f, 0.08f, cz + 0.042f, 1f, 1f)
+                    }
+                    else -> {
+                        // Compact pickup parcel with subtle amber glint strip
+                        addBox(buf(MaterialId.CARDBOARD), a.minX, a.minY, a.minZ, a.maxX, a.maxY - 0.03f, a.maxZ, 1.2f, 0.94f)
+                        addBox(buf(MaterialId.LAMP_AMBER), a.minX + 0.04f, a.maxY - 0.03f, a.minZ + 0.04f, a.maxX - 0.04f, a.maxY, a.maxZ - 0.04f, 1f, 1f)
+                    }
+                }
             }
 
             PropType.COT_BED -> {
@@ -752,7 +790,7 @@ object MeshBuilder {
         val bufs = EnumMap<MaterialId, VertexBuffer>(MaterialId::class.java)
         fun buf(m: MaterialId) = bufs.getOrPut(m) { VertexBuffer(192) }
 
-        if (isFlashlight) {
+        if (isFlashlight || item == com.backrooms.vhs.game.ItemType.FLASHLIGHT) {
             // Cylindrical-boxy tactical flashlight aligned along +Z (lens faces forward)
             addBox(buf(MaterialId.HAZMAT_DARK), -0.055f, -0.055f, -0.22f, 0.055f, 0.055f, 0.08f, 1.4f, 0.92f)
             // Wider reflector head collar
@@ -767,18 +805,22 @@ object MeshBuilder {
             com.backrooms.vhs.game.ItemType.EXTINGUISHER -> PropType.EXTINGUISHER_PICKUP
             com.backrooms.vhs.game.ItemType.EMPTY_CAN -> PropType.CAN_PICKUP
             com.backrooms.vhs.game.ItemType.STABLE_LAMP -> PropType.STABLE_LAMP
-            com.backrooms.vhs.game.ItemType.STORAGE_CRATE -> PropType.STORAGE_CRATE
-            com.backrooms.vhs.game.ItemType.BARRICADE -> PropType.WOOD_BARRICADE
+            com.backrooms.vhs.game.ItemType.BASE_CRATE -> PropType.STORAGE_CRATE
+            com.backrooms.vhs.game.ItemType.BARRICADE_HIGH -> PropType.WOOD_BARRICADE
             com.backrooms.vhs.game.ItemType.CRT_DESK -> PropType.CRT_DESK
-            com.backrooms.vhs.game.ItemType.CRAFTING_BENCH -> PropType.CRAFTING_BENCH
-            com.backrooms.vhs.game.ItemType.MAP_BEACON -> PropType.MAP_BEACON
-            com.backrooms.vhs.game.ItemType.COT_BED -> PropType.COT_BED
+            com.backrooms.vhs.game.ItemType.CRAFTING_TABLE -> PropType.CRAFTING_BENCH
+            com.backrooms.vhs.game.ItemType.TAPE_BEACON -> PropType.MAP_BEACON
+            com.backrooms.vhs.game.ItemType.REFUGE_COT -> PropType.COT_BED
             com.backrooms.vhs.game.ItemType.VHS_TAPE -> PropType.VHS_TAPE_PICKUP
-            com.backrooms.vhs.game.ItemType.WALL_PANEL -> PropType.WALL_PANEL
-            com.backrooms.vhs.game.ItemType.DOOR_WALL -> PropType.DOOR_WALL
-            com.backrooms.vhs.game.ItemType.RES_MAT -> PropType.CARDBOARD_BOX
-            com.backrooms.vhs.game.ItemType.RES_ELC -> PropType.SMALL_BOX
-            com.backrooms.vhs.game.ItemType.RES_SUM -> PropType.CARDBOARD_BOX
+            com.backrooms.vhs.game.ItemType.WALL_MODULAR -> PropType.WALL_PANEL
+            com.backrooms.vhs.game.ItemType.WALL_DOOR -> PropType.DOOR_WALL
+            com.backrooms.vhs.game.ItemType.WOOD_PLANK -> PropType.WOOD_CRATE
+            com.backrooms.vhs.game.ItemType.SCRAP_METAL -> PropType.SMALL_BOX
+            com.backrooms.vhs.game.ItemType.DUCT_TAPE -> PropType.SMALL_BOX
+            com.backrooms.vhs.game.ItemType.OLD_CELL -> PropType.SMALL_BOX
+            com.backrooms.vhs.game.ItemType.WIRE_PART -> PropType.SMALL_BOX
+            com.backrooms.vhs.game.ItemType.RAG_CLEAN -> PropType.CARDBOARD_BOX
+            com.backrooms.vhs.game.ItemType.CHEM_TUBE -> PropType.SMALL_BOX
             else -> null
         }
 
@@ -796,7 +838,7 @@ object MeshBuilder {
                 PropType.VHS_TAPE_PICKUP -> AABB.fromCenter(0f, 0f, 0f, 0.28f, 0.08f, 0.18f)
                 PropType.WALL_PANEL -> AABB.fromCenter(0f, 0f, 0f, 1.2f, 1.5f, 0.16f)
                 PropType.DOOR_WALL -> AABB.fromCenter(0f, 0f, 0f, 1.4f, 1.5f, 0.16f)
-                else -> AABB.fromCenter(0f, 0f, 0f, 0.56f, 0.48f, 0.56f)
+                else -> AABB.fromCenter(0f, 0f, 0f, 0.42f, 0.34f, 0.42f)
             }
             val synthetic = WorldProp(
                 id = -1L,
@@ -806,34 +848,28 @@ object MeshBuilder {
                 label = resolvedItem.displayName,
                 alongX = true
             )
-            // Reuse the EXACT world mesh builder with zero duplicate definitions
             buildPropMesh(bufs, synthetic)
         } else {
-            // Handheld-only items with no standalone world prop mesh
             when (resolvedItem) {
                 com.backrooms.vhs.game.ItemType.ALMOND_WATER -> {
-                    // Pale metallic bottle body + cap
                     addBox(buf(MaterialId.METAL), -0.075f, 0f, -0.075f, 0.075f, 0.32f, 0.075f, 1.2f, 0.96f)
                     addBox(buf(MaterialId.LAMP_STABLE), -0.078f, 0.10f, -0.078f, 0.078f, 0.22f, 0.078f, 1.0f, 1.0f)
                     addBox(buf(MaterialId.HAZMAT_DARK), -0.042f, 0.32f, -0.042f, 0.042f, 0.39f, 0.042f, 1.0f, 0.9f)
                 }
                 com.backrooms.vhs.game.ItemType.FLARE -> {
-                    // Red signal tube + hot glowing tip
                     addBox(buf(MaterialId.TOOLBOX_RED), -0.045f, 0f, -0.045f, 0.045f, 0.38f, 0.045f, 1.4f, 0.96f)
                     addBox(buf(MaterialId.LAMP_RED), -0.052f, 0.38f, -0.052f, 0.052f, 0.45f, 0.052f, 1.0f, 1.0f)
                 }
                 com.backrooms.vhs.game.ItemType.CROWBAR -> {
-                    // Steel shaft + angled claw hook
                     addBox(buf(MaterialId.TOOLBOX_RED), -0.025f, 0f, -0.025f, 0.025f, 0.62f, 0.025f, 1.2f, 0.94f)
                     addBox(buf(MaterialId.METAL), -0.028f, 0.62f, -0.025f, 0.028f, 0.72f, 0.13f, 1.0f, 1.0f)
                     addBox(buf(MaterialId.METAL), -0.028f, -0.06f, -0.025f, 0.028f, 0.03f, 0.09f, 1.0f, 0.96f)
                 }
-                com.backrooms.vhs.game.ItemType.CHALK -> {
-                    // Compact chalk/tape stick
+                com.backrooms.vhs.game.ItemType.CHALK_TAPE -> {
                     addBox(buf(MaterialId.LAMP_STABLE), -0.032f, 0f, -0.032f, 0.032f, 0.24f, 0.032f, 1.2f, 1.0f)
                     addBox(buf(MaterialId.LAMP_AMBER), -0.034f, 0.04f, -0.034f, 0.034f, 0.11f, 0.034f, 1.0f, 0.95f)
                 }
-                com.backrooms.vhs.game.ItemType.BATTERY -> {
+                com.backrooms.vhs.game.ItemType.BATTERY_CELL -> {
                     addBox(buf(MaterialId.HAZMAT_DARK), -0.065f, 0f, -0.065f, 0.065f, 0.18f, 0.065f, 1.0f, 0.92f)
                     addBox(buf(MaterialId.LAMP_AMBER), -0.067f, 0.11f, -0.067f, 0.067f, 0.18f, 0.067f, 1.0f, 1.0f)
                 }
@@ -841,18 +877,13 @@ object MeshBuilder {
                     addBox(buf(MaterialId.CARDBOARD), -0.08f, 0f, -0.055f, 0.08f, 0.12f, 0.055f, 1.2f, 1.0f)
                     addBox(buf(MaterialId.TOOLBOX_RED), -0.03f, 0.03f, 0.055f, 0.03f, 0.09f, 0.065f, 1.0f, 1.0f)
                 }
-                com.backrooms.vhs.game.ItemType.RADIO -> {
-                    // Low-poly rugged Walkie-Talkie body
+                com.backrooms.vhs.game.ItemType.WALKIE_RADIO -> {
                     addBox(buf(MaterialId.HAZMAT_DARK), -0.068f, -0.04f, -0.036f, 0.068f, 0.24f, 0.036f, 1.2f, 0.94f)
-                    // Metallic speaker grille on front (-Z / +Z faces so legible from both 1st & 3rd person)
                     addBox(buf(MaterialId.METAL), -0.048f, 0.01f, -0.042f, 0.048f, 0.11f, -0.036f, 1.0f, 0.96f)
                     addBox(buf(MaterialId.METAL), -0.048f, 0.01f, 0.036f, 0.048f, 0.11f, 0.042f, 1.0f, 0.96f)
-                    // Small frequency dial screen
                     addBox(buf(MaterialId.LAMP_STABLE), -0.042f, 0.14f, -0.042f, 0.042f, 0.195f, -0.036f, 1.0f, 1.0f)
                     addBox(buf(MaterialId.LAMP_STABLE), -0.042f, 0.14f, 0.036f, 0.042f, 0.195f, 0.042f, 1.0f, 1.0f)
-                    // Vertical stubby antenna on top-left corner
                     addBox(buf(MaterialId.HAZMAT_DARK), -0.052f, 0.24f, -0.014f, -0.024f, 0.44f, 0.014f, 1.0f, 0.92f)
-                    // Glowing LED indicator nub on top-right
                     addBox(buf(MaterialId.LAMP_EMISSIVE), 0.022f, 0.24f, -0.016f, 0.052f, 0.27f, 0.016f, 1.0f, 1.0f)
                 }
                 else -> {

@@ -2,7 +2,6 @@ package com.backrooms.vhs.world
 
 import com.backrooms.vhs.game.FurniturePosture
 import com.backrooms.vhs.game.ItemType
-import com.backrooms.vhs.game.ResourceType
 
 data class AABB(
     val minX: Float,
@@ -67,14 +66,15 @@ enum class PropType {
     CRAFTING_BENCH,
     STORAGE_CRATE,
     MAP_BEACON,
-    // New interactive gameplay props
+    // Interactive gameplay props
     CRT_DESK,
     VHS_TAPE_PICKUP,
     EXTINGUISHER_PICKUP,
     CAN_PICKUP,
     FAKE_DOOR,
     NOCLIP_RELIC,
-    DEATH_CRATE,
+    CORPSE_BACKPACK,
+    DROPPED_ITEM,
     COT_BED,
     WALL_PANEL,
     DOOR_WALL,
@@ -90,10 +90,10 @@ data class WorldProp(
     val aabb: AABB,
     val type: PropType,
     val label: String,
-    val resourceType: ResourceType? = null,
-    val resourceAmount: Int = 0,
-    val secondaryResource: ResourceType? = null,
-    val secondaryAmount: Int = 0,
+    val dismantleItem: ItemType? = null,
+    val dismantleAmount: Int = 0,
+    val secondaryDismantleItem: ItemType? = null,
+    val secondaryDismantleAmount: Int = 0,
     val dismantleTime: Float = 1.15f,
     val isSolid: Boolean = true,
     val isDismantlable: Boolean = true,
@@ -110,6 +110,10 @@ data class WorldProp(
     val isNoClipRelic: Boolean = false,
     val isCrtDesk: Boolean = false,
     val pickupItem: ItemType? = null,
+    val pickupCount: Int = 1,
+    val pickupBatteryPct: Float? = null,
+    val corpseId: String? = null,
+    val dropId: String? = null,
     val vhsTapeId: Int = -1,
     var hitPoints: Int = 3,
     val persistentPropId: String? = null,
@@ -128,7 +132,8 @@ data class WorldProp(
         get() = when {
             isTransition -> "TOCA · $label"
             isNpc -> "TOCA · Hablar ($label)"
-            type == PropType.DEATH_CRATE -> "TOCA · Recuperar equipo"
+            type == PropType.CORPSE_BACKPACK -> "TOCA · Saquear mochila"
+            type == PropType.DROPPED_ITEM -> "TOCA · Recoger $label"
             isCrtDesk -> "TOCA · Escritorio CRT"
             type == PropType.CRAFTING_BENCH -> "TOCA · Mesa de Crafteo"
             type == PropType.STORAGE_CRATE -> "TOCA · Abrir Caja"

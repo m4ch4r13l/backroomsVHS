@@ -667,9 +667,8 @@ class LocalMockSyncClient : WorldSyncClient {
                 var next = inventory
                 val rewards = ArrayList<ServerLootReward>()
                 for (e in entries) {
-                    val item = e.resource?.let { ItemType.fromResource(it) } ?: e.item ?: continue
-                    next = next.addItem(item, e.amount)
-                    rewards.add(ServerLootReward(item.name, e.amount))
+                    next = next.addItem(e.item, e.amount, e.batteryPct)
+                    rewards.add(ServerLootReward(e.item.name, e.amount))
                 }
                 inventory = next
                 inventoryVersion++
@@ -677,25 +676,38 @@ class LocalMockSyncClient : WorldSyncClient {
             }
 
             is InventoryActionIntent.Craft -> {
-                val recipe = CraftingRecipes.allRecipes.firstOrNull { it.id == intent.recipeId }
+                val recipe = CraftingRecipes.findById(intent.recipeId)
                     ?: return InventoryActionResult(false, "UNKNOWN_RECIPE", "Receta desconocida", inventory, inventoryVersion)
+                if (recipe.isFlashlightRecharge) {
+                    val result = inventory.rechargeFlashlight()
+                        ?: return InventoryActionResult(
+                            false,
+                            "INSUFFICIENT_RESOURCES",
+                            "Necesitas una Lámpara descargada y 1× Pila / Celda",
+                            inventory,
+                            inventoryVersion
+                        )
+                    inventory = result.first
+                    inventoryVersion++
+                    return InventoryActionResult(true, "OK", "", inventory, inventoryVersion)
+                }
                 if (recipe.output == ItemType.CROWBAR && inventory.hasCrowbar) {
                     return InventoryActionResult(false, "ALREADY_OWNED", "Ya llevas una Palanca", inventory, inventoryVersion)
                 }
                 if (!inventory.canAfford(recipe.cost)) {
                     return InventoryActionResult(false, "INSUFFICIENT_RESOURCES", "Sincronizado con el servidor", inventory, inventoryVersion)
                 }
-                inventory = inventory.consumeResources(recipe.cost).addItem(recipe.output, recipe.outputAmount)
+                inventory = inventory.consumeItems(recipe.cost).addItem(recipe.output, recipe.outputAmount)
                 inventoryVersion++
                 InventoryActionResult(true, "OK", "", inventory, inventoryVersion)
             }
 
             is InventoryActionIntent.BuildStructure -> {
-                val item = ItemType.entries.firstOrNull { it.name == intent.structureType }
+                val item = ItemType.fromIdOrLegacy(intent.structureType)
                     ?: return InventoryActionResult(false, "INVALID", "Estructura inválida", inventory, inventoryVersion)
                 val nextInv = when {
                     intent.consumeMode == "ITEM" && inventory.itemCount(item) >= 1 -> inventory.consumeItem(item, 1)
-                    inventory.canAfford(item.buildCost) -> inventory.consumeResources(item.buildCost)
+                    inventory.canAfford(item.buildCost) -> inventory.consumeItems(item.buildCost)
                     else -> return InventoryActionResult(false, "INSUFFICIENT_RESOURCES", "Sincronizado con el servidor", inventory, inventoryVersion)
                 }
                 val alongX = abs(cos(Math.toRadians(intent.rot.toDouble()))) >= 0.5
@@ -711,7 +723,7 @@ class LocalMockSyncClient : WorldSyncClient {
                 )
                 val key = chunkKey(intent.level, intent.chunkX, intent.chunkZ)
                 structuresByChunk.getOrPut(key) { mutableListOf() }.add(rec)
-                if (item == ItemType.STORAGE_CRATE) {
+                if (item == ItemType.BASE_CRATE) {
                     boxSlotsById[rec.id] = userId to InventoryState.emptySlotList(STORAGE_CRATE_SLOTS).toMutableList()
                     boxVersions[rec.id] = 1
                 }
@@ -731,12 +743,12 @@ class LocalMockSyncClient : WorldSyncClient {
                 if (target.ownerId != userId) {
                     return InventoryActionResult(false, "FORBIDDEN", "Solo el dueño puede desmontar esto", inventory, inventoryVersion)
                 }
-                val item = ItemType.entries.firstOrNull { it.name == target.type }
+                val item = ItemType.fromIdOrLegacy(target.type)
                 val cost = item?.buildCost.orEmpty()
                 list.removeAt(idx)
                 boxSlotsById.remove(target.id)
                 boxVersions.remove(target.id)
-                inventory = inventory.refundResources(cost)
+                inventory = inventory.refundItems(cost)
                 inventoryVersion++
                 InventoryActionResult(true, "OK", "", inventory, inventoryVersion)
             }

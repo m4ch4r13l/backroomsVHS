@@ -32,12 +32,12 @@ data class PlayerVisualState(
 ) {
     /**
      * Effective item shown in the right hand socket:
-     * - Shows [equippedItem] whenever a valid item is selected.
-     * - Otherwise automatically shows the flashlight when [flashlightOn] is true.
+     * - Only shows held visuals when an actual item is equipped in the active hotbar slot.
+     * - Flashlight emissive lens/flare activates only when FLASHLIGHT is equipped and turned on.
      */
     val showVirtualFlashlight: Boolean
-        get() = equippedItem == null && flashlightOn
+        get() = equippedItem == ItemType.FLASHLIGHT && flashlightOn
 
     val hasAnyHeldVisual: Boolean
-        get() = equippedItem != null || flashlightOn
+        get() = equippedItem != null
 }

@@ -1,9 +1,12 @@
 package com.backrooms.vhs.world
 
 import com.backrooms.vhs.game.BuildModeManager
-import com.backrooms.vhs.game.ResourceType
+import com.backrooms.vhs.game.InventorySlot
+import com.backrooms.vhs.game.ItemType
+import com.backrooms.vhs.map.CorpseRecord
 import com.backrooms.vhs.map.ExplorationMapManager
 import com.backrooms.vhs.map.PlacedStructureRecord
+import com.backrooms.vhs.map.WorldDropRecord
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -165,6 +168,12 @@ class ChunkManager(
                     mm?.getStructuresInChunk(lvl, c.chunkX, c.chunkZ)?.forEach { rec ->
                         injectStructureIntoChunk(rebuilt, rec)
                     }
+                    mm?.getCorpsesInChunk(lvl, nextFloor, c.chunkX, c.chunkZ)?.forEach { cre ->
+                        injectCorpseBackpackIntoChunk(rebuilt, cre)
+                    }
+                    mm?.getWorldDropsInChunk(lvl, nextFloor, c.chunkX, c.chunkZ)?.forEach { dr ->
+                        injectDroppedItemIntoChunk(rebuilt, dr)
+                    }
                     rebuilt.rebuildColliders()
                     val newBatches = MeshBuilder.buildChunkMeshes(rebuilt)
                     if (generationEpoch != epoch) return@execute
@@ -295,6 +304,12 @@ class ChunkManager(
                                     val chunk = gen.generateChunk(cx, cz, activeLvl, mm, activeFlr, isPortalPreview = false, powerState = activePower)
                                     mm?.getStructuresInChunk(activeLvl, cx, cz)?.forEach { rec ->
                                         injectStructureIntoChunk(chunk, rec)
+                                    }
+                                    mm?.getCorpsesInChunk(activeLvl, activeFlr, cx, cz)?.forEach { cre ->
+                                        injectCorpseBackpackIntoChunk(chunk, cre)
+                                    }
+                                    mm?.getWorldDropsInChunk(activeLvl, activeFlr, cx, cz)?.forEach { dr ->
+                                        injectDroppedItemIntoChunk(chunk, dr)
                                     }
                                     chunk.rebuildColliders()
                                     chunk.cpuBatches = MeshBuilder.buildChunkMeshes(chunk)
@@ -732,16 +747,203 @@ class ChunkManager(
         }
     }
 
-    fun spawnDeathCrate(x: Float, z: Float): String? {
-        val chunk = getChunkAtWorld(x, z) ?: return null
-        val rec = mapManager?.recordDeathCrate(chunk.level, x, z, emptyMap(), emptyMap())
-            ?: PlacedStructureRecord("death_${placedIdGen.getAndIncrement()}", chunk.level, PropType.DEATH_CRATE, x, z, true)
+    fun isNearCraftingTable(x: Float, z: Float, radius: Float = 3.8f): Boolean {
+        if (mapManager?.isNearCraftingTable(currentLevel, x, z, radius) == true) return true
+        val rSq = radius * radius
+        for (chunk in chunks.values) {
+            if (chunk.isPortalPreview) continue
+            synchronized(chunk) {
+                for (p in chunk.props) {
+                    if (p.type == PropType.CRAFTING_BENCH) {
+                        val dx = p.aabb.centerX - x
+                        val dz = p.aabb.centerZ - z
+                        if (dx * dx + dz * dz <= rSq) return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    fun spawnCorpseAndBackpack(
+        x: Float,
+        y: Float,
+        z: Float,
+        yawRad: Float,
+        slots: List<InventorySlot>,
+        customId: String? = null,
+        expiresAtMs: Long? = null
+    ): CorpseRecord? {
+        if (slots.none { it.item != null }) return null
+        // Place the interactable 3D backpack cleanly beside the fallen corpse
+        val rightX = cos(yawRad)
+        val rightZ = sin(yawRad)
+        val rawBpX = x + rightX * 0.72f
+        val rawBpZ = z + rightZ * 0.72f
+        val (bpX, bpZ) = findSafePositionNear(rawBpX, rawBpZ, playerRadius = 0.22f, playerHeight = 0.5f, y = 0f)
+        val now = System.currentTimeMillis()
+        val rec = mapManager?.recordCorpse(
+            level = currentLevel,
+            floor = currentFloor,
+            x = x,
+            y = y,
+            z = z,
+            yawRad = yawRad,
+            backpackX = bpX,
+            backpackZ = bpZ,
+            slots = slots,
+            customId = customId,
+            createdAtMs = now,
+            expiresAtMs = expiresAtMs ?: (now + ExplorationMapManager.CORPSE_TTL_MS)
+        ) ?: return null
+        val chunk = getChunkAtWorld(bpX, bpZ) ?: return rec
         synchronized(chunk) {
-            injectStructureIntoChunk(chunk, rec)
+            chunk.props.removeAll { it.corpseId == rec.id }
+            injectCorpseBackpackIntoChunk(chunk, rec)
             chunk.rebuildColliders()
         }
         rebuildChunkMeshAsync(chunk)
-        return rec.id
+        return rec
+    }
+
+    fun applyRemoteCorpse(rec: CorpseRecord) {
+        mapManager?.recordCorpse(
+            level = rec.level,
+            floor = rec.floor,
+            x = rec.x,
+            y = rec.y,
+            z = rec.z,
+            yawRad = rec.yawRad,
+            backpackX = rec.backpackX,
+            backpackZ = rec.backpackZ,
+            slots = rec.slots,
+            customId = rec.id,
+            createdAtMs = rec.createdAtMs,
+            expiresAtMs = rec.expiresAtMs
+        )
+        if (rec.level != currentLevel || rec.floor != currentFloor) return
+        val chunk = getChunkAtWorld(rec.backpackX, rec.backpackZ) ?: return
+        synchronized(chunk) {
+            chunk.props.removeAll { it.corpseId == rec.id }
+            injectCorpseBackpackIntoChunk(chunk, rec)
+            chunk.rebuildColliders()
+        }
+        rebuildChunkMeshAsync(chunk)
+    }
+
+    fun removeCorpse(level: LevelType, corpseId: String) {
+        mapManager?.removeCorpse(level, corpseId)
+        if (level != currentLevel) return
+        for (chunk in chunks.values) {
+            if (chunk.isPortalPreview) continue
+            val removed = synchronized(chunk) {
+                val ok = chunk.props.removeAll { it.corpseId == corpseId }
+                if (ok) chunk.rebuildColliders()
+                ok
+            }
+            if (removed) {
+                rebuildChunkMeshAsync(chunk)
+            }
+        }
+    }
+
+    fun pruneExpiredCorpses(): List<String> {
+        val expired = mapManager?.pruneExpiredCorpses() ?: return emptyList()
+        if (expired.isEmpty()) return emptyList()
+        val removedIds = ArrayList<String>(expired.size)
+        for ((lvl, cid) in expired) {
+            removedIds.add(cid)
+            if (lvl == currentLevel) {
+                for (chunk in chunks.values) {
+                    if (chunk.isPortalPreview) continue
+                    val removed = synchronized(chunk) {
+                        val ok = chunk.props.removeAll { it.corpseId == cid }
+                        if (ok) chunk.rebuildColliders()
+                        ok
+                    }
+                    if (removed) rebuildChunkMeshAsync(chunk)
+                }
+            }
+        }
+        return removedIds
+    }
+
+    fun spawnDroppedItem(
+        playerX: Float,
+        playerZ: Float,
+        yawRad: Float,
+        itemType: ItemType,
+        count: Int,
+        batteryPct: Float? = null,
+        customId: String? = null
+    ): WorldDropRecord? {
+        val fx = sin(yawRad)
+        val fz = -cos(yawRad)
+        val rawX = playerX + fx * 0.95f
+        val rawZ = playerZ + fz * 0.95f
+        val (dx, dz) = findSafePositionNear(rawX, rawZ, playerRadius = 0.18f, playerHeight = 0.35f, y = 0f)
+        val rec = mapManager?.recordWorldDrop(
+            level = currentLevel,
+            floor = currentFloor,
+            x = dx,
+            z = dz,
+            itemType = itemType,
+            count = count,
+            batteryPct = batteryPct,
+            customId = customId
+        ) ?: return null
+        val chunk = getChunkAtWorld(dx, dz) ?: return rec
+        synchronized(chunk) {
+            chunk.props.removeAll { it.dropId == rec.id }
+            injectDroppedItemIntoChunk(chunk, rec)
+            chunk.rebuildColliders()
+        }
+        rebuildChunkMeshAsync(chunk)
+        return rec
+    }
+
+    fun removeDroppedItem(prop: WorldProp): Boolean {
+        val dropId = prop.dropId
+        if (dropId != null) {
+            mapManager?.removeWorldDrop(currentLevel, dropId)
+        }
+        return removeProp(prop)
+    }
+
+    private fun injectCorpseBackpackIntoChunk(chunk: Chunk, rec: CorpseRecord) {
+        val box = AABB.fromCenter(rec.backpackX, 0f, rec.backpackZ, 0.48f, 0.42f, 0.44f)
+        chunk.props.add(
+            WorldProp(
+                id = placedIdGen.getAndIncrement(),
+                chunkKey = chunk.key,
+                aabb = box,
+                type = PropType.CORPSE_BACKPACK,
+                label = "Mochila de cadáver",
+                isSolid = false,
+                isDismantlable = false,
+                corpseId = rec.id
+            )
+        )
+    }
+
+    private fun injectDroppedItemIntoChunk(chunk: Chunk, rec: WorldDropRecord) {
+        val box = AABB.fromCenter(rec.x, 0f, rec.z, 0.34f, 0.28f, 0.34f)
+        val label = if (rec.count > 1) "${rec.itemType.displayName} ×${rec.count}" else rec.itemType.displayName
+        chunk.props.add(
+            WorldProp(
+                id = placedIdGen.getAndIncrement(),
+                chunkKey = chunk.key,
+                aabb = box,
+                type = PropType.DROPPED_ITEM,
+                label = label,
+                isSolid = false,
+                isDismantlable = false,
+                pickupItem = rec.itemType,
+                pickupCount = rec.count,
+                pickupBatteryPct = rec.batteryPct,
+                dropId = rec.id
+            )
+        )
     }
 
     fun placeChalkMark(
@@ -970,7 +1172,7 @@ class ChunkManager(
     private fun injectStructureIntoChunk(chunk: Chunk, rec: PlacedStructureRecord) {
         val box: AABB
         val label: String
-        val resType: ResourceType?
+        val dismItem: ItemType?
         val isSolid: Boolean
         var isCrt = false
         var isHide = false
@@ -979,7 +1181,7 @@ class ChunkManager(
             PropType.WALL_PANEL -> {
                 box = BuildModeManager.computeFootprintAabb(PropType.WALL_PANEL, rec.x, rec.z, rec.alongX)
                 label = "Pared Modular"
-                resType = ResourceType.MAT
+                dismItem = ItemType.WOOD_PLANK
                 isSolid = true
                 hitPoints = 8
                 syncArchitectureEdge(rec.x, rec.z, rec.alongX, WallType.SOLID)
@@ -987,8 +1189,8 @@ class ChunkManager(
 
             PropType.DOOR_WALL -> {
                 box = BuildModeManager.computeFootprintAabb(PropType.DOOR_WALL, rec.x, rec.z, rec.alongX)
-                label = "Marco con Puerta"
-                resType = ResourceType.MAT
+                label = "Pared c/ Puerta"
+                dismItem = ItemType.WOOD_PLANK
                 isSolid = false // Split into flanking jamb colliders inside Chunk.rebuildColliders()
                 hitPoints = 6
                 syncArchitectureEdge(rec.x, rec.z, rec.alongX, WallType.DOORWAY)
@@ -1022,15 +1224,15 @@ class ChunkManager(
             PropType.COT_BED -> {
                 box = BuildModeManager.computeFootprintAabb(PropType.COT_BED, rec.x, rec.z, rec.alongX)
                 label = "Catre de Refugio"
-                resType = ResourceType.MAT
+                dismItem = ItemType.WOOD_PLANK
                 isSolid = true
                 isHide = true
             }
 
             PropType.WOOD_BARRICADE -> {
                 box = BuildModeManager.computeFootprintAabb(PropType.WOOD_BARRICADE, rec.x, rec.z, rec.alongX)
-                label = "Barricada"
-                resType = ResourceType.MAT
+                label = "Barricada Alta"
+                dismItem = ItemType.WOOD_PLANK
                 isSolid = true
                 hitPoints = 4
             }
@@ -1038,7 +1240,7 @@ class ChunkManager(
             PropType.STABLE_LAMP -> {
                 box = BuildModeManager.computeFootprintAabb(PropType.STABLE_LAMP, rec.x, rec.z, rec.alongX)
                 label = "Lámpara Estable"
-                resType = ResourceType.ELC
+                dismItem = ItemType.WIRE_PART
                 isSolid = true
                 chunk.lamps.add(
                     LampNode(
@@ -1055,14 +1257,14 @@ class ChunkManager(
             PropType.CRAFTING_BENCH -> {
                 box = BuildModeManager.computeFootprintAabb(PropType.CRAFTING_BENCH, rec.x, rec.z, rec.alongX)
                 label = "Mesa de Crafteo"
-                resType = ResourceType.MAT
+                dismItem = ItemType.WOOD_PLANK
                 isSolid = true
             }
 
             PropType.CRT_DESK -> {
                 box = BuildModeManager.computeFootprintAabb(PropType.CRT_DESK, rec.x, rec.z, rec.alongX)
                 label = "Escritorio CRT"
-                resType = ResourceType.ELC
+                dismItem = ItemType.WOOD_PLANK
                 isSolid = true
                 isCrt = true
                 chunk.lamps.add(
@@ -1078,22 +1280,15 @@ class ChunkManager(
 
             PropType.STORAGE_CRATE -> {
                 box = BuildModeManager.computeFootprintAabb(PropType.STORAGE_CRATE, rec.x, rec.z, rec.alongX)
-                label = "Caja de Almacenamiento"
-                resType = ResourceType.MAT
+                label = "Caja de Base"
+                dismItem = ItemType.WOOD_PLANK
                 isSolid = true
-            }
-
-            PropType.DEATH_CRATE -> {
-                box = AABB.fromCenter(rec.x, 0f, rec.z, 0.72f, 0.56f, 0.68f)
-                label = "Equipo perdido"
-                resType = null
-                isSolid = false
             }
 
             PropType.MAP_BEACON -> {
                 box = BuildModeManager.computeFootprintAabb(PropType.MAP_BEACON, rec.x, rec.z, rec.alongX)
-                label = "Baliza de Mapa"
-                resType = ResourceType.ELC
+                label = "Baliza de Cinta"
+                dismItem = ItemType.DUCT_TAPE
                 isSolid = false
                 chunk.lamps.add(
                     LampNode(
@@ -1119,11 +1314,11 @@ class ChunkManager(
                 aabb = box,
                 type = rec.type,
                 label = label,
-                resourceType = resType,
-                resourceAmount = 1,
+                dismantleItem = dismItem,
+                dismantleAmount = 1,
                 dismantleTime = 1.3f,
                 isSolid = isSolid,
-                isDismantlable = rec.type != PropType.DEATH_CRATE,
+                isDismantlable = true,
                 alongX = rec.alongX,
                 isPlayerStructure = true,
                 structureId = rec.id,

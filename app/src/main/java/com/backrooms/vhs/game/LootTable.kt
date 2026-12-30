@@ -4,44 +4,46 @@ import com.backrooms.vhs.world.LevelType
 import kotlin.random.Random
 
 data class LootEntry(
-    val resource: ResourceType? = null,
-    val item: ItemType? = null,
-    val amount: Int
+    val item: ItemType,
+    val amount: Int,
+    val batteryPct: Float? = if (item == ItemType.FLASHLIGHT) 100f else null
 ) {
-    fun shortLabel(): String = when {
-        resource != null -> "+$amount ${resource.shortCode}"
-        item != null -> "+$amount ${item.displayName}"
-        else -> ""
-    }
+    fun shortLabel(): String = "+$amount ${item.displayName}"
 }
 
 object LootTable {
     /**
-     * Rolls coherent random loot for interactive containers using the 3-family economy (MAT, ELC, SUM)
-     * plus occasional tactical items (flare, can, chalk, almond water, battery).
+     * Rolls concrete loot for interactive containers (zero MAT/ELC/SUM).
+     * Guarantees base materials plus thematic tactical, consumable, or rare unique drops (incl. flashlight).
      */
     fun roll(level: LevelType, seedKey: Long): List<LootEntry> {
         val rng = Random(seedKey)
-        val rewards = ArrayList<LootEntry>(2)
+        val rewards = ArrayList<LootEntry>(3)
 
         when (level) {
             LevelType.LEVEL_0 -> {
                 val p = rng.nextInt(100)
                 rewards.add(
                     when {
-                        p < 42 -> LootEntry(resource = ResourceType.MAT, amount = rng.nextInt(1, 3))
-                        p < 70 -> LootEntry(resource = ResourceType.SUM, amount = rng.nextInt(1, 3))
-                        else -> LootEntry(resource = ResourceType.ELC, amount = rng.nextInt(1, 2))
+                        p < 22 -> LootEntry(ItemType.WOOD_PLANK, rng.nextInt(1, 3))
+                        p < 40 -> LootEntry(ItemType.SCRAP_METAL, rng.nextInt(1, 3))
+                        p < 58 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
+                        p < 73 -> LootEntry(ItemType.RAG_CLEAN, rng.nextInt(1, 3))
+                        p < 85 -> LootEntry(ItemType.WIRE_PART, rng.nextInt(1, 2))
+                        p < 93 -> LootEntry(ItemType.OLD_CELL, 1)
+                        else -> LootEntry(ItemType.CHEM_TUBE, 1)
                     }
                 )
                 val b = rng.nextInt(100)
                 when {
-                    b < 16 -> rewards.add(LootEntry(item = ItemType.FLARE, amount = 1))
-                    b < 30 -> rewards.add(LootEntry(item = ItemType.EMPTY_CAN, amount = 1))
-                    b < 46 -> rewards.add(LootEntry(item = ItemType.CHALK, amount = 2))
-                    b < 60 -> rewards.add(LootEntry(item = ItemType.ALMOND_WATER, amount = 1))
-                    b < 72 -> rewards.add(LootEntry(item = ItemType.BATTERY, amount = 1))
-                    b < 82 -> rewards.add(LootEntry(item = ItemType.BANDAGE, amount = 1))
+                    b < 14 -> rewards.add(LootEntry(ItemType.FLARE, 1))
+                    b < 28 -> rewards.add(LootEntry(ItemType.EMPTY_CAN, 1))
+                    b < 42 -> rewards.add(LootEntry(ItemType.CHALK_TAPE, 2))
+                    b < 56 -> rewards.add(LootEntry(ItemType.ALMOND_WATER, 1))
+                    b < 68 -> rewards.add(LootEntry(ItemType.BATTERY_CELL, 1))
+                    b < 78 -> rewards.add(LootEntry(ItemType.BANDAGE, 1))
+                    b < 83 -> rewards.add(LootEntry(ItemType.FLASHLIGHT, 1, batteryPct = rng.nextInt(35, 95).toFloat()))
+                    b < 87 -> rewards.add(LootEntry(ItemType.CROWBAR, 1))
                 }
             }
 
@@ -49,17 +51,25 @@ object LootTable {
                 val p = rng.nextInt(100)
                 rewards.add(
                     when {
-                        p < 36 -> LootEntry(resource = ResourceType.MAT, amount = rng.nextInt(2, 4))
-                        p < 72 -> LootEntry(resource = ResourceType.ELC, amount = rng.nextInt(1, 3))
-                        else -> LootEntry(resource = ResourceType.SUM, amount = rng.nextInt(1, 3))
+                        p < 22 -> LootEntry(ItemType.SCRAP_METAL, rng.nextInt(2, 4))
+                        p < 40 -> LootEntry(ItemType.WOOD_PLANK, rng.nextInt(1, 3))
+                        p < 56 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
+                        p < 70 -> LootEntry(ItemType.WIRE_PART, rng.nextInt(1, 3))
+                        p < 82 -> LootEntry(ItemType.OLD_CELL, rng.nextInt(1, 2))
+                        p < 92 -> LootEntry(ItemType.CHEM_TUBE, rng.nextInt(1, 2))
+                        else -> LootEntry(ItemType.RAG_CLEAN, rng.nextInt(1, 3))
                     }
                 )
                 val b = rng.nextInt(100)
                 when {
-                    b < 22 -> rewards.add(LootEntry(item = ItemType.FLARE, amount = 1))
-                    b < 38 -> rewards.add(LootEntry(item = ItemType.BATTERY, amount = 1))
-                    b < 54 -> rewards.add(LootEntry(item = ItemType.ALMOND_WATER, amount = 1))
-                    b < 66 -> rewards.add(LootEntry(item = ItemType.EXTINGUISHER, amount = 1))
+                    b < 18 -> rewards.add(LootEntry(ItemType.FLARE, 1))
+                    b < 34 -> rewards.add(LootEntry(ItemType.BATTERY_CELL, 1))
+                    b < 48 -> rewards.add(LootEntry(ItemType.ALMOND_WATER, 1))
+                    b < 58 -> rewards.add(LootEntry(ItemType.EXTINGUISHER, 1))
+                    b < 66 -> rewards.add(LootEntry(ItemType.EMPTY_CAN, 1))
+                    b < 73 -> rewards.add(LootEntry(ItemType.BANDAGE, 1))
+                    b < 79 -> rewards.add(LootEntry(ItemType.FLASHLIGHT, 1, batteryPct = rng.nextInt(30, 90).toFloat()))
+                    b < 84 -> rewards.add(LootEntry(ItemType.WALKIE_RADIO, 1))
                 }
             }
 
@@ -67,16 +77,23 @@ object LootTable {
                 val p = rng.nextInt(100)
                 rewards.add(
                     when {
-                        p < 48 -> LootEntry(resource = ResourceType.ELC, amount = rng.nextInt(2, 4))
-                        p < 78 -> LootEntry(resource = ResourceType.MAT, amount = rng.nextInt(1, 3))
-                        else -> LootEntry(resource = ResourceType.SUM, amount = rng.nextInt(1, 3))
+                        p < 24 -> LootEntry(ItemType.WIRE_PART, rng.nextInt(2, 4))
+                        p < 46 -> LootEntry(ItemType.OLD_CELL, rng.nextInt(1, 3))
+                        p < 66 -> LootEntry(ItemType.CHEM_TUBE, rng.nextInt(1, 3))
+                        p < 82 -> LootEntry(ItemType.SCRAP_METAL, rng.nextInt(1, 3))
+                        p < 92 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 2))
+                        else -> LootEntry(ItemType.RAG_CLEAN, rng.nextInt(1, 2))
                     }
                 )
                 val b = rng.nextInt(100)
                 when {
-                    b < 28 -> rewards.add(LootEntry(item = ItemType.BATTERY, amount = 1))
-                    b < 46 -> rewards.add(LootEntry(item = ItemType.FLARE, amount = 2))
-                    b < 62 -> rewards.add(LootEntry(item = ItemType.ALMOND_WATER, amount = 1))
+                    b < 24 -> rewards.add(LootEntry(ItemType.BATTERY_CELL, 1))
+                    b < 42 -> rewards.add(LootEntry(ItemType.FLARE, 2))
+                    b < 56 -> rewards.add(LootEntry(ItemType.ALMOND_WATER, 1))
+                    b < 66 -> rewards.add(LootEntry(ItemType.BANDAGE, 1))
+                    b < 74 -> rewards.add(LootEntry(ItemType.EXTINGUISHER, 1))
+                    b < 80 -> rewards.add(LootEntry(ItemType.FLASHLIGHT, 1, batteryPct = rng.nextInt(40, 100).toFloat()))
+                    b < 85 -> rewards.add(LootEntry(ItemType.WALKIE_RADIO, 1))
                 }
             }
         }

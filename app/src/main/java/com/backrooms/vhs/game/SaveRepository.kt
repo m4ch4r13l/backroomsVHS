@@ -42,8 +42,8 @@ data class SaveSlotData(
 )
 
 /**
- * Dynamic multi-slot JSON save repository (schemaVersion = 2 for slot-based stacks).
- * Older pre-slot saves are discarded cleanly on load as requested.
+ * Dynamic multi-slot JSON save repository (schemaVersion = 3).
+ * Gracefully migrates v2 saves by translating old ItemType names and stripping removed MAT/ELC/SUM slots.
  */
 class SaveRepository(context: Context) {
     private val savesDir = File(context.filesDir, "saves").apply { mkdirs() }
@@ -52,7 +52,7 @@ class SaveRepository(context: Context) {
     @Synchronized
     fun listSlots(): List<SaveSlotMeta> {
         val raw = readIndex() ?: return emptyList()
-        if (raw.optInt("schemaVersion", 1) < SCHEMA_VERSION) {
+        if (raw.optInt("schemaVersion", 1) < MIN_MIGRATABLE_SCHEMA) {
             purgeLegacySaves()
             return emptyList()
         }
@@ -78,7 +78,7 @@ class SaveRepository(context: Context) {
 
     @Synchronized
     fun getLastActiveSlotId(): String? = readIndex()
-        ?.takeIf { it.optInt("schemaVersion", 1) >= SCHEMA_VERSION }
+        ?.takeIf { it.optInt("schemaVersion", 1) >= MIN_MIGRATABLE_SCHEMA }
         ?.optString("lastActiveId")
         ?.takeIf { it.isNotBlank() }
 
@@ -132,7 +132,7 @@ class SaveRepository(context: Context) {
         }
         return try {
             val obj = JSONObject(file.readText())
-            if (obj.optInt("schemaVersion", 1) < SCHEMA_VERSION) {
+            if (obj.optInt("schemaVersion", 1) < MIN_MIGRATABLE_SCHEMA) {
                 file.delete()
                 return metaFromIndex?.let { SaveSlotData(it, null, null) }
             }
@@ -215,6 +215,7 @@ class SaveRepository(context: Context) {
         put("flashOn", p.flashlightOn)
         put("crouch", p.isCrouching)
         put("hotbar", p.selectedHotbarIndex)
+        put("hasInitRun", p.inventory.hasInitializedRun)
         if (p.respawnX != null && p.respawnZ != null) {
             put("respawnX", p.respawnX.toDouble())
             put("respawnZ", p.respawnZ.toDouble())
@@ -224,8 +225,11 @@ class SaveRepository(context: Context) {
             val st = s.item ?: continue
             val so = JSONObject()
             so.put("i", s.index)
-            so.put("t", st.type.name)
+            so.put("t", st.type.id)
             so.put("c", st.count)
+            if (st.batteryPct != null) {
+                so.put("b", st.batteryPct.toDouble())
+            }
             slotsArr.put(so)
         }
         put("slots", slotsArr)
@@ -235,17 +239,26 @@ class SaveRepository(context: Context) {
     }
 
     private fun jsonToPlayer(o: JSONObject): PlayerSaveSnapshot {
-        val slots = InventoryState.emptySlotList(TOTAL_PLAYER_SLOTS).toMutableList()
+        var slots = InventoryState.emptySlotList(TOTAL_PLAYER_SLOTS).toMutableList()
         val sArr = o.optJSONArray("slots")
         if (sArr != null) {
             for (k in 0 until sArr.length()) {
                 val so = sArr.optJSONObject(k) ?: continue
                 val idx = so.optInt("i", -1)
                 if (idx !in 0 until TOTAL_PLAYER_SLOTS) continue
-                val type = runCatching { ItemType.valueOf(so.optString("t")) }.getOrNull() ?: continue
+                val type = ItemType.fromIdOrLegacy(so.optString("t")) ?: continue
                 val count = so.optInt("c", 0).coerceIn(1, type.maxStack)
-                slots[idx] = InventorySlot(idx, ItemStack(type, count, type.maxStack))
+                val bat = when {
+                    so.has("b") && !so.isNull("b") -> so.optDouble("b", 100.0).toFloat().coerceIn(0f, 100f)
+                    type == ItemType.FLASHLIGHT -> o.optDouble("battery", 100.0).toFloat().coerceIn(0f, 100f)
+                    else -> null
+                }
+                slots[idx] = InventorySlot(idx, ItemStack(type, count, type.maxStack, batteryPct = bat))
             }
+        }
+        // Migrate legacy hasCrowbar flag into an actual CROWBAR item slot if missing
+        if (o.optBoolean("crowbar", false) && slots.none { it.item?.type == ItemType.CROWBAR }) {
+            slots = SlotOps.insertStackFirst(slots, ItemType.CROWBAR, 1, preferBackpack = true).toMutableList()
         }
         val found = mutableSetOf<Int>()
         o.optJSONArray("vhsFound")?.let { arr ->
@@ -256,6 +269,7 @@ class SaveRepository(context: Context) {
             for (i in 0 until arr.length()) played.add(arr.optInt(i))
         }
         val selHotbar = o.optInt("hotbar", 0).coerceIn(0, HOTBAR_SLOT_COUNT - 1)
+        val hasInit = o.optBoolean("hasInitRun", true)
         return PlayerSaveSnapshot(
             x = o.optDouble("x", 20.0).toFloat(),
             z = o.optDouble("z", 20.0).toFloat(),
@@ -265,12 +279,12 @@ class SaveRepository(context: Context) {
             sanity = o.optDouble("sanity", 100.0).toFloat(),
             battery = o.optDouble("battery", 100.0).toFloat(),
             stamina = o.optDouble("stamina", 100.0).toFloat(),
-            flashlightOn = o.optBoolean("flashOn", true),
+            flashlightOn = o.optBoolean("flashOn", false),
             isCrouching = o.optBoolean("crouch", false),
             inventory = InventoryState(
                 slots = slots,
                 selectedHotbarIndex = selHotbar,
-                hasCrowbar = o.optBoolean("crowbar", false),
+                hasInitializedRun = hasInit,
                 vhsTapesFound = found,
                 vhsTapesPlayed = played
             ),
@@ -288,6 +302,7 @@ class SaveRepository(context: Context) {
     }
 
     companion object {
-        const val SCHEMA_VERSION = 2
+        const val MIN_MIGRATABLE_SCHEMA = 2
+        const val SCHEMA_VERSION = 3
     }
 }

@@ -1,6 +1,6 @@
 package com.backrooms.vhs.world
 
-import com.backrooms.vhs.game.ResourceType
+import com.backrooms.vhs.game.ItemType
 import com.backrooms.vhs.map.ExplorationMapManager
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -763,7 +763,7 @@ class WorldGenerator(
                     WorldProp(
                         propIdGen.getAndIncrement(), chunk.key,
                         AABB.fromCenter(ox + 6.45f * cs, 0f, oz + 5.75f * cs, 1.32f, 0.76f, 0.66f),
-                        PropType.OFFICE_DESK, "Escritorio de Puesto", ResourceType.MAT, 2, ResourceType.ELC, 2, 1.15f, alongX = true, isHideSpot = true
+                        PropType.OFFICE_DESK, "Escritorio de Puesto", ItemType.WOOD_PLANK, 2, ItemType.WIRE_PART, 1, 1.15f, alongX = true, isHideSpot = true
                     )
                 )
                 addContainer(9, 6, 0, ox + 9.45f * cs, oz + 6.50f * cs, PropType.CARDBOARD_BOX, "Caja de Cartón", true, 0.68f, 0.54f, 0.56f)
@@ -772,7 +772,7 @@ class WorldGenerator(
                     WorldProp(
                         propIdGen.getAndIncrement(), chunk.key,
                         AABB.fromCenter(ox + 9.35f * cs, 0f, oz + 9.35f * cs, 0.76f, 0.70f, 0.70f),
-                        PropType.WOOD_CRATE, "Caja de Madera", ResourceType.MAT, 3, ResourceType.ELC, 1, 0.90f
+                        PropType.WOOD_CRATE, "Caja de Madera", ItemType.WOOD_PLANK, 3, ItemType.DUCT_TAPE, 1, 0.90f
                     )
                 )
                 continue
@@ -839,9 +839,9 @@ class WorldGenerator(
                 val box = AABB.fromCenter(wx, 0f, wz, 1.28f, 0.76f, 0.66f)
                 if (chunk.props.none { it.aabb.intersects(box.expandedXZ(0.15f)) }) {
                     val prop = if (level == LevelType.LEVEL_0) {
-                        WorldProp(propIdGen.getAndIncrement(), chunk.key, box, PropType.OFFICE_DESK, "Escritorio", ResourceType.MAT, 2, ResourceType.ELC, 1, 1.25f, alongX = true)
+                        WorldProp(propIdGen.getAndIncrement(), chunk.key, box, PropType.OFFICE_DESK, "Escritorio", ItemType.WOOD_PLANK, 2, ItemType.WIRE_PART, 1, 1.25f, alongX = true)
                     } else {
-                        WorldProp(propIdGen.getAndIncrement(), chunk.key, AABB.fromCenter(wx, 0f, wz, 0.80f, 0.74f, 0.74f), PropType.WOOD_CRATE, "Palet / Caja", ResourceType.MAT, 3, ResourceType.SUM, 1, 1.0f)
+                        WorldProp(propIdGen.getAndIncrement(), chunk.key, AABB.fromCenter(wx, 0f, wz, 0.80f, 0.74f, 0.74f), PropType.WOOD_CRATE, "Palet / Caja", ItemType.WOOD_PLANK, 3, ItemType.CHEM_TUBE, 1, 1.0f)
                     }
                     chunk.props.add(prop)
                 }

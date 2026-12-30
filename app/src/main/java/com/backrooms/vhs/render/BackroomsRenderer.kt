@@ -13,7 +13,6 @@ import com.backrooms.vhs.game.NoiseEvent
 import com.backrooms.vhs.game.PlayerState
 import com.backrooms.vhs.game.PlayerVisualState
 import com.backrooms.vhs.game.ProceduralAudioEngine
-import com.backrooms.vhs.game.ResourceType
 import com.backrooms.vhs.game.SmokeCloud
 import com.backrooms.vhs.game.ThrownCan
 import com.backrooms.vhs.game.ThrownFlare
@@ -52,7 +51,8 @@ data class HudSnapshot(
     val sanity: Float = 100f,
     val battery: Float = 100f,
     val stamina: Float = 100f,
-    val flashlightOn: Boolean = true,
+    val flashlightOn: Boolean = false,
+    val holdingFlashlight: Boolean = false,
     val isCrouching: Boolean = false,
     val isSprinting: Boolean = false,
     val isHidden: Boolean = false,
@@ -91,18 +91,42 @@ data class HudSnapshot(
 
 interface GameRenderCallbacks {
     fun onHudSnapshot(snapshot: HudSnapshot)
-    fun onResourcesCollected(primary: ResourceType, amount: Int, secondary: ResourceType?, secondaryAmount: Int, label: String)
+    fun onResourcesCollected(primary: ItemType, amount: Int, secondary: ItemType?, secondaryAmount: Int, label: String)
     fun onContainerLooted(prop: WorldProp)
     fun onDoorToggled(isOpen: Boolean)
     fun onStructurePlaced(type: PropType): Boolean
-    fun onPlayerDied(timeSec: Int, level: LevelType)
-    fun onPlayerCaught(deathX: Float, deathZ: Float, level: LevelType)
+    fun onPlayerDied(
+        timeSec: Int,
+        level: LevelType,
+        deathX: Float,
+        deathY: Float,
+        deathZ: Float,
+        deathYawRad: Float,
+        floor: Int
+    )
+    fun onPlayerCaught(
+        deathX: Float,
+        deathY: Float,
+        deathZ: Float,
+        deathYawRad: Float,
+        level: LevelType,
+        floor: Int
+    )
     fun onLevelChanged(level: LevelType)
     fun onOpenCraftingBench()
     fun onOpenStorageCrate(structureId: String)
+    fun onOpenCorpseBackpack(corpseId: String)
     fun onOpenCrtDesk()
-    fun onPickupItem(item: ItemType, vhsTapeId: Int, label: String)
-    fun onRecoverDeathCrate(prop: WorldProp)
+    fun onPickupItem(
+        item: ItemType,
+        count: Int,
+        batteryPct: Float?,
+        vhsTapeId: Int,
+        label: String,
+        dropId: String?
+    )
+    fun onFlashlightBatteryChanged(newBatteryPct: Float) {}
+    fun onCorpsesExpired(expiredIds: List<String>) {}
     fun onConsumeHotbarItem(item: ItemType): Boolean
     fun onNoClipRelicExamined()
     fun onToast(message: String)
@@ -263,14 +287,14 @@ class BackroomsRenderer(
     private var debugDummyTime = 0f
     private var debugDummyVisualState = PlayerVisualState(id = "debug_remote")
     private val debugHeldCycle: List<ItemType?> = listOf(
-        null, // flashlight auto-visible when flashlightOn = true
+        ItemType.FLASHLIGHT,
         ItemType.EXTINGUISHER,
         ItemType.FLARE,
         ItemType.STABLE_LAMP,
         ItemType.ALMOND_WATER,
         ItemType.EMPTY_CAN,
         ItemType.CROWBAR,
-        ItemType.CHALK
+        ItemType.CHALK_TAPE
     )
     private val chalkLinesData = FloatArray(12 * 3) // 6 line segments for chalk arrow
     private val chalkLinesBuffer: FloatBuffer = ByteBuffer
@@ -394,6 +418,7 @@ class BackroomsRenderer(
     @Volatile var requestRespawnAtBase = false
     @Volatile var pendingAlmondWaterHeal = false
     @Volatile var pendingBatteryRecharge = false
+    @Volatile var pendingSetFlashlightBattery: Float? = null
     @Volatile var requestSwitchLevelFloor: Pair<LevelType, Int>? = null
     @Volatile var requestTeleportToNearestStair = false
     @Volatile var requestCyclePowerState = false
@@ -403,6 +428,8 @@ class BackroomsRenderer(
     private var pendingStairTarget: com.backrooms.vhs.world.StairPortal? = null
     private var stairFadePeakSwapped = false
     private var lastL1EntityRollSec = -99f
+    private var corpsePruneTimerSec = 0f
+    private var lastReportedBatteryPct = 100f
     private val chunkModelMatrix = FloatArray(16)
     @Volatile var pendingBandageHeal = false
 
@@ -659,7 +686,8 @@ class BackroomsRenderer(
                 targetProp.isTransition ||
                     targetProp.type == PropType.CRAFTING_BENCH ||
                     targetProp.type == PropType.STORAGE_CRATE ||
-                    targetProp.type == PropType.DEATH_CRATE ||
+                    targetProp.type == PropType.CORPSE_BACKPACK ||
+                    targetProp.type == PropType.DROPPED_ITEM ||
                     targetProp.isCrtDesk ||
                     targetProp.pickupItem != null ||
                     targetProp.isFakeDoor ||
@@ -669,6 +697,7 @@ class BackroomsRenderer(
                     targetProp.isHideSpot ||
                     canLoot
                 ))
+            val holdingFlashlight = localEquippedItem == ItemType.FLASHLIGHT
             callbacks.onHudSnapshot(
                 HudSnapshot(
                     level = activeLevel,
@@ -678,7 +707,8 @@ class BackroomsRenderer(
                     sanity = player.sanity,
                     battery = player.battery,
                     stamina = player.stamina,
-                    flashlightOn = player.flashlightOn,
+                    flashlightOn = holdingFlashlight && player.flashlightOn,
+                    holdingFlashlight = holdingFlashlight,
                     isCrouching = player.isCrouching,
                     isSprinting = player.isSprinting,
                     isHidden = player.isHidden,
@@ -825,9 +855,26 @@ class BackroomsRenderer(
             callbacks.onToast("Energía Nivel 1: ${next.label}")
         }
 
+        val forcedBat = pendingSetFlashlightBattery
+        if (forcedBat != null) {
+            pendingSetFlashlightBattery = null
+            player.battery = forcedBat.coerceIn(0f, 100f)
+            lastReportedBatteryPct = player.battery
+            if (!isCreativeMode && player.battery <= 0.01f) {
+                player.flashlightOn = false
+            }
+        }
+        if (localEquippedItem != ItemType.FLASHLIGHT && player.flashlightOn) {
+            player.flashlightOn = false
+        }
+
         if (requestToggleFlashlight) {
             requestToggleFlashlight = false
-            player.flashlightOn = if (isCreativeMode || player.battery > 0.5f) !player.flashlightOn else false
+            if (localEquippedItem == ItemType.FLASHLIGHT) {
+                player.flashlightOn = if (isCreativeMode || player.battery > 0.5f) !player.flashlightOn else false
+            } else {
+                player.flashlightOn = false
+            }
         }
         if (requestJump) {
             requestJump = false
@@ -843,6 +890,7 @@ class BackroomsRenderer(
             player.x = rx; player.z = rz; player.y = 0f; player.vy = 0f
             player.isHiddenInLocker = false; player.isHidden = false
             player.posture = FurniturePosture.NONE; player.seatY = 0f; player.mountedPropId = -1L
+            player.flashlightOn = false
             player.health = 85f
             player.sanity = (player.sanity - 15f).coerceAtLeast(35f)
             player.stamina = 100f
@@ -858,6 +906,8 @@ class BackroomsRenderer(
         if (pendingBatteryRecharge) {
             pendingBatteryRecharge = false
             player.battery = (player.battery + 70f).coerceAtMost(100f)
+            lastReportedBatteryPct = player.battery
+            audioEngine.triggerCraftSound()
         }
         if (pendingBandageHeal) {
             pendingBandageHeal = false
@@ -1008,7 +1058,7 @@ class BackroomsRenderer(
                 callbacks.onToast("Lata lanzada")
             }
 
-            ItemType.CHALK -> {
+            ItemType.CHALK_TAPE -> {
                 val mx = player.x + fx * 1.1f
                 val mz = player.z + fz * 1.1f
                 val markId = chunkManager.placeChalkMark(mx, 0.04f, mz, player.yawRad, onWall = false)
@@ -1250,8 +1300,12 @@ class BackroomsRenderer(
                     player.vhsSpike = 0.78f
                     audioEngine.triggerDamageSound()
                     val deathX = player.x
+                    val deathY = player.y
                     val deathZ = player.z
-                    chunkManager.spawnDeathCrate(deathX, deathZ)
+                    val deathYaw = player.yawRad
+                    val deathLevel = chunkManager.currentLevel
+                    val deathFloor = chunkManager.currentFloor
+                    player.flashlightOn = false
                     val (rx, rz) = chunkManager.findNearestCotOrSpawn(deathX, deathZ)
                     player.x = rx; player.z = rz; player.y = 0f; player.vy = 0f
                     player.isHiddenInLocker = false; player.isHidden = false
@@ -1259,7 +1313,7 @@ class BackroomsRenderer(
                     player.health = 80f
                     player.sanity = (player.sanity - 22f).coerceAtLeast(25f)
                     entity.resetAround(rx, rz)
-                    callbacks.onPlayerCaught(deathX, deathZ, chunkManager.currentLevel)
+                    callbacks.onPlayerCaught(deathX, deathY, deathZ, deathYaw, deathLevel, deathFloor)
                 }
             )
             }
@@ -1280,7 +1334,17 @@ class BackroomsRenderer(
 
             val entityDist = entity.distanceTo(player.x, player.z)
             val zone = chunkManager.getZoneAt(player.x, player.z, entityDist)
+            if (localEquippedItem != ItemType.FLASHLIGHT) {
+                player.flashlightOn = false
+            }
             player.updateSurvival(dt, zone, inDark, entityDist)
+            if (localEquippedItem == ItemType.FLASHLIGHT) {
+                val delta = kotlin.math.abs(player.battery - lastReportedBatteryPct)
+                if (delta >= 1.0f || (player.battery <= 0.01f && lastReportedBatteryPct > 0.01f)) {
+                    lastReportedBatteryPct = player.battery
+                    callbacks.onFlashlightBatteryChanged(player.battery)
+                }
+            }
 
             // Audio static scales subtly in LIMINAL, intensely in ANOMALY / entity proximity
             val prox = ((15f - entityDist) / 15f).coerceIn(0f, 1f)
@@ -1289,6 +1353,16 @@ class BackroomsRenderer(
                 ZoneType.SAFE -> 0.03f
                 ZoneType.LIMINAL -> (if (inDark) 0.14f else 0.08f) + prox * 0.45f
                 ZoneType.ANOMALY -> (0.38f + prox * 0.62f).coerceIn(0f, 1f)
+            }
+        }
+
+        // Periodically prune expired 5-minute corpses + backpacks
+        corpsePruneTimerSec += dt
+        if (corpsePruneTimerSec >= 1.0f) {
+            corpsePruneTimerSec = 0f
+            val expired = chunkManager.pruneExpiredCorpses()
+            if (expired.isNotEmpty()) {
+                callbacks.onCorpsesExpired(expired)
             }
         }
 
@@ -1365,10 +1439,23 @@ class BackroomsRenderer(
                         return
                     }
 
-                    target.type == PropType.DEATH_CRATE -> {
-                        chunkManager.removeProp(target)
-                        audioEngine.triggerDismantleSound()
-                        callbacks.onRecoverDeathCrate(target)
+                    target.type == PropType.CORPSE_BACKPACK && target.corpseId != null -> {
+                        callbacks.onOpenCorpseBackpack(target.corpseId)
+                        return
+                    }
+
+                    target.type == PropType.DROPPED_ITEM && target.pickupItem != null -> {
+                        if (chunkManager.removeDroppedItem(target)) {
+                            audioEngine.triggerDismantleSound()
+                            callbacks.onPickupItem(
+                                item = target.pickupItem,
+                                count = target.pickupCount,
+                                batteryPct = target.pickupBatteryPct,
+                                vhsTapeId = target.vhsTapeId,
+                                label = target.label,
+                                dropId = target.dropId
+                            )
+                        }
                         return
                     }
 
@@ -1399,7 +1486,14 @@ class BackroomsRenderer(
                     target.pickupItem != null -> {
                         chunkManager.removeProp(target)
                         audioEngine.triggerDismantleSound()
-                        callbacks.onPickupItem(target.pickupItem, target.vhsTapeId, target.label)
+                        callbacks.onPickupItem(
+                            item = target.pickupItem,
+                            count = target.pickupCount,
+                            batteryPct = target.pickupBatteryPct,
+                            vhsTapeId = target.vhsTapeId,
+                            label = target.label,
+                            dropId = null
+                        )
                         return
                     }
 
@@ -1499,9 +1593,16 @@ class BackroomsRenderer(
             player.dismantleProgress += (dt * speedMult) / target.dismantleTime
             if (player.dismantleProgress >= 1.0f) {
                 player.dismantleProgress = 0f; player.targetPropId = -1L
-                if (chunkManager.removeProp(target) && target.resourceType != null) {
+                val primaryItem = target.dismantleItem
+                if (chunkManager.removeProp(target) && primaryItem != null) {
                     noiseEvents.add(NoiseEvent(player.x, player.z, 12f, ttl = 0.8f))
-                    callbacks.onResourcesCollected(target.resourceType, target.resourceAmount, target.secondaryResource, target.secondaryAmount, target.label)
+                    callbacks.onResourcesCollected(
+                        primary = primaryItem,
+                        amount = target.dismantleAmount,
+                        secondary = target.secondaryDismantleItem,
+                        secondaryAmount = target.secondaryDismantleAmount,
+                        label = target.label
+                    )
                     audioEngine.triggerDismantleSound()
                 }
                 currentTargetProp = null
@@ -1515,7 +1616,16 @@ class BackroomsRenderer(
             isGameOver = true
             audioEngine.isWalking = false
             audioEngine.triggerDamageSound()
-            callbacks.onPlayerDied(player.elapsedTimeSec.toInt(), chunkManager.currentLevel)
+            player.flashlightOn = false
+            callbacks.onPlayerDied(
+                timeSec = player.elapsedTimeSec.toInt(),
+                level = chunkManager.currentLevel,
+                deathX = player.x,
+                deathY = player.y,
+                deathZ = player.z,
+                deathYawRad = player.yawRad,
+                floor = chunkManager.currentFloor
+            )
         }
     }
 
@@ -1577,7 +1687,7 @@ class BackroomsRenderer(
                 isRunning = isRun,
                 isCrouching = isCrouch,
                 isJumping = false,
-                flashlightOn = dummyPosture != FurniturePosture.LYING && chosenItem == null,
+                flashlightOn = dummyPosture != FurniturePosture.LYING && chosenItem == ItemType.FLASHLIGHT,
                 equippedItem = chosenItem,
                 hurtFlash = 0f,
                 posture = dummyPosture,
@@ -1633,8 +1743,12 @@ class BackroomsRenderer(
                 player.vhsSpike = 0.78f
                 audioEngine.triggerDamageSound()
                 val deathX = player.x
+                val deathY = player.y
                 val deathZ = player.z
-                chunkManager.spawnDeathCrate(deathX, deathZ)
+                val deathYaw = player.yawRad
+                val deathLevel = chunkManager.currentLevel
+                val deathFloor = chunkManager.currentFloor
+                player.flashlightOn = false
                 val (rx, rz) = chunkManager.findNearestCotOrSpawn(deathX, deathZ)
                 player.x = rx; player.z = rz; player.y = 0f; player.vy = 0f
                 player.isHiddenInLocker = false; player.isHidden = false
@@ -1642,7 +1756,7 @@ class BackroomsRenderer(
                 player.health = 80f
                 player.sanity = (player.sanity - 22f).coerceAtLeast(25f)
                 entityAnimator.triggerAttackSwing()
-                callbacks.onPlayerCaught(deathX, deathZ, chunkManager.currentLevel)
+                callbacks.onPlayerCaught(deathX, deathY, deathZ, deathYaw, deathLevel, deathFloor)
             }
         }
         val rb = pendingRemoteBlindSec
@@ -1962,6 +2076,22 @@ class BackroomsRenderer(
             }
         }
 
+        // Fallen player corpses (paired with interactable 3D backpacks in chunks)
+        val activeCorpses = mapManager.getCorpses(level, chunkManager.currentFloor)
+        for (i in activeCorpses.indices) {
+            val c = activeCorpses[i]
+            playerModel.drawCorpse(
+                x = c.x,
+                y = c.y,
+                z = c.z,
+                yawRad = c.yawRad,
+                uModel = uModel,
+                uIsEmissive = uIsEmissive,
+                strideBytes = stride,
+                textures = textures
+            )
+        }
+
         GLES30.glDisableVertexAttribArray(3); GLES30.glDisableVertexAttribArray(2)
         GLES30.glDisableVertexAttribArray(1); GLES30.glDisableVertexAttribArray(0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
@@ -1981,6 +2111,7 @@ class BackroomsRenderer(
                 target?.seatPosture != FurniturePosture.NONE -> GLES30.glUniform4f(uLineColor, 0.30f, 0.98f, 0.78f, 1.0f)
                 target?.isTransition == true || target?.type == PropType.STABLE_LAMP -> GLES30.glUniform4f(uLineColor, 0.25f, 1.0f, 0.80f, 1.0f)
                 target?.isContainer == true && target.isLooted == false -> GLES30.glUniform4f(uLineColor, 0.30f, 0.98f, 0.78f, 1.0f)
+                target?.type == PropType.CORPSE_BACKPACK || target?.type == PropType.DROPPED_ITEM -> GLES30.glUniform4f(uLineColor, 1.0f, 0.78f, 0.24f, 1.0f)
                 target?.type == PropType.CRAFTING_BENCH || target?.type == PropType.STORAGE_CRATE -> GLES30.glUniform4f(uLineColor, 0.96f, 0.72f, 0.28f, 1.0f)
                 else -> GLES30.glUniform4f(uLineColor, 1.0f, 0.88f, 0.38f, 1.0f)
             }
@@ -2090,9 +2221,9 @@ class BackroomsRenderer(
 
         // Subtle warm glow flare on held FLARE, STABLE_LAMP nozzle, or RADIO LED indicator
         val equipped = localVisualState.equippedItem
-        if (playerModel.hasLocalTip && (equipped == ItemType.FLARE || equipped == ItemType.STABLE_LAMP || equipped == ItemType.RADIO)) {
+        if (playerModel.hasLocalTip && (equipped == ItemType.FLARE || equipped == ItemType.STABLE_LAMP || equipped == ItemType.WALKIE_RADIO)) {
             val isFlare = equipped == ItemType.FLARE
-            val isRadio = equipped == ItemType.RADIO
+            val isRadio = equipped == ItemType.WALKIE_RADIO
             GLES30.glEnable(GLES30.GL_BLEND)
             GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
             GLES30.glDepthMask(false)

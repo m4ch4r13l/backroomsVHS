@@ -4,27 +4,36 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bed
 import androidx.compose.material.icons.filled.Construction
 import androidx.compose.material.icons.filled.DoorFront
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flare
+import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MedicalServices
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Place
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.SettingsInputAntenna
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ViewAgenda
@@ -48,50 +57,54 @@ import androidx.compose.ui.unit.sp
 import com.backrooms.vhs.game.InventorySlot
 import com.backrooms.vhs.game.ItemCategory
 import com.backrooms.vhs.game.ItemType
-import com.backrooms.vhs.game.ResourceType
-
-fun ResourceType.badgeColor(): Color = when (this) {
-    ResourceType.MAT -> Color(0xFFD2A679)
-    ResourceType.ELC -> Color(0xFF7EC8E3)
-    ResourceType.SUM -> Color(0xFF88D49E)
-}
 
 fun ItemCategory.slotAccent(): Color = when (this) {
     ItemCategory.RESOURCE -> BackroomsUiTheme.CatResource
+    ItemCategory.EQUIPMENT -> BackroomsUiTheme.AccentAmber
     ItemCategory.STRUCTURE -> BackroomsUiTheme.CatStructure
-    ItemCategory.CONSUMABLE -> BackroomsUiTheme.CatConsumable
     ItemCategory.TACTICAL -> BackroomsUiTheme.CatTactical
-    ItemCategory.TOOL -> BackroomsUiTheme.CatTool
+    ItemCategory.CONSUMABLE -> BackroomsUiTheme.CatConsumable
+    ItemCategory.UNIQUE -> BackroomsUiTheme.CatTool
 }
 
 fun ItemType.iconVector(): ImageVector = when (this) {
-    ItemType.RES_MAT -> Icons.Filled.Construction
-    ItemType.RES_ELC -> Icons.Filled.Memory
-    ItemType.RES_SUM -> Icons.Filled.Inventory2
-    ItemType.WALL_PANEL -> Icons.Filled.ViewAgenda
-    ItemType.DOOR_WALL -> Icons.Filled.DoorFront
-    ItemType.BARRICADE -> Icons.Filled.Shield
-    ItemType.STORAGE_CRATE -> Icons.Filled.Inventory2
-    ItemType.COT_BED -> Icons.Filled.Bed
+    // A. Base resources
+    ItemType.WOOD_PLANK -> Icons.Filled.ViewAgenda
+    ItemType.SCRAP_METAL -> Icons.Filled.Construction
+    ItemType.DUCT_TAPE -> Icons.Filled.Album
+    ItemType.OLD_CELL -> Icons.Filled.BatteryAlert
+    ItemType.WIRE_PART -> Icons.Filled.Memory
+    ItemType.RAG_CLEAN -> Icons.Filled.Layers
+    ItemType.CHEM_TUBE -> Icons.Filled.Science
+    // B. Lighting equipment
+    ItemType.FLASHLIGHT -> Icons.Filled.FlashlightOn
+    // C. Buildable structures
+    ItemType.WALL_MODULAR -> Icons.Filled.ViewAgenda
+    ItemType.WALL_DOOR -> Icons.Filled.DoorFront
+    ItemType.BARRICADE_HIGH -> Icons.Filled.Shield
+    ItemType.BASE_CRATE -> Icons.Filled.Inventory2
+    ItemType.REFUGE_COT -> Icons.Filled.Bed
     ItemType.STABLE_LAMP -> Icons.Filled.Lightbulb
     ItemType.CRT_DESK -> Icons.Filled.Tv
-    ItemType.CRAFTING_BENCH -> Icons.Filled.Workspaces
-    ItemType.MAP_BEACON -> Icons.Filled.Place
-    ItemType.EXTINGUISHER -> Icons.Filled.LocalFireDepartment
+    ItemType.CRAFTING_TABLE -> Icons.Filled.Workspaces
+    ItemType.TAPE_BEACON -> Icons.Filled.Place
+    // D. Tactical & consumables
     ItemType.FLARE -> Icons.Filled.Flare
     ItemType.EMPTY_CAN -> Icons.Filled.Inventory2
-    ItemType.CHALK -> Icons.Filled.Edit
+    ItemType.CHALK_TAPE -> Icons.Filled.Edit
     ItemType.ALMOND_WATER -> Icons.Filled.WaterDrop
-    ItemType.BATTERY -> Icons.Filled.BatteryChargingFull
+    ItemType.BATTERY_CELL -> Icons.Filled.BatteryChargingFull
     ItemType.BANDAGE -> Icons.Filled.MedicalServices
+    ItemType.WALKIE_RADIO -> Icons.Filled.SettingsInputAntenna
+    // E. Unique tools & collectibles
+    ItemType.EXTINGUISHER -> Icons.Filled.LocalFireDepartment
     ItemType.CROWBAR -> Icons.Filled.Handyman
     ItemType.VHS_TAPE -> Icons.Filled.Videocam
-    ItemType.RADIO -> Icons.Filled.SettingsInputAntenna
 }
 
 /**
- * Reusable Minecraft-style inventory slot box used in Hotbar (48.dp), Backpack (52–56.dp),
- * and Storage Crate (52–56.dp).
+ * Reusable retro-liminal inventory slot box used in Hotbar (48.dp), Backpack (48-64.dp),
+ * Storage Crate, and Corpse Backpack. Displays live battery bar on FLASHLIGHT slots.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -145,9 +158,9 @@ fun InventorySlotBox(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = if (size >= 52.dp) 6.dp else 4.dp),
+                    .padding(bottom = if (stack.type == ItemType.FLASHLIGHT) 7.dp else if (size >= 52.dp) 6.dp else 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                verticalArrangement = Arrangement.Center
             ) {
                 Icon(
                     imageVector = stack.type.iconVector(),
@@ -157,7 +170,7 @@ fun InventorySlotBox(
                 )
                 if (size >= 52.dp) {
                     Text(
-                        text = stack.type.shortLabel.ifEmpty { stack.type.displayName.take(5) },
+                        text = stack.type.shortLabel.ifEmpty { stack.type.displayName.take(6) },
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 9.sp),
                         color = BackroomsUiTheme.TextMuted,
                         maxLines = 1,
@@ -166,27 +179,64 @@ fun InventorySlotBox(
                 }
             }
 
-            // Stack count badge (bottom-right)
-            val badgeText = when {
-                showInfinity && stack.type.maxStack > 1 -> "∞"
-                stack.maxStack > 1 || stack.count > 1 -> stack.count.toString()
-                else -> ""
-            }
-            if (badgeText.isNotEmpty()) {
+            if (stack.type == ItemType.FLASHLIGHT) {
+                val bat = (stack.batteryPct ?: 100f).coerceIn(0f, 100f)
+                val batColor = when {
+                    bat <= 10f -> BackroomsUiTheme.AccentRed
+                    bat <= 35f -> BackroomsUiTheme.AccentAmber
+                    else -> BackroomsUiTheme.AccentMint
+                }
                 Text(
-                    text = badgeText,
+                    text = "${bat.toInt()}%",
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = if (size >= 52.dp) 10.sp else 9.sp,
+                        fontSize = 8.sp,
                         fontWeight = FontWeight.Bold,
-                        lineHeight = 10.sp
+                        lineHeight = 9.sp
                     ),
-                    color = BackroomsUiTheme.TextPrimary,
+                    color = batColor,
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 3.dp, bottom = 2.dp)
+                        .align(Alignment.TopEnd)
+                        .padding(end = 2.dp, top = 2.dp)
                         .background(BackroomsUiTheme.BgVoid.copy(alpha = 0.78f), BackroomsUiTheme.ChipShape)
-                        .padding(horizontal = 3.dp, vertical = 1.dp)
+                        .padding(horizontal = 2.dp, vertical = 0.5.dp)
                 )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 3.dp)
+                        .height(3.dp)
+                        .background(BackroomsUiTheme.BgVoid.copy(alpha = 0.85f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth((bat / 100f).coerceIn(0f, 1f))
+                            .background(batColor)
+                    )
+                }
+            } else {
+                val badgeText = when {
+                    showInfinity && stack.type.maxStack > 1 -> "∞"
+                    stack.maxStack > 1 || stack.count > 1 -> stack.count.toString()
+                    else -> ""
+                }
+                if (badgeText.isNotEmpty()) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = if (size >= 52.dp) 10.sp else 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 10.sp
+                        ),
+                        color = BackroomsUiTheme.TextPrimary,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 3.dp, bottom = 2.dp)
+                            .background(BackroomsUiTheme.BgVoid.copy(alpha = 0.78f), BackroomsUiTheme.ChipShape)
+                            .padding(horizontal = 3.dp, vertical = 1.dp)
+                    )
+                }
             }
         }
     }

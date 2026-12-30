@@ -124,12 +124,13 @@ class BuildModeManager {
         val propType = itemToPropType(item) ?: return
 
         // Detect if player is aiming directly at an existing player-built structure to dismantle
-        val dismTarget = aimedProp?.takeIf { it.isPlayerStructure && it.type != PropType.DEATH_CRATE }
-            ?: nearbyPlayerProps.firstOrNull { p ->
-                p.isPlayerStructure && p.type != PropType.DEATH_CRATE &&
-                    dist2D(camX, camZ, p.aabb.centerX, p.aabb.centerZ) < 4.5f &&
-                    isAimingNear(camX, camZ, dirX, dirZ, p.aabb.centerX, p.aabb.centerZ, 0.55f)
-            }
+        val dismTarget = aimedProp?.takeIf {
+            it.isPlayerStructure && it.type != PropType.CORPSE_BACKPACK && it.type != PropType.DROPPED_ITEM
+        } ?: nearbyPlayerProps.firstOrNull { p ->
+            p.isPlayerStructure && p.type != PropType.CORPSE_BACKPACK && p.type != PropType.DROPPED_ITEM &&
+                dist2D(camX, camZ, p.aabb.centerX, p.aabb.centerZ) < 4.5f &&
+                isAimingNear(camX, camZ, dirX, dirZ, p.aabb.centerX, p.aabb.centerZ, 0.55f)
+        }
         targetDismantleProp = dismTarget
 
         // Project camera ray to floor plane y = 0, clamped between 1.2m and 5.0m
@@ -239,28 +240,28 @@ class BuildModeManager {
         }
 
         fun itemToPropType(item: ItemType): PropType? = when (item) {
-            ItemType.WALL_PANEL -> PropType.WALL_PANEL
-            ItemType.DOOR_WALL -> PropType.DOOR_WALL
-            ItemType.BARRICADE -> PropType.WOOD_BARRICADE
-            ItemType.STORAGE_CRATE -> PropType.STORAGE_CRATE
-            ItemType.COT_BED -> PropType.COT_BED
+            ItemType.WALL_MODULAR -> PropType.WALL_PANEL
+            ItemType.WALL_DOOR -> PropType.DOOR_WALL
+            ItemType.BARRICADE_HIGH -> PropType.WOOD_BARRICADE
+            ItemType.BASE_CRATE -> PropType.STORAGE_CRATE
+            ItemType.REFUGE_COT -> PropType.COT_BED
             ItemType.STABLE_LAMP -> PropType.STABLE_LAMP
             ItemType.CRT_DESK -> PropType.CRT_DESK
-            ItemType.CRAFTING_BENCH -> PropType.CRAFTING_BENCH
-            ItemType.MAP_BEACON -> PropType.MAP_BEACON
+            ItemType.CRAFTING_TABLE -> PropType.CRAFTING_BENCH
+            ItemType.TAPE_BEACON -> PropType.MAP_BEACON
             else -> null
         }
 
         fun propToItemType(type: PropType): ItemType? = when (type) {
-            PropType.WALL_PANEL -> ItemType.WALL_PANEL
-            PropType.DOOR_WALL -> ItemType.DOOR_WALL
-            PropType.WOOD_BARRICADE -> ItemType.BARRICADE
-            PropType.STORAGE_CRATE -> ItemType.STORAGE_CRATE
-            PropType.COT_BED -> ItemType.COT_BED
+            PropType.WALL_PANEL -> ItemType.WALL_MODULAR
+            PropType.DOOR_WALL -> ItemType.WALL_DOOR
+            PropType.WOOD_BARRICADE -> ItemType.BARRICADE_HIGH
+            PropType.STORAGE_CRATE -> ItemType.BASE_CRATE
+            PropType.COT_BED -> ItemType.REFUGE_COT
             PropType.STABLE_LAMP -> ItemType.STABLE_LAMP
             PropType.CRT_DESK -> ItemType.CRT_DESK
-            PropType.CRAFTING_BENCH -> ItemType.CRAFTING_BENCH
-            PropType.MAP_BEACON -> ItemType.MAP_BEACON
+            PropType.CRAFTING_BENCH -> ItemType.CRAFTING_TABLE
+            PropType.MAP_BEACON -> ItemType.TAPE_BEACON
             else -> null
         }
 

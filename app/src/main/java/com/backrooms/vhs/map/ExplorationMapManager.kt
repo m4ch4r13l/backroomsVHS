@@ -1,13 +1,14 @@
 package com.backrooms.vhs.map
 
 import android.content.Context
+import com.backrooms.vhs.game.CORPSE_BACKPACK_SLOTS
 import com.backrooms.vhs.game.ChalkMark
 import com.backrooms.vhs.game.InventorySlot
 import com.backrooms.vhs.game.InventoryState
 import com.backrooms.vhs.game.ItemStack
 import com.backrooms.vhs.game.ItemType
-import com.backrooms.vhs.game.ResourceType
 import com.backrooms.vhs.game.STORAGE_CRATE_SLOTS
+import com.backrooms.vhs.game.SlotOps
 import com.backrooms.vhs.world.ArchitectureCell
 import com.backrooms.vhs.world.Chunk
 import com.backrooms.vhs.world.LevelType
@@ -64,15 +65,42 @@ data class PlacedStructureRecord(
     val z: Float,
     val alongX: Boolean,
     val rotYDeg: Float = if (alongX) 0f else 90f,
-    val storedResources: MutableMap<ResourceType, Int> = EnumMap(ResourceType::class.java),
-    val storedItems: MutableMap<ItemType, Int> = EnumMap(ItemType::class.java),
     val storedSlots: MutableList<InventorySlot> = InventoryState.emptySlotList(STORAGE_CRATE_SLOTS).toMutableList()
+)
+
+data class CorpseRecord(
+    val id: String,
+    val level: LevelType,
+    val floor: Int,
+    val x: Float,
+    val y: Float,
+    val z: Float,
+    val yawRad: Float,
+    val backpackX: Float,
+    val backpackZ: Float,
+    val slots: MutableList<InventorySlot>,
+    val createdAtMs: Long,
+    val expiresAtMs: Long
+) {
+    fun remainingMs(nowMs: Long = System.currentTimeMillis()): Long = (expiresAtMs - nowMs).coerceAtLeast(0L)
+    fun isEmpty(): Boolean = slots.none { it.item != null }
+}
+
+data class WorldDropRecord(
+    val id: String,
+    val level: LevelType,
+    val floor: Int,
+    val x: Float,
+    val z: Float,
+    val itemType: ItemType,
+    val count: Int,
+    val batteryPct: Float? = null
 )
 
 /**
  * Manages the 2D Fog-of-War exploration map, manual & physical beacons,
- * player-built base structures, interactive door states, and looted containers,
- * persisted locally in SharedPreferences as compact JSON per world seed.
+ * player-built base structures, player corpses + 5-min TTL backpacks,
+ * 3D world dropped items, interactive door states, and looted containers.
  */
 class ExplorationMapManager(private val context: Context) {
     private val prefs = context.getSharedPreferences("backrooms_vhs_map_v3", Context.MODE_PRIVATE)
@@ -87,6 +115,8 @@ class ExplorationMapManager(private val context: Context) {
     private val visitedByLevel = EnumMap<LevelType, ConcurrentHashMap<CellCoord, ExploredCellSnapshot>>(LevelType::class.java)
     private val markersByLevel = EnumMap<LevelType, MutableList<MapMarker>>(LevelType::class.java)
     private val structuresByLevel = EnumMap<LevelType, MutableList<PlacedStructureRecord>>(LevelType::class.java)
+    private val corpsesByLevel = EnumMap<LevelType, MutableList<CorpseRecord>>(LevelType::class.java)
+    private val worldDropsByLevel = EnumMap<LevelType, MutableList<WorldDropRecord>>(LevelType::class.java)
     private val doorStatesByLevel = EnumMap<LevelType, ConcurrentHashMap<String, Boolean>>(LevelType::class.java)
     private val lootedContainersByLevel = EnumMap<LevelType, MutableSet<String>>(LevelType::class.java)
     private val dismantledPropsByLevel = EnumMap<LevelType, MutableSet<String>>(LevelType::class.java)
@@ -100,13 +130,14 @@ class ExplorationMapManager(private val context: Context) {
         private set
 
     private var saveDirty = false
-    private var lastSaveMs = 0L
 
     init {
         for (lvl in LevelType.entries) {
             visitedByLevel[lvl] = ConcurrentHashMap()
             markersByLevel[lvl] = Collections.synchronizedList(ArrayList())
             structuresByLevel[lvl] = Collections.synchronizedList(ArrayList())
+            corpsesByLevel[lvl] = Collections.synchronizedList(ArrayList())
+            worldDropsByLevel[lvl] = Collections.synchronizedList(ArrayList())
             doorStatesByLevel[lvl] = ConcurrentHashMap()
             lootedContainersByLevel[lvl] = Collections.synchronizedSet(HashSet())
             dismantledPropsByLevel[lvl] = Collections.synchronizedSet(HashSet())
@@ -143,10 +174,6 @@ class ExplorationMapManager(private val context: Context) {
         mapVersion++
     }
 
-    /**
-     * Guarda únicamente las celdas exploradas y marcas manuales del modo Online
-     * separadas por usuario (las estructuras, puertas y cajas siempre vienen de la nube).
-     */
     fun saveOnlineExploredMap(userId: String) {
         if (userId.isBlank()) return
         val key = "online_map_$userId"
@@ -168,7 +195,7 @@ class ExplorationMapManager(private val context: Context) {
             deserialize(root)
             mapVersion++
         } catch (_: Throwable) {
-            // Ignorar caché corrupto sin afectar la entrada Online
+            // Ignore corrupt cache
         }
     }
 
@@ -177,6 +204,8 @@ class ExplorationMapManager(private val context: Context) {
             visitedByLevel[lvl]?.clear()
             markersByLevel[lvl]?.clear()
             structuresByLevel[lvl]?.clear()
+            corpsesByLevel[lvl]?.clear()
+            worldDropsByLevel[lvl]?.clear()
             doorStatesByLevel[lvl]?.clear()
             lootedContainersByLevel[lvl]?.clear()
             dismantledPropsByLevel[lvl]?.clear()
@@ -405,9 +434,7 @@ class ExplorationMapManager(private val context: Context) {
         stickersByLevel[level]?.add(sticker)
         synchronized(annotationUndoStack) {
             annotationUndoStack.add(MapUndoEntry(level, MapUndoKind.STICKER, sticker.id))
-            if (annotationUndoStack.size > 60) {
-                annotationUndoStack.removeAt(0)
-            }
+            if (annotationUndoStack.size > 60) annotationUndoStack.removeAt(0)
         }
         mapVersion++
         scheduleSave(force = true)
@@ -444,9 +471,7 @@ class ExplorationMapManager(private val context: Context) {
         strokesByLevel[level]?.add(stroke)
         synchronized(annotationUndoStack) {
             annotationUndoStack.add(MapUndoEntry(level, MapUndoKind.STROKE, stroke.id))
-            if (annotationUndoStack.size > 60) {
-                annotationUndoStack.removeAt(0)
-            }
+            if (annotationUndoStack.size > 60) annotationUndoStack.removeAt(0)
         }
         mapVersion++
         scheduleSave(force = true)
@@ -467,9 +492,7 @@ class ExplorationMapManager(private val context: Context) {
     }
 
     fun canUndoAnnotation(level: LevelType): Boolean {
-        synchronized(annotationUndoStack) {
-            return annotationUndoStack.any { it.level == level }
-        }
+        synchronized(annotationUndoStack) { return annotationUndoStack.any { it.level == level } }
     }
 
     fun undoLastAnnotation(level: LevelType): Boolean {
@@ -495,6 +518,8 @@ class ExplorationMapManager(private val context: Context) {
         return removed
     }
 
+    // --- Player Structures ---
+
     fun getStructures(level: LevelType): List<PlacedStructureRecord> {
         val list = structuresByLevel[level] ?: return emptyList()
         synchronized(list) { return list.toList() }
@@ -515,6 +540,21 @@ class ExplorationMapManager(private val context: Context) {
         synchronized(list) {
             for (st in list) {
                 if (st.type == PropType.STABLE_LAMP) {
+                    val dx = st.x - x
+                    val dz = st.z - z
+                    if (dx * dx + dz * dz <= rSq) return true
+                }
+            }
+        }
+        return false
+    }
+
+    fun isNearCraftingTable(level: LevelType, x: Float, z: Float, radiusMeters: Float = 3.8f): Boolean {
+        val rSq = radiusMeters * radiusMeters
+        val list = structuresByLevel[level] ?: return false
+        synchronized(list) {
+            for (st in list) {
+                if (st.type == PropType.CRAFTING_BENCH) {
                     val dx = st.x - x
                     val dz = st.z - z
                     if (dx * dx + dz * dz <= rSq) return true
@@ -552,8 +592,6 @@ class ExplorationMapManager(private val context: Context) {
             markersByLevel[level]?.add(MapMarker(record.id, level, gx, gz, MarkerKind.BASE, "CRT", true))
         } else if (type == PropType.COT_BED) {
             markersByLevel[level]?.add(MapMarker(record.id, level, gx, gz, MarkerKind.BASE, "CATRE", true))
-        } else if (type == PropType.DEATH_CRATE) {
-            markersByLevel[level]?.add(MapMarker(record.id, level, gx, gz, MarkerKind.WARNING, "EQUIPO", true))
         }
         if (type == PropType.WALL_PANEL || type == PropType.DOOR_WALL) {
             updateMapWallForStructure(level, x, z, alongX, if (type == PropType.DOOR_WALL) WallType.DOORWAY else WallType.SOLID)
@@ -584,18 +622,188 @@ class ExplorationMapManager(private val context: Context) {
         mapVersion++
     }
 
-    fun recordDeathCrate(
+    // --- Death Corpses + Interactable Backpacks (5-minute TTL) ---
+
+    fun recordCorpse(
         level: LevelType,
+        floor: Int,
         x: Float,
+        y: Float,
         z: Float,
-        resources: Map<ResourceType, Int>,
-        items: Map<ItemType, Int>
-    ): PlacedStructureRecord {
-        val rec = recordPlacedStructure(PropType.DEATH_CRATE, level, x, z, true)
-        rec.storedResources.putAll(resources.filterValues { it > 0 })
-        rec.storedItems.putAll(items.filterValues { it > 0 })
+        yawRad: Float,
+        backpackX: Float,
+        backpackZ: Float,
+        slots: List<InventorySlot>,
+        customId: String? = null,
+        createdAtMs: Long = System.currentTimeMillis(),
+        expiresAtMs: Long = createdAtMs + CORPSE_TTL_MS
+    ): CorpseRecord {
+        val normalized = InventoryState.emptySlotList(CORPSE_BACKPACK_SLOTS).toMutableList()
+        for (i in 0 until CORPSE_BACKPACK_SLOTS) {
+            normalized[i] = slots.getOrNull(i)?.copy(index = i) ?: InventorySlot(i, null)
+        }
+        val rec = CorpseRecord(
+            id = customId ?: "corpse_${UUID.randomUUID().toString().take(8)}",
+            level = level,
+            floor = floor,
+            x = x,
+            y = y,
+            z = z,
+            yawRad = yawRad,
+            backpackX = backpackX,
+            backpackZ = backpackZ,
+            slots = normalized,
+            createdAtMs = createdAtMs,
+            expiresAtMs = expiresAtMs
+        )
+        val list = corpsesByLevel[level]
+        if (list != null) {
+            synchronized(list) {
+                list.removeAll { it.id == rec.id }
+                list.add(rec)
+            }
+        }
+        val gx = Chunk.worldToCellCoord(backpackX)
+        val gz = Chunk.worldToCellCoord(backpackZ)
+        markersByLevel[level]?.let { mList ->
+            synchronized(mList) {
+                mList.removeAll { it.id == rec.id }
+                mList.add(MapMarker(rec.id, level, gx, gz, MarkerKind.WARNING, "MOCHILA", true))
+            }
+        }
+        mapVersion++
         scheduleSave(force = true)
         return rec
+    }
+
+    fun getCorpses(level: LevelType, floor: Int? = null): List<CorpseRecord> {
+        val list = corpsesByLevel[level] ?: return emptyList()
+        synchronized(list) {
+            return if (floor == null) list.toList() else list.filter { it.floor == floor }
+        }
+    }
+
+    fun getCorpsesInChunk(level: LevelType, floor: Int, chunkX: Int, chunkZ: Int): List<CorpseRecord> {
+        val list = corpsesByLevel[level] ?: return emptyList()
+        synchronized(list) {
+            return list.filter {
+                it.floor == floor &&
+                    Chunk.worldToChunkCoord(it.backpackX) == chunkX &&
+                    Chunk.worldToChunkCoord(it.backpackZ) == chunkZ
+            }
+        }
+    }
+
+    fun getCorpse(level: LevelType, corpseId: String): CorpseRecord? {
+        val list = corpsesByLevel[level] ?: return null
+        synchronized(list) { return list.firstOrNull { it.id == corpseId } }
+    }
+
+    /**
+     * Updates corpse backpack slots. Returns true if the backpack became empty and was removed.
+     */
+    fun updateCorpseSlots(level: LevelType, corpseId: String, slots: List<InventorySlot>): Boolean {
+        val rec = getCorpse(level, corpseId) ?: return false
+        rec.slots.clear()
+        for (i in 0 until CORPSE_BACKPACK_SLOTS) {
+            rec.slots.add(slots.getOrNull(i)?.copy(index = i) ?: InventorySlot(i, null))
+        }
+        if (rec.isEmpty()) {
+            removeCorpse(level, corpseId)
+            return true
+        }
+        scheduleSave(force = true)
+        return false
+    }
+
+    fun removeCorpse(level: LevelType, corpseId: String) {
+        corpsesByLevel[level]?.let { list ->
+            synchronized(list) { list.removeAll { it.id == corpseId } }
+        }
+        markersByLevel[level]?.let { mList ->
+            synchronized(mList) { mList.removeAll { it.id == corpseId } }
+        }
+        mapVersion++
+        scheduleSave(force = true)
+    }
+
+    /**
+     * Removes any corpse + backpack older than 5 minutes (expiresAtMs <= nowMs) to free resources.
+     * Returns list of (level, corpseId) removed so ChunkManager can remove the 3D backpack props.
+     */
+    fun pruneExpiredCorpses(nowMs: Long = System.currentTimeMillis()): List<Pair<LevelType, String>> {
+        val expired = ArrayList<Pair<LevelType, String>>()
+        for (lvl in LevelType.entries) {
+            val list = corpsesByLevel[lvl] ?: continue
+            val ids = synchronized(list) {
+                val due = list.filter { it.expiresAtMs <= nowMs || it.isEmpty() }
+                if (due.isNotEmpty()) {
+                    list.removeAll { it.expiresAtMs <= nowMs || it.isEmpty() }
+                }
+                due.map { it.id }
+            }
+            if (ids.isNotEmpty()) {
+                markersByLevel[lvl]?.let { mList ->
+                    synchronized(mList) { mList.removeAll { it.id in ids } }
+                }
+                for (id in ids) expired.add(lvl to id)
+            }
+        }
+        if (expired.isNotEmpty()) {
+            mapVersion++
+            scheduleSave(force = true)
+        }
+        return expired
+    }
+
+    // --- 3D Dropped World Items (SOLTAR) ---
+
+    fun recordWorldDrop(
+        level: LevelType,
+        floor: Int,
+        x: Float,
+        z: Float,
+        itemType: ItemType,
+        count: Int,
+        batteryPct: Float? = null,
+        customId: String? = null
+    ): WorldDropRecord {
+        val rec = WorldDropRecord(
+            id = customId ?: "drop_${UUID.randomUUID().toString().take(8)}",
+            level = level,
+            floor = floor,
+            x = x,
+            z = z,
+            itemType = itemType,
+            count = count.coerceIn(1, itemType.maxStack),
+            batteryPct = if (itemType == ItemType.FLASHLIGHT) (batteryPct ?: 100f).coerceIn(0f, 100f) else null
+        )
+        worldDropsByLevel[level]?.let { list ->
+            synchronized(list) {
+                list.removeAll { it.id == rec.id }
+                list.add(rec)
+            }
+        }
+        scheduleSave(force = true)
+        return rec
+    }
+
+    fun getWorldDropsInChunk(level: LevelType, floor: Int, chunkX: Int, chunkZ: Int): List<WorldDropRecord> {
+        val list = worldDropsByLevel[level] ?: return emptyList()
+        synchronized(list) {
+            return list.filter {
+                it.floor == floor &&
+                    Chunk.worldToChunkCoord(it.x) == chunkX &&
+                    Chunk.worldToChunkCoord(it.z) == chunkZ
+            }
+        }
+    }
+
+    fun removeWorldDrop(level: LevelType, dropId: String) {
+        worldDropsByLevel[level]?.let { list ->
+            synchronized(list) { list.removeAll { it.id == dropId } }
+        }
+        scheduleSave(force = true)
     }
 
     fun isNearBeacon(level: LevelType, x: Float, z: Float, radiusMeters: Float = 14f): Boolean {
@@ -627,13 +835,6 @@ class ExplorationMapManager(private val context: Context) {
         synchronized(list) { return list.firstOrNull { it.id == structureId } }
     }
 
-    fun updateStorageContents(level: LevelType, structureId: String, contents: Map<ResourceType, Int>) {
-        val rec = getStorageRecord(level, structureId) ?: return
-        rec.storedResources.clear()
-        rec.storedResources.putAll(contents.filterValues { it > 0 })
-        scheduleSave(force = true)
-    }
-
     fun updateStorageSlots(level: LevelType, structureId: String, slots: List<InventorySlot>) {
         val rec = getStorageRecord(level, structureId) ?: return
         rec.storedSlots.clear()
@@ -654,8 +855,6 @@ class ExplorationMapManager(private val context: Context) {
         if (!force) return
         saveDirty = false
     }
-
-    private fun prefKey(seed: Long): String = "seed_$seed"
 
     private fun serializeOnlineExplored(): JSONObject {
         val root = JSONObject()
@@ -706,9 +905,7 @@ class ExplorationMapManager(private val context: Context) {
                 so.put("z", ((st.worldZ * 100f).roundToInt() / 100.0))
                 so.put("ic", st.iconType.name)
                 so.put("c", st.color.name)
-                if (!st.label.isNullOrBlank()) {
-                    so.put("l", st.label)
-                }
+                if (!st.label.isNullOrBlank()) so.put("l", st.label)
                 stickersArr.put(so)
             }
             lObj.put("st", stickersArr)
@@ -739,6 +936,7 @@ class ExplorationMapManager(private val context: Context) {
     private fun serialize(): JSONObject {
         val root = JSONObject()
         val levelsObj = JSONObject()
+        val nowMs = System.currentTimeMillis()
         for (lvl in LevelType.entries) {
             val lObj = JSONObject()
             val visitedArr = JSONArray()
@@ -773,26 +971,13 @@ class ExplorationMapManager(private val context: Context) {
                 so.put("id", s.id); so.put("t", s.type.name)
                 so.put("x", s.x.toDouble()); so.put("z", s.z.toDouble()); so.put("ax", s.alongX)
                 so.put("rot", s.rotYDeg.toDouble())
-                if (s.storedResources.isNotEmpty()) {
-                    val rObj = JSONObject()
-                    for ((res, amt) in s.storedResources) {
-                        rObj.put(res.name, amt)
-                    }
-                    so.put("r", rObj)
-                }
-                if (s.storedItems.isNotEmpty()) {
-                    val iObj = JSONObject()
-                    for ((it, amt) in s.storedItems) {
-                        iObj.put(it.name, amt)
-                    }
-                    so.put("i", iObj)
-                }
                 if (s.storedSlots.any { it.item != null }) {
                     val slArr = JSONArray()
                     for (slot in s.storedSlots) {
                         val st = slot.item ?: continue
                         val slo = JSONObject()
-                        slo.put("i", slot.index); slo.put("t", st.type.name); slo.put("c", st.count)
+                        slo.put("i", slot.index); slo.put("t", st.type.id); slo.put("c", st.count)
+                        if (st.batteryPct != null) slo.put("b", st.batteryPct.toDouble())
                         slArr.put(slo)
                     }
                     so.put("sl", slArr)
@@ -801,6 +986,38 @@ class ExplorationMapManager(private val context: Context) {
             }
             lObj.put("s", structsArr)
 
+            val corpsesArr = JSONArray()
+            for (c in getCorpses(lvl)) {
+                if (c.expiresAtMs <= nowMs || c.isEmpty()) continue
+                val co = JSONObject()
+                co.put("id", c.id)
+                co.put("f", c.floor)
+                co.put("x", c.x.toDouble()); co.put("y", c.y.toDouble()); co.put("z", c.z.toDouble())
+                co.put("yaw", c.yawRad.toDouble())
+                co.put("bx", c.backpackX.toDouble()); co.put("bz", c.backpackZ.toDouble())
+                co.put("cat", c.createdAtMs); co.put("exp", c.expiresAtMs)
+                co.put("sl", SlotOps.slotsToJsonArray(c.slots))
+                corpsesArr.put(co)
+            }
+            lObj.put("corpses", corpsesArr)
+
+            val dropsArr = JSONArray()
+            worldDropsByLevel[lvl]?.let { list ->
+                synchronized(list) {
+                    for (d in list) {
+                        val dob = JSONObject()
+                        dob.put("id", d.id)
+                        dob.put("f", d.floor)
+                        dob.put("x", d.x.toDouble()); dob.put("z", d.z.toDouble())
+                        dob.put("t", d.itemType.id)
+                        dob.put("c", d.count)
+                        if (d.batteryPct != null) dob.put("b", d.batteryPct.toDouble())
+                        dropsArr.put(dob)
+                    }
+                }
+            }
+            lObj.put("drops", dropsArr)
+
             val doorObj = JSONObject()
             doorStatesByLevel[lvl]?.forEach { (id, open) ->
                 doorObj.put(id, if (open) 1 else 0)
@@ -808,20 +1025,14 @@ class ExplorationMapManager(private val context: Context) {
             lObj.put("ds", doorObj)
 
             val lootedArr = JSONArray()
-            val looted = lootedContainersByLevel[lvl]
-            if (looted != null) {
-                synchronized(looted) {
-                    for (cid in looted) lootedArr.put(cid)
-                }
+            lootedContainersByLevel[lvl]?.let { looted ->
+                synchronized(looted) { for (cid in looted) lootedArr.put(cid) }
             }
             lObj.put("lc", lootedArr)
 
             val dismArr = JSONArray()
-            val dism = dismantledPropsByLevel[lvl]
-            if (dism != null) {
-                synchronized(dism) {
-                    for (pid in dism) dismArr.put(pid)
-                }
+            dismantledPropsByLevel[lvl]?.let { dism ->
+                synchronized(dism) { for (pid in dism) dismArr.put(pid) }
             }
             lObj.put("dp", dismArr)
 
@@ -842,9 +1053,7 @@ class ExplorationMapManager(private val context: Context) {
                 so.put("z", ((st.worldZ * 100f).roundToInt() / 100.0))
                 so.put("ic", st.iconType.name)
                 so.put("c", st.color.name)
-                if (!st.label.isNullOrBlank()) {
-                    so.put("l", st.label)
-                }
+                if (!st.label.isNullOrBlank()) so.put("l", st.label)
                 stickersArr.put(so)
             }
             lObj.put("st", stickersArr)
@@ -874,6 +1083,7 @@ class ExplorationMapManager(private val context: Context) {
 
     private fun deserialize(root: JSONObject) {
         val levelsObj = root.optJSONObject("levels") ?: return
+        val nowMs = System.currentTimeMillis()
         for (lvl in LevelType.entries) {
             val lObj = levelsObj.optJSONObject(lvl.id.toString()) ?: continue
             val vArr = lObj.optJSONArray("v")
@@ -922,29 +1132,8 @@ class ExplorationMapManager(private val context: Context) {
                 for (i in 0 until sArr.length()) {
                     val so = sArr.optJSONObject(i) ?: continue
                     val typeName = so.optString("t")
+                    if (typeName == "DEATH_CRATE") continue // purge legacy death crates
                     val type = runCatching { PropType.valueOf(typeName) }.getOrNull() ?: continue
-                    val stored = EnumMap<ResourceType, Int>(ResourceType::class.java)
-                    val rObj = so.optJSONObject("r")
-                    if (rObj != null) {
-                        val keys = rObj.keys()
-                        while (keys.hasNext()) {
-                            val k = keys.next()
-                            val res = runCatching { ResourceType.valueOf(k) }.getOrNull() ?: continue
-                            val amt = rObj.optInt(k, 0)
-                            if (amt > 0) stored[res] = amt
-                        }
-                    }
-                    val storedItems = EnumMap<ItemType, Int>(ItemType::class.java)
-                    val iObj = so.optJSONObject("i")
-                    if (iObj != null) {
-                        val keys = iObj.keys()
-                        while (keys.hasNext()) {
-                            val k = keys.next()
-                            val it = runCatching { ItemType.valueOf(k) }.getOrNull() ?: continue
-                            val amt = iObj.optInt(k, 0)
-                            if (amt > 0) storedItems[it] = amt
-                        }
-                    }
                     val storedSlots = InventoryState.emptySlotList(STORAGE_CRATE_SLOTS).toMutableList()
                     val slArr = so.optJSONArray("sl")
                     if (slArr != null) {
@@ -952,9 +1141,12 @@ class ExplorationMapManager(private val context: Context) {
                             val slo = slArr.optJSONObject(k) ?: continue
                             val idx = slo.optInt("i", -1)
                             if (idx !in 0 until STORAGE_CRATE_SLOTS) continue
-                            val itType = runCatching { ItemType.valueOf(slo.optString("t")) }.getOrNull() ?: continue
+                            val itType = ItemType.fromIdOrLegacy(slo.optString("t")) ?: continue
                             val cnt = slo.optInt("c", 0).coerceIn(1, itType.maxStack)
-                            storedSlots[idx] = InventorySlot(idx, ItemStack(itType, cnt, itType.maxStack))
+                            val bat = if (slo.has("b") && !slo.isNull("b")) {
+                                slo.optDouble("b", 100.0).toFloat().coerceIn(0f, 100f)
+                            } else if (itType == ItemType.FLASHLIGHT) 100f else null
+                            storedSlots[idx] = InventorySlot(idx, ItemStack(itType, cnt, itType.maxStack, batteryPct = bat))
                         }
                     }
                     val alongX = so.optBoolean("ax", true)
@@ -967,9 +1159,58 @@ class ExplorationMapManager(private val context: Context) {
                             z = so.getDouble("z").toFloat(),
                             alongX = alongX,
                             rotYDeg = so.optDouble("rot", if (alongX) 0.0 else 90.0).toFloat(),
-                            storedResources = stored,
-                            storedItems = storedItems,
                             storedSlots = storedSlots
+                        )
+                    )
+                }
+            }
+            val cArr = lObj.optJSONArray("corpses")
+            if (cArr != null) {
+                val list = corpsesByLevel[lvl]!!
+                for (i in 0 until cArr.length()) {
+                    val co = cArr.optJSONObject(i) ?: continue
+                    val exp = co.optLong("exp", 0L)
+                    if (exp <= nowMs) continue
+                    val sl = SlotOps.slotsFromJsonArray(co.optJSONArray("sl"), CORPSE_BACKPACK_SLOTS).toMutableList()
+                    if (sl.none { it.item != null }) continue
+                    list.add(
+                        CorpseRecord(
+                            id = co.optString("id", "corpse_${UUID.randomUUID().toString().take(8)}"),
+                            level = lvl,
+                            floor = co.optInt("f", 0),
+                            x = co.optDouble("x", 0.0).toFloat(),
+                            y = co.optDouble("y", 0.0).toFloat(),
+                            z = co.optDouble("z", 0.0).toFloat(),
+                            yawRad = co.optDouble("yaw", 0.0).toFloat(),
+                            backpackX = co.optDouble("bx", co.optDouble("x", 0.0)).toFloat(),
+                            backpackZ = co.optDouble("bz", co.optDouble("z", 0.0)).toFloat(),
+                            slots = sl,
+                            createdAtMs = co.optLong("cat", nowMs),
+                            expiresAtMs = exp
+                        )
+                    )
+                }
+            }
+            val dArr = lObj.optJSONArray("drops")
+            if (dArr != null) {
+                val list = worldDropsByLevel[lvl]!!
+                for (i in 0 until dArr.length()) {
+                    val dob = dArr.optJSONObject(i) ?: continue
+                    val itType = ItemType.fromIdOrLegacy(dob.optString("t")) ?: continue
+                    val cnt = dob.optInt("c", 1).coerceIn(1, itType.maxStack)
+                    val bat = if (dob.has("b") && !dob.isNull("b")) {
+                        dob.optDouble("b", 100.0).toFloat().coerceIn(0f, 100f)
+                    } else if (itType == ItemType.FLASHLIGHT) 100f else null
+                    list.add(
+                        WorldDropRecord(
+                            id = dob.optString("id", "drop_${UUID.randomUUID().toString().take(8)}"),
+                            level = lvl,
+                            floor = dob.optInt("f", 0),
+                            x = dob.optDouble("x", 0.0).toFloat(),
+                            z = dob.optDouble("z", 0.0).toFloat(),
+                            itemType = itType,
+                            count = cnt,
+                            batteryPct = bat
                         )
                     )
                 }
@@ -1072,5 +1313,9 @@ class ExplorationMapManager(private val context: Context) {
                 }
             }
         }
+    }
+
+    companion object {
+        const val CORPSE_TTL_MS = 300_000L // 5 minutes
     }
 }

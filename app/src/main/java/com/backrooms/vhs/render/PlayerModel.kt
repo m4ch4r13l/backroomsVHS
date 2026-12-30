@@ -109,7 +109,7 @@ class PlayerModel {
     }
 
     private fun getHeldParts(item: ItemType?, isFlashlight: Boolean): List<GpuPart> {
-        if (isFlashlight) return flashlightParts
+        if (isFlashlight || item == ItemType.FLASHLIGHT) return flashlightParts
         val key = item ?: return emptyList()
         return itemMeshCache.getOrPut(key) {
             uploadPartList(MeshBuilder.buildHeldItemBatches(item = key, isFlashlight = false))
@@ -245,6 +245,101 @@ class PlayerModel {
             }
         }
         return wroteTip
+    }
+
+    /**
+     * Draws an inert fallen player corpse lying flat on the floor using the exact same
+     * hazmat explorer VBOs (zero extra GPU memory).
+     */
+    fun drawCorpse(
+        x: Float,
+        y: Float,
+        z: Float,
+        yawRad: Float,
+        uModel: Int,
+        uIsEmissive: Int,
+        strideBytes: Int,
+        textures: ProceduralTextures
+    ) {
+        if (!isUploaded) return
+        val modelYawDeg = 180f - Math.toDegrees(yawRad.toDouble()).toFloat()
+
+        Matrix.setIdentityM(rootMat, 0)
+        // Lay the suit flat on the floor (y + 0.14m keeps back/shoulders cleanly above carpet)
+        Matrix.translateM(rootMat, 0, x, y + 0.14f, z)
+        Matrix.rotateM(rootMat, 0, modelYawDeg, 0f, 1f, 0f)
+        // Tilt backward -90 deg around X so standing +Y becomes horizontal along -Z
+        Matrix.rotateM(rootMat, 0, -90f, 1f, 0f, 0f)
+        // Shift pelvis slightly so body centers around death point
+        Matrix.translateM(rootMat, 0, 0f, -0.78f, 0f)
+
+        // Torso
+        System.arraycopy(rootMat, 0, torsoMat, 0, 16)
+        Matrix.translateM(torsoMat, 0, 0f, STANDING_HIP_Y, 0f)
+        Matrix.rotateM(torsoMat, 0, 6f, 0f, 0f, 1f)
+
+        // Head slightly slumped to one side
+        System.arraycopy(torsoMat, 0, headMat, 0, 16)
+        Matrix.translateM(headMat, 0, 0f, TORSO_TO_NECK_Y, 0f)
+        Matrix.rotateM(headMat, 0, 22f, 0f, 1f, 0f)
+        Matrix.rotateM(headMat, 0, 10f, 1f, 0f, 0f)
+
+        // Left arm splayed outward on floor
+        System.arraycopy(torsoMat, 0, lUpperArmMat, 0, 16)
+        Matrix.translateM(lUpperArmMat, 0, SHOULDER_OFFSET_X, SHOULDER_OFFSET_Y, 0f)
+        Matrix.rotateM(lUpperArmMat, 0, 14f, 1f, 0f, 0f)
+        Matrix.rotateM(lUpperArmMat, 0, 38f, 0f, 0f, 1f)
+
+        System.arraycopy(lUpperArmMat, 0, lForearmMat, 0, 16)
+        Matrix.translateM(lForearmMat, 0, 0f, -UPPER_ARM_LEN, 0f)
+        Matrix.rotateM(lForearmMat, 0, -18f, 1f, 0f, 0f)
+
+        // Right arm splayed slightly differently
+        System.arraycopy(torsoMat, 0, rUpperArmMat, 0, 16)
+        Matrix.translateM(rUpperArmMat, 0, -SHOULDER_OFFSET_X, SHOULDER_OFFSET_Y, 0f)
+        Matrix.rotateM(rUpperArmMat, 0, 8f, 1f, 0f, 0f)
+        Matrix.rotateM(rUpperArmMat, 0, -28f, 0f, 0f, 1f)
+
+        System.arraycopy(rUpperArmMat, 0, rForearmMat, 0, 16)
+        Matrix.translateM(rForearmMat, 0, 0f, -UPPER_ARM_LEN, 0f)
+        Matrix.rotateM(rForearmMat, 0, -26f, 1f, 0f, 0f)
+
+        // Left leg slightly bent
+        System.arraycopy(rootMat, 0, lThighMat, 0, 16)
+        Matrix.translateM(lThighMat, 0, HIP_OFFSET_X, STANDING_HIP_Y, 0f)
+        Matrix.rotateM(lThighMat, 0, -8f, 1f, 0f, 0f)
+        Matrix.rotateM(lThighMat, 0, 9f, 0f, 0f, 1f)
+
+        System.arraycopy(lThighMat, 0, lShinMat, 0, 16)
+        Matrix.translateM(lShinMat, 0, 0f, -THIGH_LEN, 0f)
+        Matrix.rotateM(lShinMat, 0, 14f, 1f, 0f, 0f)
+
+        // Right leg relaxed
+        System.arraycopy(rootMat, 0, rThighMat, 0, 16)
+        Matrix.translateM(rThighMat, 0, -HIP_OFFSET_X, STANDING_HIP_Y, 0f)
+        Matrix.rotateM(rThighMat, 0, -4f, 1f, 0f, 0f)
+        Matrix.rotateM(rThighMat, 0, -6f, 0f, 0f, 1f)
+
+        System.arraycopy(rThighMat, 0, rShinMat, 0, 16)
+        Matrix.translateM(rShinMat, 0, 0f, -THIGH_LEN, 0f)
+        Matrix.rotateM(rShinMat, 0, 6f, 1f, 0f, 0f)
+
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glEnableVertexAttribArray(2)
+        GLES30.glEnableVertexAttribArray(3)
+        GLES30.glUniform1i(uIsEmissive, 0)
+
+        drawParts(torsoParts, torsoMat, uModel, uIsEmissive, strideBytes, textures)
+        drawParts(headParts, headMat, uModel, uIsEmissive, strideBytes, textures)
+        drawParts(upperArmParts, lUpperArmMat, uModel, uIsEmissive, strideBytes, textures)
+        drawParts(forearmParts, lForearmMat, uModel, uIsEmissive, strideBytes, textures)
+        drawParts(upperArmParts, rUpperArmMat, uModel, uIsEmissive, strideBytes, textures)
+        drawParts(forearmParts, rForearmMat, uModel, uIsEmissive, strideBytes, textures)
+        drawParts(thighParts, lThighMat, uModel, uIsEmissive, strideBytes, textures)
+        drawParts(shinParts, lShinMat, uModel, uIsEmissive, strideBytes, textures)
+        drawParts(thighParts, rThighMat, uModel, uIsEmissive, strideBytes, textures)
+        drawParts(shinParts, rShinMat, uModel, uIsEmissive, strideBytes, textures)
     }
 
     /**

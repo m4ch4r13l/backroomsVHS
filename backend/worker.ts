@@ -32,6 +32,7 @@ interface ItemStack {
   type: string;
   count: number;
   maxStack: number;
+  batteryPct?: number;
 }
 
 interface InventorySlot {
@@ -42,6 +43,7 @@ interface InventorySlot {
 interface InventoryState {
   slots: InventorySlot[];
   selectedHotbarIndex: number;
+  hasInitializedRun?: boolean;
   hasCrowbar: boolean;
   vhsTapesFound: number[];
   vhsTapesPlayed: number[];
@@ -128,74 +130,104 @@ const LEVEL_MIN_VERSION: Record<string, string> = {
   // Ejemplo futuro: "3": "1.4.0"
 };
 
+const HOTBAR_SLOT_COUNT = 5;
+
 const MAX_STACK: Record<string, number> = {
-  RES_MAT: 64,
-  RES_ELC: 64,
-  RES_SUM: 64,
-  WALL_PANEL: 16,
-  DOOR_WALL: 16,
-  BARRICADE: 16,
-  STORAGE_CRATE: 16,
-  COT_BED: 16,
+  // A. Recursos base (64)
+  WOOD_PLANK: 64,
+  SCRAP_METAL: 64,
+  DUCT_TAPE: 64,
+  OLD_CELL: 64,
+  WIRE_PART: 64,
+  RAG_CLEAN: 64,
+  CHEM_TUBE: 64,
+  // B. Equipo de iluminación (1)
+  FLASHLIGHT: 1,
+  // C. Estructuras construibles (16)
+  WALL_MODULAR: 16,
+  WALL_DOOR: 16,
+  BARRICADE_HIGH: 16,
+  BASE_CRATE: 16,
+  REFUGE_COT: 16,
   STABLE_LAMP: 16,
   CRT_DESK: 16,
-  CRAFTING_BENCH: 16,
-  MAP_BEACON: 16,
-  EXTINGUISHER: 1,
+  CRAFTING_TABLE: 16,
+  TAPE_BEACON: 16,
+  // D. Tácticos y consumibles
   FLARE: 16,
   EMPTY_CAN: 16,
-  CHALK: 16,
+  CHALK_TAPE: 16,
   ALMOND_WATER: 16,
-  BATTERY: 16,
+  BATTERY_CELL: 16,
   BANDAGE: 16,
+  WALKIE_RADIO: 1,
+  // E. Herramientas y coleccionables únicos (1)
+  EXTINGUISHER: 1,
   CROWBAR: 1,
   VHS_TAPE: 1,
-  RADIO: 1,
-};
-
-const RES_ITEM: Record<string, string> = {
-  MAT: "RES_MAT",
-  ELC: "RES_ELC",
-  SUM: "RES_SUM",
 };
 
 const BUILD_COSTS: Record<string, Record<string, number>> = {
-  WALL_PANEL: { MAT: 2 },
-  DOOR_WALL: { MAT: 3 },
-  BARRICADE: { MAT: 2 },
-  WOOD_BARRICADE: { MAT: 2 },
-  STORAGE_CRATE: { MAT: 2 },
-  COT_BED: { MAT: 2, SUM: 1 },
-  STABLE_LAMP: { ELC: 2 },
-  CRT_DESK: { MAT: 3, ELC: 1 },
-  CRAFTING_BENCH: { MAT: 3, ELC: 1 },
-  MAP_BEACON: { MAT: 1, ELC: 1 },
+  WALL_MODULAR: { WOOD_PLANK: 2, SCRAP_METAL: 1 },
+  WALL_DOOR: { WOOD_PLANK: 2, SCRAP_METAL: 2 },
+  BARRICADE_HIGH: { WOOD_PLANK: 2, DUCT_TAPE: 1 },
+  BASE_CRATE: { WOOD_PLANK: 3, SCRAP_METAL: 1 },
+  REFUGE_COT: { WOOD_PLANK: 2, RAG_CLEAN: 2, DUCT_TAPE: 1 },
+  STABLE_LAMP: { WIRE_PART: 2, OLD_CELL: 1, SCRAP_METAL: 1 },
+  CRT_DESK: { WOOD_PLANK: 3, WIRE_PART: 2, OLD_CELL: 1 },
+  CRAFTING_TABLE: { WOOD_PLANK: 3, SCRAP_METAL: 2, DUCT_TAPE: 1 },
+  TAPE_BEACON: { DUCT_TAPE: 1, WIRE_PART: 1 },
 };
 
 const RECIPES: Record<
   string,
-  { output: string; outputAmount: number; cost: Record<string, number> }
+  { output: string; outputAmount: number; cost: Record<string, number>; isFlashlightRecharge?: boolean }
 > = {
-  wall_panel: { output: "WALL_PANEL", outputAmount: 1, cost: { MAT: 2 } },
-  door_wall: { output: "DOOR_WALL", outputAmount: 1, cost: { MAT: 3 } },
-  barricade: { output: "BARRICADE", outputAmount: 1, cost: { MAT: 2 } },
-  storage_crate: { output: "STORAGE_CRATE", outputAmount: 1, cost: { MAT: 2 } },
-  cot_bed: { output: "COT_BED", outputAmount: 1, cost: { MAT: 2, SUM: 1 } },
-  stable_lamp: { output: "STABLE_LAMP", outputAmount: 1, cost: { ELC: 2 } },
-  crt_desk: { output: "CRT_DESK", outputAmount: 1, cost: { MAT: 3, ELC: 1 } },
-  crafting_bench: {
-    output: "CRAFTING_BENCH",
+  // Básico (Bolsillo)
+  recharge_flashlight: {
+    output: "FLASHLIGHT",
     outputAmount: 1,
-    cost: { MAT: 3, ELC: 1 },
+    cost: { FLASHLIGHT: 1, BATTERY_CELL: 1 },
+    isFlashlightRecharge: true,
   },
-  map_beacon: { output: "MAP_BEACON", outputAmount: 2, cost: { MAT: 1, ELC: 1 } },
-  flare: { output: "FLARE", outputAmount: 2, cost: { SUM: 1, ELC: 1 } },
-  chalk: { output: "CHALK", outputAmount: 3, cost: { MAT: 1 } },
-  battery: { output: "BATTERY", outputAmount: 1, cost: { ELC: 2 } },
-  almond_water: { output: "ALMOND_WATER", outputAmount: 1, cost: { SUM: 2 } },
-  bandage: { output: "BANDAGE", outputAmount: 1, cost: { SUM: 1, MAT: 1 } },
-  crowbar: { output: "CROWBAR", outputAmount: 1, cost: { MAT: 4, ELC: 1 } },
-  radio: { output: "RADIO", outputAmount: 1, cost: { ELC: 2, MAT: 1 } },
+  bandage: { output: "BANDAGE", outputAmount: 1, cost: { RAG_CLEAN: 1, DUCT_TAPE: 1 } },
+  chalk_tape: { output: "CHALK_TAPE", outputAmount: 3, cost: { DUCT_TAPE: 1 } },
+  flare: { output: "FLARE", outputAmount: 2, cost: { CHEM_TUBE: 1, SCRAP_METAL: 1 } },
+  crafting_table: {
+    output: "CRAFTING_TABLE",
+    outputAmount: 1,
+    cost: { WOOD_PLANK: 3, SCRAP_METAL: 2, DUCT_TAPE: 1 },
+  },
+  // Estructuras (Mesa de Crafteo)
+  wall_modular: { output: "WALL_MODULAR", outputAmount: 1, cost: { WOOD_PLANK: 2, SCRAP_METAL: 1 } },
+  wall_door: { output: "WALL_DOOR", outputAmount: 1, cost: { WOOD_PLANK: 2, SCRAP_METAL: 2 } },
+  barricade_high: { output: "BARRICADE_HIGH", outputAmount: 1, cost: { WOOD_PLANK: 2, DUCT_TAPE: 1 } },
+  base_crate: { output: "BASE_CRATE", outputAmount: 1, cost: { WOOD_PLANK: 3, SCRAP_METAL: 1 } },
+  tape_beacon: { output: "TAPE_BEACON", outputAmount: 2, cost: { DUCT_TAPE: 1, WIRE_PART: 1 } },
+  // Refugio (Mesa de Crafteo)
+  refuge_cot: {
+    output: "REFUGE_COT",
+    outputAmount: 1,
+    cost: { WOOD_PLANK: 2, RAG_CLEAN: 2, DUCT_TAPE: 1 },
+  },
+  stable_lamp: {
+    output: "STABLE_LAMP",
+    outputAmount: 1,
+    cost: { WIRE_PART: 2, OLD_CELL: 1, SCRAP_METAL: 1 },
+  },
+  crt_desk: {
+    output: "CRT_DESK",
+    outputAmount: 1,
+    cost: { WOOD_PLANK: 3, WIRE_PART: 2, OLD_CELL: 1 },
+  },
+  // Equipo (Mesa de Crafteo)
+  battery_cell: { output: "BATTERY_CELL", outputAmount: 1, cost: { OLD_CELL: 1, DUCT_TAPE: 1 } },
+  crowbar: { output: "CROWBAR", outputAmount: 1, cost: { SCRAP_METAL: 3, DUCT_TAPE: 1 } },
+  walkie_radio: {
+    output: "WALKIE_RADIO",
+    outputAmount: 1,
+    cost: { WIRE_PART: 2, SCRAP_METAL: 1, OLD_CELL: 1 },
+  },
 };
 
 // --- Helpers de JSON y respuesta HTTP ---
@@ -211,9 +243,94 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+function normalizeItemType(raw: string): string | null {
+  if (!raw) return null;
+  const upper = raw.trim().toUpperCase();
+  if (MAX_STACK[upper] !== undefined) return upper;
+  switch (upper) {
+    case "WALL_PANEL":
+      return "WALL_MODULAR";
+    case "DOOR_WALL":
+      return "WALL_DOOR";
+    case "BARRICADE":
+    case "WOOD_BARRICADE":
+      return "BARRICADE_HIGH";
+    case "STORAGE_CRATE":
+      return "BASE_CRATE";
+    case "COT_BED":
+      return "REFUGE_COT";
+    case "CRAFTING_BENCH":
+      return "CRAFTING_TABLE";
+    case "MAP_BEACON":
+      return "TAPE_BEACON";
+    case "CHALK":
+      return "CHALK_TAPE";
+    case "BATTERY":
+      return "BATTERY_CELL";
+    case "RADIO":
+      return "WALKIE_RADIO";
+    case "RES_MAT":
+    case "RES_ELC":
+    case "RES_SUM":
+    case "MAT":
+    case "ELC":
+    case "SUM":
+      return null;
+    default:
+      return null;
+  }
+}
+
 function normalizeStructureType(raw: string): string {
-  if (raw === "WOOD_BARRICADE") return "BARRICADE";
-  return raw;
+  return normalizeItemType(raw) ?? raw.trim().toUpperCase();
+}
+
+function sanitizeSlots(rawSlots: unknown, expectedSize: number): InventorySlot[] {
+  const out = emptySlots(expectedSize);
+  if (!Array.isArray(rawSlots)) return out;
+  for (let i = 0; i < rawSlots.length; i++) {
+    const entry = rawSlots[i] as Partial<InventorySlot> | null;
+    if (!entry) continue;
+    const idx = typeof entry.index === "number" ? entry.index : i;
+    if (idx < 0 || idx >= expectedSize) continue;
+    const st = entry.item;
+    if (!st || typeof st !== "object") {
+      out[idx] = { index: idx, item: null };
+      continue;
+    }
+    const norm = normalizeItemType(String(st.type ?? ""));
+    if (!norm) {
+      out[idx] = { index: idx, item: null };
+      continue;
+    }
+    const maxStack = MAX_STACK[norm] ?? 16;
+    const count = Math.max(1, Math.min(maxStack, Number(st.count ?? 1) || 1));
+    const item: ItemStack = { type: norm, count, maxStack };
+    if (norm === "FLASHLIGHT") {
+      const bat = Number(st.batteryPct ?? 100);
+      item.batteryPct = Number.isFinite(bat) ? Math.max(0, Math.min(100, bat)) : 100;
+    }
+    out[idx] = { index: idx, item };
+  }
+  return out;
+}
+
+function sanitizeInventory(raw: unknown): InventoryState {
+  const parsed = (raw && typeof raw === "object" ? raw : {}) as Partial<InventoryState>;
+  const slots = sanitizeSlots(parsed.slots, TOTAL_PLAYER_SLOTS);
+  const selectedHotbarIndex = Math.max(
+    0,
+    Math.min(HOTBAR_SLOT_COUNT - 1, Number(parsed.selectedHotbarIndex ?? 0) || 0)
+  );
+  const hasCrowbar = slots.some((s) => s.item?.type === "CROWBAR");
+  return {
+    slots,
+    selectedHotbarIndex,
+    hasInitializedRun: parsed.hasInitializedRun ?? true,
+    hasCrowbar,
+    vhsTapesFound: Array.isArray(parsed.vhsTapesFound) ? parsed.vhsTapesFound : [],
+    vhsTapesPlayed: Array.isArray(parsed.vhsTapesPlayed) ? parsed.vhsTapesPlayed : [],
+  };
 }
 
 function compareVersions(a: string, b: string): number {
@@ -244,23 +361,14 @@ function emptySlots(count: number): InventorySlot[] {
 
 function defaultStarterInventory(): InventoryState {
   const slots = emptySlots(TOTAL_PLAYER_SLOTS);
-  const put = (idx: number, type: string, count: number) => {
-    slots[idx] = { index: idx, item: { type, count, maxStack: MAX_STACK[type] ?? 16 } };
+  slots[0] = {
+    index: 0,
+    item: { type: "FLASHLIGHT", count: 1, maxStack: 1, batteryPct: 100 },
   };
-  put(0, "FLARE", 2);
-  put(1, "CHALK", 3);
-  put(2, "EMPTY_CAN", 1);
-  put(3, "STABLE_LAMP", 1);
-  put(4, "WALL_PANEL", 2);
-  put(5, "RES_MAT", 6);
-  put(6, "RES_ELC", 3);
-  put(7, "RES_SUM", 4);
-  put(8, "ALMOND_WATER", 1);
-  put(9, "DOOR_WALL", 1);
-  put(10, "RADIO", 1);
   return {
     slots,
     selectedHotbarIndex: 0,
+    hasInitializedRun: true,
     hasCrowbar: false,
     vhsTapesFound: [],
     vhsTapesPlayed: [],
@@ -276,17 +384,30 @@ function itemCount(slots: InventorySlot[], type: string): number {
 }
 
 function canAfford(slots: InventorySlot[], cost: Record<string, number>): boolean {
-  for (const [res, amount] of Object.entries(cost)) {
-    const type = RES_ITEM[res] ?? res;
-    if (itemCount(slots, type) < amount) return false;
+  for (const [rawType, amount] of Object.entries(cost)) {
+    const type = normalizeItemType(rawType);
+    if (!type || itemCount(slots, type) < amount) return false;
   }
   return true;
+}
+
+function insertionOrder(size: number, preferBackpack: boolean): number[] {
+  const order: number[] = [];
+  if (preferBackpack && size === TOTAL_PLAYER_SLOTS) {
+    for (let i = HOTBAR_SLOT_COUNT; i < size; i++) order.push(i);
+    for (let i = 0; i < HOTBAR_SLOT_COUNT; i++) order.push(i);
+  } else {
+    for (let i = 0; i < size; i++) order.push(i);
+  }
+  return order;
 }
 
 function insertStackFirst(
   slots: InventorySlot[],
   type: string,
-  amount: number
+  amount: number,
+  batteryPct?: number,
+  preferBackpack = true
 ): InventorySlot[] {
   if (amount <= 0) return slots;
   const maxS = MAX_STACK[type] ?? 16;
@@ -295,20 +416,29 @@ function insertStackFirst(
     item: s.item ? { ...s.item } : null,
   }));
   let remain = amount;
+  const order = insertionOrder(out.length, preferBackpack);
 
-  for (const s of out) {
-    if (remain <= 0) break;
-    if (s.item && s.item.type === type && s.item.count < maxS) {
-      const add = Math.min(remain, maxS - s.item.count);
-      s.item.count += add;
-      remain -= add;
+  if (maxS > 1) {
+    for (const i of order) {
+      if (remain <= 0) break;
+      const st = out[i].item;
+      if (st && st.type === type && st.count < maxS) {
+        const add = Math.min(remain, maxS - st.count);
+        st.count += add;
+        remain -= add;
+      }
     }
   }
-  for (const s of out) {
+  for (const i of order) {
     if (remain <= 0) break;
-    if (!s.item) {
+    if (!out[i].item) {
       const add = Math.min(remain, maxS);
-      s.item = { type, count: add, maxStack: maxS };
+      const created: ItemStack = { type, count: add, maxStack: maxS };
+      if (type === "FLASHLIGHT") {
+        created.batteryPct =
+          batteryPct !== undefined ? Math.max(0, Math.min(100, batteryPct)) : 100;
+      }
+      out[i].item = created;
       remain -= add;
     }
   }
@@ -341,16 +471,18 @@ function removeAmount(
 
 function consumeCost(slots: InventorySlot[], cost: Record<string, number>): InventorySlot[] {
   let out = slots;
-  for (const [res, amount] of Object.entries(cost)) {
-    out = removeAmount(out, RES_ITEM[res] ?? res, amount);
+  for (const [rawType, amount] of Object.entries(cost)) {
+    const type = normalizeItemType(rawType);
+    if (type && amount > 0) out = removeAmount(out, type, amount);
   }
   return out;
 }
 
 function refundCost(slots: InventorySlot[], cost: Record<string, number>): InventorySlot[] {
   let out = slots;
-  for (const [res, amount] of Object.entries(cost)) {
-    if (amount > 0) out = insertStackFirst(out, RES_ITEM[res] ?? res, amount);
+  for (const [rawType, amount] of Object.entries(cost)) {
+    const type = normalizeItemType(rawType);
+    if (type && amount > 0) out = insertStackFirst(out, type, amount, undefined, true);
   }
   return out;
 }
@@ -375,7 +507,7 @@ function transferSlot(
       outFrom[fromIdx].item = null;
       return { from: outFrom, to: outTo, ok: true };
     }
-    if (dst.type === src.type && dst.count < dst.maxStack) {
+    if (dst.type === src.type && dst.maxStack > 1 && dst.count < dst.maxStack) {
       const move = Math.min(src.count, dst.maxStack - dst.count);
       const left = src.count - move;
       outTo[preferredToIdx].item = { ...dst, count: dst.count + move };
@@ -387,20 +519,26 @@ function transferSlot(
     return { from: outFrom, to: outTo, ok: true };
   }
 
+  const order = insertionOrder(outTo.length, outTo.length === TOTAL_PLAYER_SLOTS);
   let remain = src.count;
-  for (const s of outTo) {
-    if (remain <= 0) break;
-    if (s.item && s.item.type === src.type && s.item.count < s.item.maxStack) {
-      const move = Math.min(remain, s.item.maxStack - s.item.count);
-      s.item.count += move;
-      remain -= move;
+  if (src.maxStack > 1) {
+    for (const i of order) {
+      if (remain <= 0) break;
+      const dst = outTo[i].item;
+      if (dst && dst.type === src.type && dst.count < dst.maxStack) {
+        const move = Math.min(remain, dst.maxStack - dst.count);
+        dst.count += move;
+        remain -= move;
+      }
     }
   }
-  for (const s of outTo) {
+  for (const i of order) {
     if (remain <= 0) break;
-    if (!s.item) {
+    if (!outTo[i].item) {
       const move = Math.min(remain, src.maxStack);
-      s.item = { type: src.type, count: move, maxStack: src.maxStack };
+      const created: ItemStack = { type: src.type, count: move, maxStack: src.maxStack };
+      if (src.batteryPct !== undefined) created.batteryPct = src.batteryPct;
+      outTo[i].item = created;
       remain -= move;
     }
   }
@@ -424,7 +562,7 @@ function rollServerLoot(
   chunkX: number,
   chunkZ: number,
   propId: string
-): Array<{ type: string; amount: number }> {
+): Array<{ type: string; amount: number; batteryPct?: number }> {
   let state = hash32(`${seed}|${level}|${chunkX}|${chunkZ}|${propId}`) || 1;
   const nextInt = (max: number) => {
     state ^= state << 13;
@@ -432,34 +570,58 @@ function rollServerLoot(
     state ^= state << 5;
     return (state >>> 0) % max;
   };
-  const out: Array<{ type: string; amount: number }> = [];
+  const out: Array<{ type: string; amount: number; batteryPct?: number }> = [];
   const p = nextInt(100);
   const b = nextInt(100);
   if (level === "1") {
-    if (p < 36) out.push({ type: "RES_MAT", amount: 2 + nextInt(2) });
-    else if (p < 72) out.push({ type: "RES_ELC", amount: 1 + nextInt(2) });
-    else out.push({ type: "RES_SUM", amount: 1 + nextInt(2) });
-    if (b < 22) out.push({ type: "FLARE", amount: 1 });
-    else if (b < 38) out.push({ type: "BATTERY", amount: 1 });
-    else if (b < 54) out.push({ type: "ALMOND_WATER", amount: 1 });
-    else if (b < 66) out.push({ type: "EXTINGUISHER", amount: 1 });
+    if (p < 22) out.push({ type: "SCRAP_METAL", amount: 2 + nextInt(2) });
+    else if (p < 40) out.push({ type: "WOOD_PLANK", amount: 1 + nextInt(2) });
+    else if (p < 56) out.push({ type: "DUCT_TAPE", amount: 1 + nextInt(2) });
+    else if (p < 70) out.push({ type: "WIRE_PART", amount: 1 + nextInt(2) });
+    else if (p < 82) out.push({ type: "OLD_CELL", amount: 1 + nextInt(2) });
+    else if (p < 92) out.push({ type: "CHEM_TUBE", amount: 1 + nextInt(2) });
+    else out.push({ type: "RAG_CLEAN", amount: 1 + nextInt(2) });
+
+    if (b < 18) out.push({ type: "FLARE", amount: 1 });
+    else if (b < 34) out.push({ type: "BATTERY_CELL", amount: 1 });
+    else if (b < 48) out.push({ type: "ALMOND_WATER", amount: 1 });
+    else if (b < 58) out.push({ type: "EXTINGUISHER", amount: 1 });
+    else if (b < 66) out.push({ type: "EMPTY_CAN", amount: 1 });
+    else if (b < 73) out.push({ type: "BANDAGE", amount: 1 });
+    else if (b < 79) out.push({ type: "FLASHLIGHT", amount: 1, batteryPct: 30 + nextInt(60) });
+    else if (b < 84) out.push({ type: "WALKIE_RADIO", amount: 1 });
   } else if (level === "2") {
-    if (p < 48) out.push({ type: "RES_ELC", amount: 2 + nextInt(2) });
-    else if (p < 78) out.push({ type: "RES_MAT", amount: 1 + nextInt(2) });
-    else out.push({ type: "RES_SUM", amount: 1 + nextInt(2) });
-    if (b < 28) out.push({ type: "BATTERY", amount: 1 });
-    else if (b < 46) out.push({ type: "FLARE", amount: 2 });
-    else if (b < 62) out.push({ type: "ALMOND_WATER", amount: 1 });
+    if (p < 24) out.push({ type: "WIRE_PART", amount: 2 + nextInt(2) });
+    else if (p < 46) out.push({ type: "OLD_CELL", amount: 1 + nextInt(2) });
+    else if (p < 66) out.push({ type: "CHEM_TUBE", amount: 1 + nextInt(2) });
+    else if (p < 82) out.push({ type: "SCRAP_METAL", amount: 1 + nextInt(2) });
+    else if (p < 92) out.push({ type: "DUCT_TAPE", amount: 1 + nextInt(2) });
+    else out.push({ type: "RAG_CLEAN", amount: 1 + nextInt(2) });
+
+    if (b < 24) out.push({ type: "BATTERY_CELL", amount: 1 });
+    else if (b < 42) out.push({ type: "FLARE", amount: 2 });
+    else if (b < 56) out.push({ type: "ALMOND_WATER", amount: 1 });
+    else if (b < 66) out.push({ type: "BANDAGE", amount: 1 });
+    else if (b < 74) out.push({ type: "EXTINGUISHER", amount: 1 });
+    else if (b < 80) out.push({ type: "FLASHLIGHT", amount: 1, batteryPct: 40 + nextInt(60) });
+    else if (b < 85) out.push({ type: "WALKIE_RADIO", amount: 1 });
   } else {
-    if (p < 42) out.push({ type: "RES_MAT", amount: 1 + nextInt(2) });
-    else if (p < 70) out.push({ type: "RES_SUM", amount: 1 + nextInt(2) });
-    else out.push({ type: "RES_ELC", amount: 1 });
-    if (b < 16) out.push({ type: "FLARE", amount: 1 });
-    else if (b < 30) out.push({ type: "EMPTY_CAN", amount: 1 });
-    else if (b < 46) out.push({ type: "CHALK", amount: 2 });
-    else if (b < 60) out.push({ type: "ALMOND_WATER", amount: 1 });
-    else if (b < 72) out.push({ type: "BATTERY", amount: 1 });
-    else if (b < 82) out.push({ type: "BANDAGE", amount: 1 });
+    if (p < 22) out.push({ type: "WOOD_PLANK", amount: 1 + nextInt(2) });
+    else if (p < 40) out.push({ type: "SCRAP_METAL", amount: 1 + nextInt(2) });
+    else if (p < 58) out.push({ type: "DUCT_TAPE", amount: 1 + nextInt(2) });
+    else if (p < 73) out.push({ type: "RAG_CLEAN", amount: 1 + nextInt(2) });
+    else if (p < 85) out.push({ type: "WIRE_PART", amount: 1 });
+    else if (p < 93) out.push({ type: "OLD_CELL", amount: 1 });
+    else out.push({ type: "CHEM_TUBE", amount: 1 });
+
+    if (b < 14) out.push({ type: "FLARE", amount: 1 });
+    else if (b < 28) out.push({ type: "EMPTY_CAN", amount: 1 });
+    else if (b < 42) out.push({ type: "CHALK_TAPE", amount: 2 });
+    else if (b < 56) out.push({ type: "ALMOND_WATER", amount: 1 });
+    else if (b < 68) out.push({ type: "BATTERY_CELL", amount: 1 });
+    else if (b < 78) out.push({ type: "BANDAGE", amount: 1 });
+    else if (b < 83) out.push({ type: "FLASHLIGHT", amount: 1, batteryPct: 35 + nextInt(60) });
+    else if (b < 87) out.push({ type: "CROWBAR", amount: 1 });
   }
   return out;
 }
@@ -610,7 +772,7 @@ function formatUserState(user: UserRow) {
     posY: user.pos_y,
     posZ: user.pos_z,
     respawnBase: user.respawn_base_json ? JSON.parse(user.respawn_base_json) : null,
-    inventory: JSON.parse(user.inventory_json) as InventoryState,
+    inventory: sanitizeInventory(JSON.parse(user.inventory_json)),
     inventoryVersion: user.inventory_version,
   };
 }
@@ -793,7 +955,7 @@ export default {
         const storageBoxes = (boxesRes.results ?? []).map((b) => ({
           boxId: b.box_id,
           ownerId: b.owner_id,
-          slots: JSON.parse(b.slots_json),
+          slots: sanitizeSlots(JSON.parse(b.slots_json), STORAGE_CRATE_SLOTS),
           version: b.version,
         }));
         return json({ level, chunkX, chunkZ, delta, storageBoxes });
@@ -879,7 +1041,7 @@ async function handleInventoryAction(
   const gateErr = checkLevelVersionGate(level, appVersion);
   if (gateErr) return json({ error: gateErr, code: "UPDATE_REQUIRED" }, 426);
 
-  const inv = JSON.parse(user.inventory_json) as InventoryState;
+  const inv = sanitizeInventory(JSON.parse(user.inventory_json));
   const now = Date.now();
 
   if (expectedVersion !== user.inventory_version) {
@@ -919,9 +1081,13 @@ async function handleInventoryAction(
     const rewards = rollServerLoot(env.GLOBAL_SEED ?? "199807", level, chunkX, chunkZ, propId);
     let nextSlots = inv.slots;
     for (const r of rewards) {
-      nextSlots = insertStackFirst(nextSlots, r.type, r.amount);
+      nextSlots = insertStackFirst(nextSlots, r.type, r.amount, r.batteryPct, true);
     }
-    const nextInv: InventoryState = { ...inv, slots: nextSlots };
+    const nextInv: InventoryState = {
+      ...inv,
+      slots: nextSlots,
+      hasCrowbar: nextSlots.some((s) => s.item?.type === "CROWBAR"),
+    };
     delta.lootedProps.push(propId);
 
     const nextVersion = user.inventory_version + 1;
@@ -961,26 +1127,53 @@ async function handleInventoryAction(
     if (!recipe) {
       return json({ ok: false, message: "Receta desconocida", state: formatUserState(user) }, 400);
     }
-    if (recipe.output === "CROWBAR" && inv.hasCrowbar) {
-      return json({ ok: false, message: "Ya llevas una Palanca", state: formatUserState(user) }, 409);
-    }
-    if (!canAfford(inv.slots, recipe.cost)) {
-      return json(
-        {
-          ok: false,
-          code: "INSUFFICIENT_RESOURCES",
-          message: "Sincronizado con el servidor",
-          state: formatUserState(user),
-        },
-        409
+
+    let nextInv: InventoryState;
+    if (recipe.isFlashlightRecharge) {
+      const flashIdx = inv.slots.findIndex(
+        (s) => s.item?.type === "FLASHLIGHT" && (s.item.batteryPct ?? 100) < 99.9
       );
+      if (flashIdx < 0 || itemCount(inv.slots, "BATTERY_CELL") < 1) {
+        return json(
+          {
+            ok: false,
+            code: "INSUFFICIENT_RESOURCES",
+            message: "Necesitas una Lámpara descargada y 1× Pila / Celda",
+            state: formatUserState(user),
+          },
+          409
+        );
+      }
+      const afterBat = removeAmount(inv.slots, "BATTERY_CELL", 1);
+      const target = afterBat[flashIdx].item;
+      if (target && target.type === "FLASHLIGHT") {
+        target.batteryPct = Math.min(100, (target.batteryPct ?? 0) + 70);
+      }
+      nextInv = { ...inv, slots: afterBat };
+    } else {
+      if (recipe.output === "CROWBAR" && inv.hasCrowbar) {
+        return json({ ok: false, message: "Ya llevas una Palanca", state: formatUserState(user) }, 409);
+      }
+      if (!canAfford(inv.slots, recipe.cost)) {
+        return json(
+          {
+            ok: false,
+            code: "INSUFFICIENT_RESOURCES",
+            message: "Sincronizado con el servidor",
+            state: formatUserState(user),
+          },
+          409
+        );
+      }
+      const afterCost = consumeCost(inv.slots, recipe.cost);
+      const finalSlots = insertStackFirst(afterCost, recipe.output, recipe.outputAmount, undefined, true);
+      nextInv = {
+        ...inv,
+        slots: finalSlots,
+        hasCrowbar: finalSlots.some((s) => s.item?.type === "CROWBAR"),
+      };
     }
 
-    const afterCost = consumeCost(inv.slots, recipe.cost);
-    const nextInv: InventoryState =
-      recipe.output === "CROWBAR"
-        ? { ...inv, slots: afterCost, hasCrowbar: true }
-        : { ...inv, slots: insertStackFirst(afterCost, recipe.output, recipe.outputAmount) };
     const nextVersion = user.inventory_version + 1;
 
     const res = await env.DB.prepare(
@@ -1066,7 +1259,7 @@ async function handleInventoryAction(
       ).bind(level, chunkX, chunkZ, JSON.stringify(delta), now),
     ];
 
-    if (structureType === "STORAGE_CRATE") {
+    if (structureType === "BASE_CRATE") {
       stmts.push(
         env.DB.prepare(
           `INSERT INTO storage_boxes (box_id, owner_id, level, chunk_x, chunk_z, slots_json, version, updated_at)
@@ -1075,7 +1268,7 @@ async function handleInventoryAction(
       );
     }
 
-    if (structureType === "COT_BED") {
+    if (structureType === "REFUGE_COT") {
       stmts.push(
         env.DB.prepare(
           `UPDATE users SET respawn_base_json = ?, updated_at = ? WHERE id = ?`
@@ -1168,7 +1361,7 @@ async function handleInventoryAction(
       );
     }
 
-    const boxSlots = JSON.parse(box.slots_json) as InventorySlot[];
+    const boxSlots = sanitizeSlots(JSON.parse(box.slots_json), STORAGE_CRATE_SLOTS);
     const tx =
       direction === "TO_BOX"
         ? transferSlot(inv.slots, boxSlots, fromIdx, toIdx)
@@ -1180,7 +1373,11 @@ async function handleInventoryAction(
 
     const nextPlayerSlots = direction === "TO_BOX" ? tx.from : tx.to;
     const nextBoxSlots = direction === "TO_BOX" ? tx.to : tx.from;
-    const nextInv: InventoryState = { ...inv, slots: nextPlayerSlots };
+    const nextInv: InventoryState = {
+      ...inv,
+      slots: nextPlayerSlots,
+      hasCrowbar: nextPlayerSlots.some((s) => s.item?.type === "CROWBAR"),
+    };
     const nextInvVer = user.inventory_version + 1;
     const nextBoxVer = box.version + 1;
 

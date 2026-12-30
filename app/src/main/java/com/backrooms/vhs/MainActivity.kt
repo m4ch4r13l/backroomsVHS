@@ -276,6 +276,7 @@ private fun BackroomsAppRoot(
                 onJump = viewModel::requestJump,
                 onHotbarSlotTap = viewModel::onHotbarSlotTap,
                 onToggleFlashlight = viewModel::toggleFlashlight,
+                onRechargeFlashlight = viewModel::rechargeFlashlightFromHand,
                 onOpenInventory = viewModel::openInventory,
                 onOpenMap = viewModel::openMap,
                 onOpenPause = viewModel::openPause,
@@ -346,11 +347,14 @@ private fun BackroomsAppRoot(
                 onUseSlot = viewModel::useInventorySlot,
                 onMoveOrSwap = viewModel::moveInventorySlot,
                 onSplitSlot = viewModel::splitInventorySlot,
+                onDropSlot = viewModel::dropInventorySlot,
+                onAddCreativeItem = viewModel::addCreativeItem,
                 onClose = viewModel::closeOverlay
             )
 
             GameScreenMode.CRAFTING -> CraftingOverlay(
                 inventory = uiState.inventory,
+                nearCraftingTable = uiState.nearCraftingTable,
                 creativeMode = uiState.settings.creativeMode,
                 onCraft = viewModel::craft,
                 onOpenInventory = viewModel::openInventory,
@@ -381,8 +385,11 @@ private fun BackroomsAppRoot(
             GameScreenMode.STORAGE -> StorageOverlay(
                 crateSlots = uiState.storageSlots,
                 playerSlots = uiState.inventory.slots,
+                isCorpseBackpack = uiState.activeCorpseId != null,
+                corpseExpiresAtMs = uiState.activeCorpseExpiresAtMs,
                 onTransferPlayerToCrate = viewModel::transferPlayerToCrate,
                 onTransferCrateToPlayer = viewModel::transferCrateToPlayer,
+                onTakeAllFromCorpse = if (uiState.activeCorpseId != null) viewModel::takeAllFromCorpse else null,
                 onClose = viewModel::closeOverlay
             )
 

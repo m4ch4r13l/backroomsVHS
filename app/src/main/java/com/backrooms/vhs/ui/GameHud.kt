@@ -286,6 +286,7 @@ fun ActiveGameHud(
     onJump: () -> Unit,
     onHotbarSlotTap: (Int) -> Unit,
     onToggleFlashlight: () -> Unit,
+    onRechargeFlashlight: () -> Unit = {},
     onOpenInventory: () -> Unit,
     onOpenMap: () -> Unit,
     onOpenPause: () -> Unit,
@@ -314,7 +315,7 @@ fun ActiveGameHud(
     val hud = uiState.hud
     val build = hud.build
     val mp = uiState.multiplayer
-    val hasRadio = remember(uiState.inventory) { uiState.inventory.itemCount(ItemType.RADIO) > 0 }
+    val hasRadio = remember(uiState.inventory) { uiState.inventory.itemCount(ItemType.WALKIE_RADIO) > 0 }
     var tunerOpen by remember { mutableStateOf(false) }
     LaunchedEffect(hasRadio, mp.role, mp.isCloudSectorActive) {
         if (!hasRadio || (mp.role == com.backrooms.vhs.network.NetworkRole.NONE && !mp.isCloudSectorActive)) {
@@ -489,7 +490,13 @@ fun ActiveGameHud(
                 ) {
                     HudMiniBar("SAL", hud.health / 100f, VhsColors.HealthGreen)
                     HudMiniBar("COR", hud.sanity / 100f, if (hud.zone == ZoneType.SAFE) VhsColors.GlitchMint else VhsColors.SanityBlue)
-                    HudMiniBar("BAT", hud.battery / 100f, VhsColors.AmberWarn)
+                    if (hud.holdingFlashlight) {
+                        HudMiniBar(
+                            "BAT",
+                            hud.battery / 100f,
+                            if (hud.battery <= 15f) VhsColors.RecRed else VhsColors.AmberWarn
+                        )
+                    }
                 }
 
                 // Compact Multiplayer / Online badge + Voice & Radio controls
@@ -805,7 +812,7 @@ fun ActiveGameHud(
             // Top-center: BUILD_MODE status pill OR toast notification banner
             if (build.active) {
                 val bItem = build.selectedItem
-                val costStr = bItem?.buildCost?.entries?.joinToString(" ") { "${it.value} ${it.key.shortCode}" }.orEmpty()
+                val costStr = bItem?.buildCost?.entries?.joinToString(" · ") { "${it.value}× ${it.key.shortLabel.ifEmpty { it.key.displayName }}" }.orEmpty()
                 val statusCol = if (build.isValid) BackroomsUiTheme.AccentMint else BackroomsUiTheme.AccentRed
                 Row(
                     modifier = Modifier
@@ -1024,7 +1031,24 @@ fun ActiveGameHud(
                             }
                         }
                     }
-                    // Permanent compact row: SALTAR, SIGILO, LUZ %
+                    // Contextual notice if holding an empty flashlight without any battery_cell
+                    val batteryEmpty = hud.holdingFlashlight && !hud.creativeMode && hud.battery <= 0.5f
+                    val hasBatteryCell = remember(uiState.inventory) {
+                        uiState.inventory.itemCount(ItemType.BATTERY_CELL) > 0
+                    }
+                    if (batteryEmpty && !hasBatteryCell) {
+                        Text(
+                            text = "Necesitas Pila / Celda",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = BackroomsUiTheme.AccentRed,
+                            modifier = Modifier
+                                .background(BackroomsUiTheme.PanelSolid.copy(alpha = 0.90f), BackroomsUiTheme.ChipShape)
+                                .border(1.dp, BackroomsUiTheme.AccentRed.copy(alpha = 0.7f), BackroomsUiTheme.ChipShape)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .testTag("flashlight_need_cell_notice")
+                        )
+                    }
+                    // Permanent compact row: SALTAR, SIGILO, + Contextual Flashlight control (only when holding flashlight)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ActionTile(
                             icon = Icons.Filled.ArrowUpward,
@@ -1042,14 +1066,41 @@ fun ActiveGameHud(
                             testTag = "crouch_toggle_btn",
                             widthDp = 68
                         )
-                        ActionTile(
-                            icon = if (hud.flashlightOn) Icons.Filled.FlashlightOn else Icons.Filled.FlashlightOff,
-                            label = "LUZ ${hud.battery.toInt()}%",
-                            tint = if (hud.flashlightOn) BackroomsUiTheme.AccentAmber else BackroomsUiTheme.TextMuted,
-                            onClick = onToggleFlashlight,
-                            testTag = "flashlight_btn",
-                            widthDp = 76
-                        )
+                        if (hud.holdingFlashlight) {
+                            when {
+                                batteryEmpty && hasBatteryCell -> {
+                                    ActionTile(
+                                        icon = Icons.Filled.BatteryChargingFull,
+                                        label = "CAMBIAR BATERÍA",
+                                        tint = BackroomsUiTheme.AccentMint,
+                                        onClick = onRechargeFlashlight,
+                                        testTag = "flashlight_recharge_btn",
+                                        widthDp = 114
+                                    )
+                                }
+                                batteryEmpty -> {
+                                    ActionTile(
+                                        icon = Icons.Filled.FlashlightOff,
+                                        label = "SIN BATERÍA",
+                                        tint = BackroomsUiTheme.AccentRed,
+                                        onClick = {},
+                                        enabled = false,
+                                        testTag = "flashlight_empty_btn",
+                                        widthDp = 98
+                                    )
+                                }
+                                else -> {
+                                    ActionTile(
+                                        icon = if (hud.flashlightOn) Icons.Filled.FlashlightOn else Icons.Filled.FlashlightOff,
+                                        label = if (hud.flashlightOn) "APAGAR" else "ENCENDER",
+                                        tint = if (hud.flashlightOn) BackroomsUiTheme.AccentAmber else BackroomsUiTheme.TextPrimary,
+                                        onClick = onToggleFlashlight,
+                                        testTag = "flashlight_btn",
+                                        widthDp = 88
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2033,25 +2084,35 @@ private fun ActionTile(
     tint: Color,
     onClick: () -> Unit,
     testTag: String,
-    widthDp: Int = 92
+    widthDp: Int = 92,
+    enabled: Boolean = true
 ) {
+    val effectiveTint = if (enabled) tint else BackroomsUiTheme.TextMuted.copy(alpha = 0.5f)
     Button(
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(6.dp),
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = VhsColors.PanelBg.copy(alpha = 0.82f),
-            contentColor = tint
+            contentColor = effectiveTint,
+            disabledContainerColor = VhsColors.PanelBg.copy(alpha = 0.45f),
+            disabledContentColor = effectiveTint
         ),
         modifier = Modifier
             .width(widthDp.dp)
             .height(50.dp)
-            .border(1.dp, tint.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+            .border(1.dp, effectiveTint.copy(alpha = if (enabled) 0.55f else 0.30f), RoundedCornerShape(6.dp))
             .testTag(testTag)
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(18.dp))
-            Text(text = label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = if (label.length > 10) 9.sp else 11.sp),
+                color = effectiveTint,
+                maxLines = 1
+            )
         }
     }
 }
