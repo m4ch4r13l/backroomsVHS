@@ -7,12 +7,17 @@ import com.backrooms.vhs.audio.ProximityVoiceManager
 import com.backrooms.vhs.audio.RadioBand
 import com.backrooms.vhs.audio.RadioFrequency
 import com.backrooms.vhs.game.BuildModeManager
+import com.backrooms.vhs.game.EntityAI
+import com.backrooms.vhs.game.EntityBehavior
 import com.backrooms.vhs.game.FurniturePosture
 import com.backrooms.vhs.game.ItemType
 import com.backrooms.vhs.game.PlayerVisualState
 import com.backrooms.vhs.map.PlacedStructureRecord
+import com.backrooms.vhs.world.ChunkManager
+import com.backrooms.vhs.world.Level1EntityKind
 import com.backrooms.vhs.world.LevelType
 import com.backrooms.vhs.world.PropType
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
@@ -38,6 +43,17 @@ interface CloudOnlineCallbacks {
         pcmBytes: ByteArray
     )
     fun onVoiceNoiseAt(x: Float, z: Float, radius: Float)
+    fun onRemoteFlareThrown(level: LevelType, x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float, grounded: Boolean = false) {}
+    fun onRemoteCanThrown(level: LevelType, x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float = 18f, bounced: Boolean = false) {}
+    fun onRemoteExtinguisherUsed(level: LevelType, ox: Float, oy: Float, oz: Float, fx: Float, fz: Float, blindEntity: Boolean) {}
+    fun onRemoteSmokeCloud(level: LevelType, x: Float, y: Float, z: Float, radius: Float, maxRadius: Float, lifeLeft: Float, maxLife: Float) {}
+    fun onRemoteChalkPlaced(level: LevelType, id: String, x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean) {}
+    fun onRemoteEntityBlind(level: LevelType, durationSec: Float) {}
+    fun onServerDoorBang(level: LevelType, x: Float, z: Float) {}
+    fun onServerPlayerCaught(level: LevelType, targetUserId: String, x: Float, z: Float) {}
+    fun onServerEntityBlinded(level: LevelType, durationSec: Float) {}
+    fun onNavGridUploadNeeded(level: LevelType) {}
+    fun onEntityAuthorityChanged(isAuthoritative: Boolean) {}
     fun onPeerUiUpdate(
         peerCount: Int,
         peers: List<NetPeerSummary>,
@@ -104,6 +120,30 @@ class CloudOnlineSession(
     private val filteredRadioSpeakers = ConcurrentHashMap<String, Long>()
     @Volatile private var voiceSeq: Int = 0
 
+    // Sincronización de entidad: autoritativa en servidor cuando SectorRoom envía serverAuth=true;
+    // fallback automático a elección determinista de líder si el Worker desplegado aún es anterior.
+    @Volatile var isServerAuthoritative: Boolean = false
+        private set
+    @Volatile private var isEntityLeader: Boolean = true
+    @Volatile private var lastEntitySendMs: Long = 0L
+    @Volatile private var lastClientNoiseSendMs: Long = 0L
+    @Volatile private var localFloor: Int = 0
+    @Volatile private var localHidden: Boolean = false
+    @Volatile private var localInDark: Boolean = false
+    @Volatile private var localCreative: Boolean = false
+    private val uploadedNavKeys = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var remoteEntityInitialized: Boolean = false
+    @Volatile private var remoteEntityLevelId: Int = 0
+    @Volatile private var remoteEntityTargetX: Float = 0f
+    @Volatile private var remoteEntityTargetZ: Float = 0f
+    @Volatile private var remoteEntityTargetYaw: Float = 0f
+    @Volatile private var remoteEntitySpeed: Float = 0f
+    @Volatile private var remoteEntityHeadLookDeg: Float = 0f
+    @Volatile private var remoteEntityDoorBreak: Float = 0f
+    @Volatile private var remoteEntityBehavior: EntityBehavior = EntityBehavior.PATROL
+    @Volatile private var remoteEntityBlinded: Boolean = false
+    @Volatile private var remoteEntityL1Kind: Level1EntityKind? = null
+
     val isActive: Boolean get() = active
     val isConnected: Boolean get() = connected
 
@@ -153,8 +193,60 @@ class CloudOnlineSession(
         connected = false
         currentRoomKey = ""
         lastLocalState = null
+        remoteEntityInitialized = false
+        isServerAuthoritative = false
+        isEntityLeader = true
+        uploadedNavKeys.clear()
         peers.clear()
+        callbacks.onEntityAuthorityChanged(true)
         syncClient.disconnectSectorRoom()
+    }
+
+    private fun refreshEntityAuthority() {
+        if (!active || !connected || localUserId.isBlank()) {
+            if (!isEntityLeader) {
+                isEntityLeader = true
+                callbacks.onEntityAuthorityChanged(true)
+            }
+            return
+        }
+        if (isServerAuthoritative) {
+            if (isEntityLeader) {
+                isEntityLeader = false
+                callbacks.onEntityAuthorityChanged(false)
+            }
+            return
+        }
+        val now = System.currentTimeMillis()
+        var smallestId = localUserId
+        for ((uid, peer) in peers) {
+            if (peer.levelId == localLevelId && now - peer.lastHeardMs <= 18_000L && uid < smallestId) {
+                smallestId = uid
+            }
+        }
+        val shouldLead = (smallestId == localUserId)
+        if (shouldLead != isEntityLeader) {
+            isEntityLeader = shouldLead
+            callbacks.onEntityAuthorityChanged(shouldLead)
+        }
+    }
+
+    private fun applyEntityJson(obj: JSONObject) {
+        val lvlId = obj.optInt("levelId", localLevelId)
+        if (lvlId != localLevelId) return
+        remoteEntityLevelId = lvlId
+        remoteEntityTargetX = obj.optDouble("x", remoteEntityTargetX.toDouble()).toFloat()
+        remoteEntityTargetZ = obj.optDouble("z", remoteEntityTargetZ.toDouble()).toFloat()
+        remoteEntityTargetYaw = obj.optDouble("yaw", remoteEntityTargetYaw.toDouble()).toFloat()
+        remoteEntitySpeed = obj.optDouble("speed", 0.0).toFloat()
+        remoteEntityHeadLookDeg = obj.optDouble("headDeg", 0.0).toFloat()
+        remoteEntityDoorBreak = obj.optDouble("doorBreak", 0.0).toFloat()
+        val behOrd = obj.optInt("behavior", EntityBehavior.PATROL.ordinal)
+        remoteEntityBehavior = EntityBehavior.entries.getOrElse(behOrd) { EntityBehavior.PATROL }
+        remoteEntityBlinded = obj.optBoolean("blinded", false)
+        val kindOrd = obj.optInt("l1Kind", -1)
+        remoteEntityL1Kind = if (kindOrd >= 0) Level1EntityKind.entries.getOrNull(kindOrd) else null
+        remoteEntityInitialized = true
     }
 
     private fun sendPoseNow() {
@@ -173,15 +265,61 @@ class CloudOnlineSession(
         val obj = JSONObject()
             .put("type", "pose")
             .put("levelId", localLevelId)
+            .put("floor", localFloor)
             .put("x", st.x.toDouble())
             .put("y", st.y.toDouble())
             .put("z", st.z.toDouble())
             .put("yaw", st.yaw.toDouble())
             .put("pitch", st.pitch.toDouble())
             .put("flags", flags)
+            .put("hidden", localHidden)
+            .put("inDark", localInDark)
+            .put("creative", localCreative)
             .put("eq", st.equippedItem?.ordinal ?: -1)
             .put("posture", st.posture.ordinal)
             .put("seatY", st.seatY.toDouble())
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun sendNavGrid(snapshot: ChunkManager.ChunkNavSnapshot, force: Boolean = false) {
+        if (!active || !connected || !isServerAuthoritative) return
+        val key = "${snapshot.levelId}:${snapshot.floor}:${snapshot.chunkX}:${snapshot.chunkZ}"
+        if (!force && !uploadedNavKeys.add(key)) return
+        if (force) uploadedNavKeys.add(key)
+
+        val doorsArr = JSONArray()
+        for (d in snapshot.doors) {
+            doorsArr.put(
+                JSONObject()
+                    .put("id", d.id)
+                    .put("mx", d.mx.toDouble())
+                    .put("mz", d.mz.toDouble())
+                    .put("open", d.open)
+            )
+        }
+        val bitsB64 = Base64.encodeToString(snapshot.maskBytes, Base64.NO_WRAP)
+        val obj = JSONObject()
+            .put("type", "nav_grid")
+            .put("levelId", snapshot.levelId)
+            .put("floor", snapshot.floor)
+            .put("cx", snapshot.chunkX)
+            .put("cz", snapshot.chunkZ)
+            .put("bits", bitsB64)
+            .put("force", force)
+            .put("doors", doorsArr)
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun sendNoiseEvent(x: Float, z: Float, radius: Float) {
+        if (!active || !connected || !isServerAuthoritative) return
+        val now = System.currentTimeMillis()
+        if (now - lastClientNoiseSendMs < 260L) return
+        lastClientNoiseSendMs = now
+        val obj = JSONObject()
+            .put("type", "noise")
+            .put("x", x.toDouble())
+            .put("z", z.toDouble())
+            .put("radius", radius.toDouble())
         syncClient.sendSectorMessage(obj.toString())
     }
 
@@ -191,9 +329,18 @@ class CloudOnlineSession(
         localLevel: LevelType,
         inAnomaly: Boolean,
         isSpeaking: Boolean,
-        isRadioTx: Boolean
+        isRadioTx: Boolean,
+        entityAI: EntityAI? = null,
+        floor: Int = 0,
+        isHidden: Boolean = false,
+        inDark: Boolean = false,
+        isCreative: Boolean = false
     ): List<PlayerVisualState> {
         localLevelId = localLevel.id
+        localFloor = floor
+        localHidden = isHidden
+        localInDark = inDark
+        localCreative = isCreative
         localX = localState.x
         localZ = localState.z
         localInAnomaly = inAnomaly
@@ -209,10 +356,49 @@ class CloudOnlineSession(
             sendPoseNow()
         }
 
+        // Sync EntityAI: server-authoritative when Worker supports it, else deterministic leader fallback
+        refreshEntityAuthority()
+        if (entityAI != null && connected) {
+            if (!isServerAuthoritative && isEntityLeader && now - lastEntitySendMs >= 80L) {
+                lastEntitySendMs = now
+                val eObj = JSONObject()
+                    .put("type", "entity_state")
+                    .put("levelId", localLevel.id)
+                    .put("x", entityAI.x.toDouble())
+                    .put("z", entityAI.z.toDouble())
+                    .put("yaw", entityAI.yawRad.toDouble())
+                    .put("speed", entityAI.currentSpeed.toDouble())
+                    .put("headDeg", entityAI.headLookOffsetDeg.toDouble())
+                    .put("doorBreak", entityAI.doorBreakProgress.toDouble())
+                    .put("behavior", entityAI.behavior.ordinal)
+                    .put("blinded", entityAI.blindedTimer > 0f)
+                    .put("l1Kind", entityAI.level1Kind?.ordinal ?: -1)
+                syncClient.sendSectorMessage(eObj.toString())
+            } else if (!isEntityLeader && remoteEntityInitialized && remoteEntityLevelId == localLevel.id) {
+                val distJump = kotlin.math.hypot(remoteEntityTargetX - entityAI.x, remoteEntityTargetZ - entityAI.z)
+                val alpha = if (distJump > 12f) 1f else (dt * 12f).coerceIn(0f, 1f)
+                val nx = entityAI.x + (remoteEntityTargetX - entityAI.x) * alpha
+                val nz = entityAI.z + (remoteEntityTargetZ - entityAI.z) * alpha
+                val nyaw = lerpAngle(entityAI.yawRad, remoteEntityTargetYaw, alpha)
+                entityAI.applyNetworkState(
+                    nx = nx,
+                    nz = nz,
+                    nyaw = nyaw,
+                    nBehavior = remoteEntityBehavior,
+                    nBlinded = remoteEntityBlinded,
+                    nSpeed = remoteEntitySpeed,
+                    nHeadLookDeg = remoteEntityHeadLookDeg,
+                    nDoorBreakProgress = remoteEntityDoorBreak,
+                    nLevel1Kind = remoteEntityL1Kind
+                )
+            }
+        }
+
         // Prune stale peers and refresh HUD pills (~5 Hz)
         if (now - lastUiRefreshMs >= 200L) {
             lastUiRefreshMs = now
             peers.entries.removeIf { (_, p) -> now - p.lastHeardMs > 18_000L }
+            refreshEntityAuthority()
             val speakers = voiceManager.getActiveSpeakers { id -> peers[id]?.name ?: "Explorador" }
             val summaries = peers.map { (id, p) -> NetPeerSummary(id, p.name, p.levelId) }
             callbacks.onPeerUiUpdate(
@@ -350,6 +536,66 @@ class CloudOnlineSession(
         syncClient.sendSectorMessage(obj.toString())
     }
 
+    // Sent as "voice_event" so it works immediately on already-deployed Cloudflare Workers
+    // (which already relay both "voice_event" and "world_event" verbatim).
+    fun broadcastFlareThrown(level: LevelType, x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "voice_event")
+            .put("eventKind", "flare")
+            .put("levelId", level.id)
+            .put("x", x.toDouble()).put("y", y.toDouble()).put("z", z.toDouble())
+            .put("vx", vx.toDouble()).put("vy", vy.toDouble()).put("vz", vz.toDouble())
+            .put("life", lifeLeft.toDouble())
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun broadcastCanThrown(level: LevelType, x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "voice_event")
+            .put("eventKind", "can")
+            .put("levelId", level.id)
+            .put("x", x.toDouble()).put("y", y.toDouble()).put("z", z.toDouble())
+            .put("vx", vx.toDouble()).put("vy", vy.toDouble()).put("vz", vz.toDouble())
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun broadcastExtinguisherUsed(level: LevelType, ox: Float, oy: Float, oz: Float, fx: Float, fz: Float, blindEntity: Boolean) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "voice_event")
+            .put("eventKind", "smoke")
+            .put("levelId", level.id)
+            .put("ox", ox.toDouble()).put("oy", oy.toDouble()).put("oz", oz.toDouble())
+            .put("fx", fx.toDouble()).put("fz", fz.toDouble())
+            .put("blind", blindEntity)
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun broadcastChalkPlaced(level: LevelType, id: String, x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "voice_event")
+            .put("eventKind", "chalk")
+            .put("levelId", level.id)
+            .put("id", id)
+            .put("x", x.toDouble()).put("y", y.toDouble()).put("z", z.toDouble())
+            .put("yaw", yawRad.toDouble())
+            .put("onWall", onWall)
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun broadcastEntityBlind(level: LevelType, durationSec: Float) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "voice_event")
+            .put("eventKind", "blind")
+            .put("levelId", level.id)
+            .put("dur", durationSec.toDouble())
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
     // --- SectorRoomListener ---
 
     override fun onSectorConnected(roomKey: String) {
@@ -381,18 +627,93 @@ class CloudOnlineSession(
             val obj = JSONObject(jsonPayload)
             when (obj.optString("type")) {
                 "sector_welcome" -> {
-                    val arr = obj.optJSONArray("peers") ?: return
-                    for (i in 0 until arr.length()) {
-                        val p = arr.optJSONObject(i) ?: continue
-                        val uid = p.optString("userId")
-                        if (uid.isBlank() || uid == localUserId) continue
-                        val name = p.optString("displayName", "Explorador")
-                        val peer = peers.getOrPut(uid) { OnlinePeer(name = name, levelId = localLevelId) }
-                        peer.name = name
-                        peer.lastHeardMs = System.currentTimeMillis()
-                        p.optJSONObject("pose")?.let { applyPoseToPeer(peer, it) }
+                    val serverAuthNow = obj.optBoolean("serverAuth", false)
+                    if (serverAuthNow != isServerAuthoritative) {
+                        isServerAuthoritative = serverAuthNow
+                        uploadedNavKeys.clear()
                     }
+                    obj.optJSONArray("peers")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val p = arr.optJSONObject(i) ?: continue
+                            val uid = p.optString("userId")
+                            if (uid.isBlank() || uid == localUserId) continue
+                            val name = p.optString("displayName", "Explorador")
+                            val peer = peers.getOrPut(uid) { OnlinePeer(name = name, levelId = localLevelId) }
+                            peer.name = name
+                            peer.lastHeardMs = System.currentTimeMillis()
+                            p.optJSONObject("pose")?.let { applyPoseToPeer(peer, it) }
+                        }
+                    }
+                    obj.optJSONObject("entity")?.let { applyEntityJson(it) }
+                    obj.optJSONArray("chalkMarks")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val cm = arr.optJSONObject(i) ?: continue
+                            handleWorldEventJson(cm)
+                        }
+                    }
+                    obj.optJSONArray("activeFlares")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val fl = arr.optJSONObject(i) ?: continue
+                            val lvl = LevelType.entries.firstOrNull { it.id == fl.optInt("levelId", localLevelId) } ?: continue
+                            callbacks.onRemoteFlareThrown(
+                                level = lvl,
+                                x = fl.optDouble("x", 0.0).toFloat(),
+                                y = fl.optDouble("y", 0.08).toFloat(),
+                                z = fl.optDouble("z", 0.0).toFloat(),
+                                vx = fl.optDouble("vx", 0.0).toFloat(),
+                                vy = fl.optDouble("vy", 0.0).toFloat(),
+                                vz = fl.optDouble("vz", 0.0).toFloat(),
+                                lifeLeft = fl.optDouble("lifeLeft", 15.0).toFloat(),
+                                grounded = fl.optBoolean("grounded", false)
+                            )
+                        }
+                    }
+                    obj.optJSONArray("activeCans")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val cn = arr.optJSONObject(i) ?: continue
+                            val lvl = LevelType.entries.firstOrNull { it.id == cn.optInt("levelId", localLevelId) } ?: continue
+                            callbacks.onRemoteCanThrown(
+                                level = lvl,
+                                x = cn.optDouble("x", 0.0).toFloat(),
+                                y = cn.optDouble("y", 0.08).toFloat(),
+                                z = cn.optDouble("z", 0.0).toFloat(),
+                                vx = cn.optDouble("vx", 0.0).toFloat(),
+                                vy = cn.optDouble("vy", 0.0).toFloat(),
+                                vz = cn.optDouble("vz", 0.0).toFloat(),
+                                lifeLeft = cn.optDouble("lifeLeft", 10.0).toFloat(),
+                                bounced = cn.optBoolean("bounced", false)
+                            )
+                        }
+                    }
+                    obj.optJSONArray("activeSmoke")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val sm = arr.optJSONObject(i) ?: continue
+                            val lvl = LevelType.entries.firstOrNull { it.id == sm.optInt("levelId", localLevelId) } ?: continue
+                            callbacks.onRemoteSmokeCloud(
+                                level = lvl,
+                                x = sm.optDouble("x", 0.0).toFloat(),
+                                y = sm.optDouble("y", 0.8).toFloat(),
+                                z = sm.optDouble("z", 0.0).toFloat(),
+                                radius = sm.optDouble("radius", 1.2).toFloat(),
+                                maxRadius = sm.optDouble("maxRadius", 3.1).toFloat(),
+                                lifeLeft = sm.optDouble("lifeLeft", 4.0).toFloat(),
+                                maxLife = sm.optDouble("maxLife", 6.5).toFloat()
+                            )
+                        }
+                    }
+                    obj.optJSONArray("doors")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val d = arr.optJSONObject(i) ?: continue
+                            val lvl = LevelType.entries.firstOrNull { it.id == d.optInt("levelId", localLevelId) } ?: continue
+                            val dId = d.optString("doorId")
+                            if (dId.isNotBlank()) callbacks.onRemoteDoorToggled(lvl, dId, d.optBoolean("isOpen", true))
+                        }
+                    }
+                    refreshEntityAuthority()
                     sendPoseNow()
+                    if (isServerAuthoritative) {
+                        LevelType.entries.firstOrNull { it.id == localLevelId }?.let { callbacks.onNavGridUploadNeeded(it) }
+                    }
                 }
                 "peer_joined" -> {
                     val uid = obj.optString("userId")
@@ -402,12 +723,14 @@ class CloudOnlineSession(
                         this.name = name
                         lastHeardMs = System.currentTimeMillis()
                     }
+                    refreshEntityAuthority()
                     sendPoseNow()
                     callbacks.onToast("$name entró al sector")
                 }
                 "peer_left" -> {
                     val uid = obj.optString("userId")
                     if (uid.isNotBlank()) peers.remove(uid)
+                    refreshEntityAuthority()
                 }
                 "pose" -> {
                     val uid = obj.optString("userId")
@@ -417,6 +740,49 @@ class CloudOnlineSession(
                     peer.name = name
                     peer.lastHeardMs = System.currentTimeMillis()
                     applyPoseToPeer(peer, obj)
+                    refreshEntityAuthority()
+                }
+                "entity_state" -> {
+                    if (obj.optBoolean("serverAuth", false)) {
+                        if (!isServerAuthoritative) {
+                            isServerAuthoritative = true
+                            refreshEntityAuthority()
+                            LevelType.entries.firstOrNull { it.id == localLevelId }?.let { callbacks.onNavGridUploadNeeded(it) }
+                        }
+                        applyEntityJson(obj)
+                    } else {
+                        val fromId = obj.optString("from")
+                        if (fromId.isNotBlank() && fromId == localUserId) return
+                        if (!isServerAuthoritative && !isEntityLeader) {
+                            applyEntityJson(obj)
+                        }
+                    }
+                }
+                "entity_event" -> {
+                    val kind = obj.optString("kind")
+                    val lvl = LevelType.entries.firstOrNull { it.id == obj.optInt("levelId", localLevelId) } ?: return
+                    when (kind) {
+                        "door_bang" -> callbacks.onServerDoorBang(
+                            lvl,
+                            obj.optDouble("x", 0.0).toFloat(),
+                            obj.optDouble("z", 0.0).toFloat()
+                        )
+                        "blinded" -> callbacks.onServerEntityBlinded(
+                            lvl,
+                            obj.optDouble("durationSec", 5.5).toFloat()
+                        )
+                        "player_caught" -> callbacks.onServerPlayerCaught(
+                            lvl,
+                            obj.optString("targetUserId"),
+                            obj.optDouble("x", 0.0).toFloat(),
+                            obj.optDouble("z", 0.0).toFloat()
+                        )
+                    }
+                }
+                "voice_event", "world_event" -> {
+                    val senderId = obj.optString("userId")
+                    if (senderId.isNotBlank() && senderId == localUserId) return
+                    handleWorldEventJson(obj)
                 }
                 "structure_placed" -> {
                     val lvlId = obj.optInt("levelId", localLevelId)
@@ -531,6 +897,61 @@ class CloudOnlineSession(
             }
         } catch (e: Exception) {
             Log.w("CloudOnline", "Error parsing sector message: ${e.message}")
+        }
+    }
+
+    private fun handleWorldEventJson(obj: JSONObject) {
+        val kind = obj.optString("eventKind")
+        if (kind.isBlank()) return
+        val lvlId = obj.optInt("levelId", localLevelId)
+        val lvl = LevelType.entries.firstOrNull { it.id == lvlId } ?: return
+        when (kind) {
+            "flare" -> callbacks.onRemoteFlareThrown(
+                level = lvl,
+                x = obj.optDouble("x", 0.0).toFloat(),
+                y = obj.optDouble("y", 1.0).toFloat(),
+                z = obj.optDouble("z", 0.0).toFloat(),
+                vx = obj.optDouble("vx", 0.0).toFloat(),
+                vy = obj.optDouble("vy", 0.0).toFloat(),
+                vz = obj.optDouble("vz", 0.0).toFloat(),
+                lifeLeft = obj.optDouble("life", 28.0).toFloat()
+            )
+            "can" -> callbacks.onRemoteCanThrown(
+                level = lvl,
+                x = obj.optDouble("x", 0.0).toFloat(),
+                y = obj.optDouble("y", 1.0).toFloat(),
+                z = obj.optDouble("z", 0.0).toFloat(),
+                vx = obj.optDouble("vx", 0.0).toFloat(),
+                vy = obj.optDouble("vy", 0.0).toFloat(),
+                vz = obj.optDouble("vz", 0.0).toFloat()
+            )
+            "smoke" -> callbacks.onRemoteExtinguisherUsed(
+                level = lvl,
+                ox = obj.optDouble("ox", 0.0).toFloat(),
+                oy = obj.optDouble("oy", 1.0).toFloat(),
+                oz = obj.optDouble("oz", 0.0).toFloat(),
+                fx = obj.optDouble("fx", 0.0).toFloat(),
+                fz = obj.optDouble("fz", -1.0).toFloat(),
+                blindEntity = obj.optBoolean("blind", false)
+            )
+            "chalk" -> {
+                val id = obj.optString("id")
+                if (id.isNotBlank()) {
+                    callbacks.onRemoteChalkPlaced(
+                        level = lvl,
+                        id = id,
+                        x = obj.optDouble("x", 0.0).toFloat(),
+                        y = obj.optDouble("y", 0.04).toFloat(),
+                        z = obj.optDouble("z", 0.0).toFloat(),
+                        yawRad = obj.optDouble("yaw", 0.0).toFloat(),
+                        onWall = obj.optBoolean("onWall", false)
+                    )
+                }
+            }
+            "blind" -> callbacks.onRemoteEntityBlind(
+                level = lvl,
+                durationSec = obj.optDouble("dur", 5.5).toFloat()
+            )
         }
     }
 

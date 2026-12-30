@@ -286,6 +286,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 }
             }
 
+            override fun onRemoteWorldEvent(eventKind: String, levelId: Int, payloadJson: String) {
+                val lvl = LevelType.entries.firstOrNull { it.id == levelId } ?: return
+                applyRemoteWorldEventJson(lvl, eventKind, payloadJson)
+            }
+
             override fun onToast(message: String) {
                 showToast(message)
             }
@@ -299,12 +304,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             override fun onRemoteStructurePlaced(record: PlacedStructureRecord, chunkX: Int, chunkZ: Int) {
                 cloudStructureCoords[record.id] = chunkX to chunkZ
                 chunkManager.applyRemoteStructurePlaced(record)
+                if (chunkManager.currentLevel == record.level) {
+                    chunkManager.exportChunkNavGrid(chunkX, chunkZ)?.let { cloudOnlineSession.sendNavGrid(it, force = true) }
+                }
                 refreshMapSnapshot(record.level)
             }
 
             override fun onRemoteStructureRemoved(level: LevelType, structureId: String) {
-                cloudStructureCoords.remove(structureId)
+                val coords = cloudStructureCoords.remove(structureId)
                 chunkManager.applyRemoteStructureRemoved(level, structureId)
+                if (chunkManager.currentLevel == level && coords != null) {
+                    chunkManager.exportChunkNavGrid(coords.first, coords.second)?.let { cloudOnlineSession.sendNavGrid(it, force = true) }
+                }
                 refreshMapSnapshot(level)
             }
 
@@ -348,6 +359,74 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 }
             }
 
+            override fun onRemoteFlareThrown(level: LevelType, x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float, grounded: Boolean) {
+                if (chunkManager.currentLevel == level) {
+                    renderer.spawnRemoteFlare(x, y, z, vx, vy, vz, lifeLeft, grounded)
+                }
+            }
+
+            override fun onRemoteCanThrown(level: LevelType, x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float, bounced: Boolean) {
+                if (chunkManager.currentLevel == level) {
+                    renderer.spawnRemoteCan(x, y, z, vx, vy, vz, lifeLeft, bounced)
+                }
+            }
+
+            override fun onRemoteExtinguisherUsed(level: LevelType, ox: Float, oy: Float, oz: Float, fx: Float, fz: Float, blindEntity: Boolean) {
+                if (chunkManager.currentLevel == level) {
+                    renderer.spawnRemoteExtinguisher(ox, oy, oz, fx, fz)
+                    if (blindEntity && renderer.isEntityAuthoritative) {
+                        renderer.triggerRemoteEntityBlind(5.5f)
+                    }
+                }
+            }
+
+            override fun onRemoteSmokeCloud(level: LevelType, x: Float, y: Float, z: Float, radius: Float, maxRadius: Float, lifeLeft: Float, maxLife: Float) {
+                if (chunkManager.currentLevel == level) {
+                    renderer.spawnRemoteSmokeCloud(x, y, z, radius, maxRadius, lifeLeft, maxLife)
+                }
+            }
+
+            override fun onRemoteChalkPlaced(level: LevelType, id: String, x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean) {
+                chunkManager.applyRemoteChalkMark(level, id, x, y, z, yawRad, onWall)
+                refreshMapSnapshot(level)
+            }
+
+            override fun onRemoteEntityBlind(level: LevelType, durationSec: Float) {
+                if (chunkManager.currentLevel == level && renderer.isEntityAuthoritative) {
+                    renderer.triggerRemoteEntityBlind(durationSec)
+                }
+            }
+
+            override fun onServerDoorBang(level: LevelType, x: Float, z: Float) {
+                if (chunkManager.currentLevel == level) {
+                    renderer.triggerServerDoorBang(x, z)
+                }
+            }
+
+            override fun onServerPlayerCaught(level: LevelType, targetUserId: String, x: Float, z: Float) {
+                if (chunkManager.currentLevel == level && targetUserId == cloudOnlineSession.localUserId) {
+                    renderer.triggerServerPlayerCaught()
+                }
+            }
+
+            override fun onServerEntityBlinded(level: LevelType, durationSec: Float) {
+                if (chunkManager.currentLevel == level) {
+                    showToast("Entidad cegada — ¡corre!")
+                }
+            }
+
+            override fun onNavGridUploadNeeded(level: LevelType) {
+                if (chunkManager.currentLevel == level) {
+                    uploadCloudNavGridsAround(playerState.x, playerState.z, force = false)
+                }
+            }
+
+            override fun onEntityAuthorityChanged(isAuthoritative: Boolean) {
+                if (_uiState.value.isCloudOnlineMode) {
+                    renderer.isEntityAuthoritative = isAuthoritative
+                }
+            }
+
             override fun onPeerUiUpdate(
                 peerCount: Int,
                 peers: List<com.backrooms.vhs.network.NetPeerSummary>,
@@ -376,6 +455,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         chunkManager.requestChunksAround(sx, sz)
         audioEngine.isPaused = false
 
+        renderer.onLocalNoiseSync = { nx, nz, nr ->
+            if (_uiState.value.isCloudOnlineMode && cloudOnlineSession.isServerAuthoritative && !renderer.isCreativeMode) {
+                cloudOnlineSession.sendNoiseEvent(nx, nz, nr)
+            }
+        }
         renderer.onMultiplayerTick = { dt, localState, level, inAnomaly ->
             val lanRemotes = multiplayer.tickFrame(dt, localState, level, inAnomaly, entityAI)
             if (_uiState.value.isCloudOnlineMode && !renderer.isTitleMode && !renderer.isPaused) {
@@ -386,6 +470,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     cloudLastChunkZ = cz
                     syncCloudChunksAround(level, cx, cz, forceRefresh = false)
                     reconnectCloudSectorIfNeeded(level, cx, cz)
+                    uploadCloudNavGridsAround(localState.x, localState.z, force = false)
                 }
                 val nowMs = System.currentTimeMillis()
                 if (nowMs - cloudLastPosSyncMs >= 5000L) {
@@ -404,7 +489,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     localLevel = level,
                     inAnomaly = inAnomaly,
                     isSpeaking = mpSnap.localSpeaking,
-                    isRadioTx = mpSnap.radioPttHeld && mpSnap.localSpeaking
+                    isRadioTx = mpSnap.radioPttHeld && mpSnap.localSpeaking,
+                    entityAI = entityAI,
+                    floor = chunkManager.currentFloor,
+                    isHidden = playerState.isHidden,
+                    inDark = chunkManager.isInDarkZone(localState.x, localState.z),
+                    isCreative = renderer.isCreativeMode
                 )
             } else {
                 lanRemotes
@@ -414,7 +504,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             multiplayer.uiState.collect { mp ->
                 renderer.radioTransmitting = mp.radioPttHeld && mp.localSpeaking
                 renderer.radioReceiving = mp.activeSpeakers.any { it.isRadio }
-                audioEngine.voiceDucking = mp.activeSpeakers.isNotEmpty()
+                audioEngine.voiceDucking = mp.activeSpeakers.isNotEmpty() || mp.localSpeaking || mp.radioPttHeld
                 _uiState.update { it.copy(multiplayer = mp) }
             }
         }
@@ -1206,14 +1296,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         micGain: Float,
         voicePlaybackGain: Float,
         vadThreshold: Float,
-        alwaysTransmit: Boolean
+        alwaysTransmit: Boolean,
+        echoCancel: Boolean
     ) {
         val next = _uiState.value.settings.copy(
             micSourceMode = sourceMode.coerceIn(0, 2),
             micGain = micGain.coerceIn(1.0f, 8.0f),
             voicePlaybackGain = voicePlaybackGain.coerceIn(1.0f, 6.0f),
             micVadThreshold = vadThreshold.coerceIn(0.002f, 0.04f),
-            micAlwaysTransmit = alwaysTransmit
+            micAlwaysTransmit = alwaysTransmit,
+            micEchoCancel = echoCancel
         )
         _uiState.update { it.copy(settings = next) }
         multiplayer.applyMicSettings(next)
@@ -1223,7 +1315,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 micGain = next.micGain,
                 voicePlaybackGain = next.voicePlaybackGain,
                 vadThreshold = next.micVadThreshold,
-                alwaysTransmit = next.micAlwaysTransmit
+                alwaysTransmit = next.micAlwaysTransmit,
+                echoCancel = next.micEchoCancel
             )
         }
     }
@@ -1448,6 +1541,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     private fun disconnectCloudOnlineSession() {
         cloudOnlineSession.disconnect()
         multiplayer.stopExternalVoiceSession()
+        renderer.isEntityAuthoritative = true
         renderer.remotePlayers = emptyList()
     }
 
@@ -2048,6 +2142,123 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         }
     }
 
+    override fun onFlareThrownSync(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float) {
+        val lvl = chunkManager.currentLevel
+        if (_uiState.value.isCloudOnlineMode) {
+            cloudOnlineSession.broadcastFlareThrown(lvl, x, y, z, vx, vy, vz, lifeLeft)
+        }
+        val p = org.json.JSONObject()
+            .put("x", x.toDouble()).put("y", y.toDouble()).put("z", z.toDouble())
+            .put("vx", vx.toDouble()).put("vy", vy.toDouble()).put("vz", vz.toDouble())
+            .put("life", lifeLeft.toDouble())
+        multiplayer.notifyWorldEvent("flare", lvl, p.toString())
+    }
+
+    override fun onCanThrownSync(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float) {
+        val lvl = chunkManager.currentLevel
+        if (_uiState.value.isCloudOnlineMode) {
+            cloudOnlineSession.broadcastCanThrown(lvl, x, y, z, vx, vy, vz)
+        }
+        val p = org.json.JSONObject()
+            .put("x", x.toDouble()).put("y", y.toDouble()).put("z", z.toDouble())
+            .put("vx", vx.toDouble()).put("vy", vy.toDouble()).put("vz", vz.toDouble())
+        multiplayer.notifyWorldEvent("can", lvl, p.toString())
+    }
+
+    override fun onExtinguisherUsedSync(ox: Float, oy: Float, oz: Float, fx: Float, fz: Float, blindEntity: Boolean) {
+        val lvl = chunkManager.currentLevel
+        if (_uiState.value.isCloudOnlineMode) {
+            cloudOnlineSession.broadcastExtinguisherUsed(lvl, ox, oy, oz, fx, fz, blindEntity)
+        }
+        val p = org.json.JSONObject()
+            .put("ox", ox.toDouble()).put("oy", oy.toDouble()).put("oz", oz.toDouble())
+            .put("fx", fx.toDouble()).put("fz", fz.toDouble())
+            .put("blind", blindEntity)
+        multiplayer.notifyWorldEvent("smoke", lvl, p.toString())
+    }
+
+    override fun onChalkPlacedSync(id: String, x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean) {
+        val lvl = chunkManager.currentLevel
+        if (_uiState.value.isCloudOnlineMode) {
+            cloudOnlineSession.broadcastChalkPlaced(lvl, id, x, y, z, yawRad, onWall)
+        }
+        val p = org.json.JSONObject()
+            .put("id", id)
+            .put("x", x.toDouble()).put("y", y.toDouble()).put("z", z.toDouble())
+            .put("yaw", yawRad.toDouble())
+            .put("onWall", onWall)
+        multiplayer.notifyWorldEvent("chalk", lvl, p.toString())
+    }
+
+    override fun onEntityBlindedSync(durationSec: Float) {
+        val lvl = chunkManager.currentLevel
+        if (_uiState.value.isCloudOnlineMode) {
+            cloudOnlineSession.broadcastEntityBlind(lvl, durationSec)
+        }
+        val p = org.json.JSONObject().put("dur", durationSec.toDouble())
+        multiplayer.notifyWorldEvent("blind", lvl, p.toString())
+    }
+
+    private fun applyRemoteWorldEventJson(level: LevelType, kind: String, payloadJson: String) {
+        try {
+            val obj = org.json.JSONObject(payloadJson)
+            when (kind) {
+                "flare" -> if (chunkManager.currentLevel == level) {
+                    renderer.spawnRemoteFlare(
+                        obj.optDouble("x", 0.0).toFloat(),
+                        obj.optDouble("y", 1.0).toFloat(),
+                        obj.optDouble("z", 0.0).toFloat(),
+                        obj.optDouble("vx", 0.0).toFloat(),
+                        obj.optDouble("vy", 0.0).toFloat(),
+                        obj.optDouble("vz", 0.0).toFloat(),
+                        obj.optDouble("life", 28.0).toFloat()
+                    )
+                }
+                "can" -> if (chunkManager.currentLevel == level) {
+                    renderer.spawnRemoteCan(
+                        obj.optDouble("x", 0.0).toFloat(),
+                        obj.optDouble("y", 1.0).toFloat(),
+                        obj.optDouble("z", 0.0).toFloat(),
+                        obj.optDouble("vx", 0.0).toFloat(),
+                        obj.optDouble("vy", 0.0).toFloat(),
+                        obj.optDouble("vz", 0.0).toFloat()
+                    )
+                }
+                "smoke" -> if (chunkManager.currentLevel == level) {
+                    renderer.spawnRemoteExtinguisher(
+                        obj.optDouble("ox", 0.0).toFloat(),
+                        obj.optDouble("oy", 1.0).toFloat(),
+                        obj.optDouble("oz", 0.0).toFloat(),
+                        obj.optDouble("fx", 0.0).toFloat(),
+                        obj.optDouble("fz", -1.0).toFloat()
+                    )
+                    if (obj.optBoolean("blind", false) && renderer.isEntityAuthoritative) {
+                        renderer.triggerRemoteEntityBlind(5.5f)
+                    }
+                }
+                "chalk" -> {
+                    val id = obj.optString("id")
+                    if (id.isNotBlank()) {
+                        chunkManager.applyRemoteChalkMark(
+                            level,
+                            id,
+                            obj.optDouble("x", 0.0).toFloat(),
+                            obj.optDouble("y", 0.04).toFloat(),
+                            obj.optDouble("z", 0.0).toFloat(),
+                            obj.optDouble("yaw", 0.0).toFloat(),
+                            obj.optBoolean("onWall", false)
+                        )
+                        refreshMapSnapshot(level)
+                    }
+                }
+                "blind" -> if (chunkManager.currentLevel == level && renderer.isEntityAuthoritative) {
+                    renderer.triggerRemoteEntityBlind(obj.optDouble("dur", 5.5).toFloat())
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onStructurePlacedSync(record: PlacedStructureRecord) {
         multiplayer.notifyStructurePlaced(
             NetStructureRecord(record.id, record.level.id, record.type, record.x, record.z, record.alongX, record.rotYDeg)
@@ -2086,6 +2297,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                             cloudBoxVersions[record.id] = 1
                         }
                         cloudOnlineSession.broadcastStructurePlaced(record, cx, cz)
+                        chunkManager.exportChunkNavGrid(cx, cz)?.let { cloudOnlineSession.sendNavGrid(it, force = true) }
                     }
                     applyCloudActionResult(res)
                 }
@@ -2118,8 +2330,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     )
                     if (res.ok) {
                         cloudOnlineSession.broadcastStructureRemoved(level, structureId)
+                        chunkManager.exportChunkNavGrid(coords.first, coords.second)?.let { cloudOnlineSession.sendNavGrid(it, force = true) }
                     }
                     applyCloudActionResult(res)
+                }
+            }
+        }
+    }
+
+    private fun uploadCloudNavGridsAround(worldX: Float, worldZ: Float, force: Boolean) {
+        if (!_uiState.value.isCloudOnlineMode || !cloudOnlineSession.isServerAuthoritative) return
+        val baseCx = Chunk.worldToChunkCoord(worldX)
+        val baseCz = Chunk.worldToChunkCoord(worldZ)
+        for (dx in -1..1) {
+            for (dz in -1..1) {
+                chunkManager.exportChunkNavGrid(baseCx + dx, baseCz + dz)?.let {
+                    cloudOnlineSession.sendNavGrid(it, force = force)
                 }
             }
         }

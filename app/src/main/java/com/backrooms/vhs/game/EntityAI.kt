@@ -146,6 +146,28 @@ class EntityAI {
         stateTimer = 0f
     }
 
+    fun applyNetworkState(
+        nx: Float,
+        nz: Float,
+        nyaw: Float,
+        nBehavior: EntityBehavior,
+        nBlinded: Boolean,
+        nSpeed: Float,
+        nHeadLookDeg: Float,
+        nDoorBreakProgress: Float,
+        nLevel1Kind: Level1EntityKind?
+    ) {
+        x = nx
+        z = nz
+        yawRad = nyaw
+        behavior = nBehavior
+        blindedTimer = if (nBlinded) maxOf(blindedTimer, 0.6f) else 0f
+        currentSpeed = nSpeed
+        headLookOffsetDeg = nHeadLookDeg
+        doorBreakProgress = nDoorBreakProgress
+        if (nLevel1Kind != null) level1Kind = nLevel1Kind
+    }
+
     fun update(
         dt: Float,
         player: PlayerState,

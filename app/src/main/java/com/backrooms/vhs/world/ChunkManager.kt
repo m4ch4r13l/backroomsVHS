@@ -744,11 +744,31 @@ class ChunkManager(
         return rec.id
     }
 
-    fun placeChalkMark(x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean): Boolean {
-        val mm = mapManager ?: return false
-        val id = "chk_${placedIdGen.getAndIncrement()}"
+    fun placeChalkMark(
+        x: Float,
+        y: Float,
+        z: Float,
+        yawRad: Float,
+        onWall: Boolean,
+        customId: String? = null
+    ): String? {
+        val mm = mapManager ?: return null
+        val id = customId ?: "chk_${System.currentTimeMillis()}_${placedIdGen.getAndIncrement()}"
         mm.addChalkMark(currentLevel, com.backrooms.vhs.game.ChalkMark(id, x, y, z, yawRad, onWall))
-        return true
+        return id
+    }
+
+    fun applyRemoteChalkMark(
+        level: LevelType,
+        id: String,
+        x: Float,
+        y: Float,
+        z: Float,
+        yawRad: Float,
+        onWall: Boolean
+    ) {
+        val mm = mapManager ?: return
+        mm.addChalkMark(level, com.backrooms.vhs.game.ChalkMark(id, x, y, z, yawRad, onWall))
     }
 
     fun findNearestCotOrSpawn(x: Float, z: Float): Pair<Float, Float> {
@@ -965,6 +985,61 @@ class ChunkManager(
     fun isInDarkZone(x: Float, z: Float): Boolean {
         val cell = getCellGlobal(Chunk.worldToCellCoord(x), Chunk.worldToCellCoord(z)) ?: return false
         return cell.isDarkZone && mapManager?.isNearSafeLamp(currentLevel, x, z, 12.0f) != true
+    }
+
+    data class ChunkNavDoor(val id: String, val mx: Float, val mz: Float, val open: Boolean)
+
+    data class ChunkNavSnapshot(
+        val levelId: Int,
+        val floor: Int,
+        val chunkX: Int,
+        val chunkZ: Int,
+        val maskBytes: ByteArray,
+        val doors: List<ChunkNavDoor>
+    )
+
+    fun exportChunkNavGrid(cx: Int, cz: Int): ChunkNavSnapshot? {
+        val chunk = chunks[activeKey(cx, cz)] ?: return null
+        if (chunk.isPortalPreview) return null
+        val cs = Chunk.CELL_SIZE
+        val bytes = ByteArray(Chunk.CHUNK_SIZE * Chunk.CHUNK_SIZE)
+        val doorList = ArrayList<ChunkNavDoor>()
+        val isChunkSafe = chunk.level0Zone == Level0Zone.SAFE
+        val baseGx = cx * Chunk.CHUNK_SIZE
+        val baseGz = cz * Chunk.CHUNK_SIZE
+
+        fun isPassable(w: WallType): Boolean = w == WallType.OPEN || w == WallType.DOORWAY
+
+        synchronized(chunk) {
+            for (lz in 0 until Chunk.CHUNK_SIZE) {
+                for (lx in 0 until Chunk.CHUNK_SIZE) {
+                    val cell = chunk.cells[lx][lz]
+                    var mask = 0
+                    val ax = (baseGx + lx + 0.5f) * cs
+                    val az = (baseGz + lz + 0.5f) * cs
+                    if (!isPassable(cell.north) || isEdgeBlockedByDiagWall(ax, az, ax, az - cs)) mask = mask or 1
+                    if (!isPassable(cell.south) || isEdgeBlockedByDiagWall(ax, az, ax, az + cs)) mask = mask or 2
+                    if (!isPassable(cell.east) || isEdgeBlockedByDiagWall(ax, az, ax + cs, az)) mask = mask or 4
+                    if (!isPassable(cell.west) || isEdgeBlockedByDiagWall(ax, az, ax - cs, az)) mask = mask or 8
+                    if (isChunkSafe || mapManager?.isNearSafeLamp(currentLevel, ax, az, 9.5f) == true) mask = mask or 16
+                    bytes[lz * Chunk.CHUNK_SIZE + lx] = mask.toByte()
+                }
+            }
+            for (door in chunk.doors) {
+                if (doorList.size >= 32) break
+                val mx = if (door.horizontal) door.hingeX + door.width * 0.5f else door.hingeX
+                val mz = if (door.horizontal) door.hingeZ else door.hingeZ + door.width * 0.5f
+                doorList.add(ChunkNavDoor(door.id, mx, mz, door.isOpen))
+            }
+        }
+        return ChunkNavSnapshot(
+            levelId = chunk.level.id,
+            floor = chunk.floor,
+            chunkX = cx,
+            chunkZ = cz,
+            maskBytes = bytes,
+            doors = doorList
+        )
     }
 
     fun getSafeSpawnPoint(): Pair<Float, Float> {

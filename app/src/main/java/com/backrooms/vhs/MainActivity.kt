@@ -1,7 +1,10 @@
 package com.backrooms.vhs
 
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -11,6 +14,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -18,6 +22,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.backrooms.vhs.game.ExternalInputController
 import com.backrooms.vhs.ui.ActiveGameHud
 import com.backrooms.vhs.ui.BackroomsVhsTheme
 import com.backrooms.vhs.ui.CraftingOverlay
@@ -39,6 +44,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: GameViewModel by viewModels()
     private var glSurfaceView: GLSurfaceView? = null
     private var isGlResumed = false
+    private lateinit var externalInput: ExternalInputController
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,12 +52,21 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
 
+        externalInput = ExternalInputController(
+            viewModel = viewModel,
+            onRequestPointerCapture = { requestPointerCaptureIfSupported() },
+            onReleasePointerCapture = { releasePointerCaptureIfSupported() }
+        )
+
         setContent {
             BackroomsVhsTheme {
                 BackroomsAppRoot(
                     viewModel = viewModel,
+                    externalInput = externalInput,
+                    onMouseCaptureRequest = { requestPointerCaptureIfSupported() },
                     onGlViewReady = { view ->
                         glSurfaceView = view
+                        attachPointerCaptureListener(view)
                         view.post {
                             if (glSurfaceView === view &&
                                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
@@ -63,6 +78,30 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 )
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::externalInput.isInitialized && externalInput.handleKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (::externalInput.isInitialized && externalInput.handleGenericMotionEvent(event)) {
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            releasePointerCaptureIfSupported()
+            if (::externalInput.isInitialized) {
+                externalInput.resetAllInputs()
             }
         }
     }
@@ -80,6 +119,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        releasePointerCaptureIfSupported()
+        if (::externalInput.isInitialized) {
+            externalInput.resetAllInputs()
+        }
         viewModel.onHostPause()
         glSurfaceView?.let {
             if (isGlResumed) {
@@ -88,6 +131,48 @@ class MainActivity : ComponentActivity() {
             }
         }
         super.onPause()
+    }
+
+    override fun onPointerCaptureChanged(hasCapture: Boolean) {
+        super.onPointerCaptureChanged(hasCapture)
+        if (::externalInput.isInitialized) {
+            externalInput.isPointerCaptured = hasCapture
+        }
+    }
+
+    private fun attachPointerCaptureListener(view: GLSurfaceView) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            view.setOnCapturedPointerListener { _, event ->
+                externalInput.handleCapturedPointerEvent(event)
+            }
+        }
+        view.setOnTouchListener { v, event ->
+            if (externalInput.tryCapturePointerOnMouseClick(event)) {
+                v.requestFocus()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun requestPointerCaptureIfSupported() {
+        val view = glSurfaceView ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasWindowFocus()) {
+            view.requestFocus()
+            view.requestPointerCapture()
+            externalInput.isPointerCaptured = view.hasPointerCapture()
+        }
+    }
+
+    private fun releasePointerCaptureIfSupported() {
+        val view = glSurfaceView ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && view.hasPointerCapture()) {
+            view.releasePointerCapture()
+        }
+        if (::externalInput.isInitialized) {
+            externalInput.isPointerCaptured = false
+        }
     }
 
     private fun hideSystemBars() {
@@ -101,10 +186,16 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BackroomsAppRoot(
     viewModel: GameViewModel,
+    externalInput: ExternalInputController,
+    onMouseCaptureRequest: () -> Unit,
     onGlViewReady: (GLSurfaceView) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val localContext = androidx.compose.ui.platform.LocalContext.current
+
+    LaunchedEffect(uiState.mode, uiState.npcDialog != null) {
+        externalInput.syncMode(uiState.mode, uiState.npcDialog != null)
+    }
 
     BackHandler(
         enabled = uiState.mode != GameScreenMode.TITLE && uiState.mode != GameScreenMode.GAME_OVER
@@ -138,6 +229,8 @@ private fun BackroomsAppRoot(
                 GLSurfaceView(ctx).apply {
                     setEGLContextClientVersion(3)
                     preserveEGLContextOnPause = true
+                    isFocusable = true
+                    isFocusableInTouchMode = true
                     setRenderer(viewModel.renderer)
                     renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
                     onGlViewReady(this)
@@ -204,7 +297,8 @@ private fun BackroomsAppRoot(
                 onTeleportToNearestStair = viewModel::teleportToNearestStair,
                 onCyclePowerState = viewModel::cycleLevel1PowerState,
                 onClaimNpcSupplies = viewModel::claimNpcSupplies,
-                onDismissNpcDialog = viewModel::dismissNpcDialog
+                onDismissNpcDialog = viewModel::dismissNpcDialog,
+                onMouseCaptureRequest = onMouseCaptureRequest
             )
 
             GameScreenMode.PAUSED -> PauseOverlay(

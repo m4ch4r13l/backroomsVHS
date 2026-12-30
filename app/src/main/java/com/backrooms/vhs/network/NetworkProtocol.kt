@@ -178,6 +178,14 @@ sealed class TcpMessage {
         override val type = "RADIO_ACTIVITY"
     }
 
+    data class WorldEvent(
+        val eventKind: String,
+        val levelId: Int,
+        val payloadJson: String
+    ) : TcpMessage() {
+        override val type = "WORLD_EVENT"
+    }
+
     data class HostClosing(val reason: String = "El anfitrión cerró la sala") : TcpMessage() {
         override val type = "HOST_CLOSING"
     }
@@ -263,6 +271,11 @@ sealed class TcpMessage {
                 o.put("id", playerId)
                 o.put("tx", isSpeakingOnRadio)
             }
+            is WorldEvent -> {
+                o.put("k", eventKind)
+                o.put("lvl", levelId)
+                o.put("p", payloadJson)
+            }
             is HostClosing -> o.put("r", reason)
         }
         return o.toString()
@@ -347,6 +360,11 @@ sealed class TcpMessage {
                     "RADIO_ACTIVITY" -> RadioActivity(
                         playerId = o.getString("id"),
                         isSpeakingOnRadio = o.optBoolean("tx", false)
+                    )
+                    "WORLD_EVENT" -> WorldEvent(
+                        eventKind = o.optString("k"),
+                        levelId = o.optInt("lvl", 0),
+                        payloadJson = o.optString("p", "{}")
                     )
                     "HOST_CLOSING" -> HostClosing(o.optString("r", "El anfitrión cerró la sala"))
                     else -> null

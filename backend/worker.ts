@@ -59,6 +59,18 @@ interface StructureRecord {
   createdAt: number;
 }
 
+interface ChalkMarkRecord {
+  id: string;
+  levelId: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  onWall: boolean;
+  authorId?: string;
+  createdAt?: number;
+}
+
 interface ChunkDeltaData {
   structures: StructureRecord[];
   doors: Record<string, boolean>;
@@ -72,6 +84,7 @@ interface ChunkDeltaData {
     color: string;
     label?: string | null;
   }>;
+  chalkMarks?: ChalkMarkRecord[];
 }
 
 interface UserRow {
@@ -567,7 +580,7 @@ async function loadChunkDelta(
     .bind(level, chunkX, chunkZ)
     .first<{ data_json: string }>();
   if (!row) {
-    return { structures: [], doors: {}, lootedProps: [], stickers: [] };
+    return { structures: [], doors: {}, lootedProps: [], stickers: [], chalkMarks: [] };
   }
   try {
     const parsed = JSON.parse(row.data_json) as Partial<ChunkDeltaData>;
@@ -576,9 +589,10 @@ async function loadChunkDelta(
       doors: parsed.doors && typeof parsed.doors === "object" ? parsed.doors : {},
       lootedProps: Array.isArray(parsed.lootedProps) ? parsed.lootedProps : [],
       stickers: Array.isArray(parsed.stickers) ? parsed.stickers : [],
+      chalkMarks: Array.isArray(parsed.chalkMarks) ? parsed.chalkMarks : [],
     };
   } catch {
-    return { structures: [], doors: {}, lootedProps: [], stickers: [] };
+    return { structures: [], doors: {}, lootedProps: [], stickers: [], chalkMarks: [] };
   }
 }
 
@@ -1211,12 +1225,15 @@ async function handleInventoryAction(
   return json({ ok: false, message: `Acción desconocida: ${action}` }, 400);
 }
 
-// --- Durable Object: SectorRoom ("level:$level", filtrado estricto de radio en servidor) ---
+// --- Durable Object: SectorRoom ("level:$level", simulación autoritativa 10 Hz + radio estricta) ---
 
 const PROXIMITY_RADIUS = 24.0;
 const PROXIMITY_HYSTERESIS_EXIT = 25.5; // +1.5 m para evitar parpadeo en el borde
-const MAX_VOICE_RAW_LEN = 4096;
+const MAX_WS_RAW_LEN = 6144;
 const MAX_VOICE_B64_LEN = 1600;
+const FLAG_RUNNING = 2;
+const FLAG_CROUCHING = 4;
+const FLAG_FLASHLIGHT = 16;
 const FLAG_RADIO_TX = 64;
 const OPEN_MIN_MHZ = 88.0;
 const OPEN_MAX_MHZ = 108.0;
@@ -1230,14 +1247,50 @@ const PRIVATE_TUNE_MAX_PER_WINDOW = 4;
 const BASE64_RE = /^[A-Za-z0-9+/=]+$/;
 const PRIVATE_CODE_RE = /^\d{6}$/;
 
+// Constantes de simulación autoritativa (espejadas con EntityAI.kt / Chunk.kt / BackroomsRenderer.kt)
+const CELL_SIZE = 2.5;
+const CHUNK_SIZE = 16;
+const CHUNK_WORLD_SIZE = CELL_SIZE * CHUNK_SIZE; // 40m
+const TICK_INTERVAL_MS = 100; // 10 Hz
+const MAX_ACTIVE_FLARES = 32;
+const MAX_ACTIVE_CANS = 32;
+const MAX_ACTIVE_SMOKE = 36;
+const MAX_CHALK_MARKS = 300;
+const MAX_NAV_CHUNKS = 160;
+const MAX_NOISE_EVENTS = 32;
+
+const NAV_BLOCK_N = 1;
+const NAV_BLOCK_S = 2;
+const NAV_BLOCK_E = 4;
+const NAV_BLOCK_W = 8;
+const NAV_SAFE = 16;
+
+// Ordinals espejados con EntityBehavior en EntityAI.kt
+const BEH_PATROL = 0;
+const BEH_INVESTIGATE = 1;
+const BEH_CHASE = 2;
+const BEH_SEARCH_LAST_SEEN = 3;
+const BEH_BREAK_DOOR = 4;
+const BEH_STUNNED = 5;
+
+const DOOR_HIT_INTERVAL_SEC = 1.35;
+
 type RadioBand = "OPEN" | "PRIVATE";
 
 interface PeerMeta {
   userId: string;
   displayName: string;
   levelId: number;
+  floor: number;
   x: number;
+  y: number;
   z: number;
+  yaw: number;
+  flags: number;
+  hidden: boolean;
+  inDark: boolean;
+  creative: boolean;
+  lastNoiseMs: number;
   lastPose?: Record<string, unknown>;
   radioEnabled: boolean;
   band: RadioBand;
@@ -1257,6 +1310,100 @@ interface RadioAuditStats {
   dedupedAsProximity: number;
 }
 
+interface ActiveFlare {
+  id: string;
+  levelId: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  lifeLeft: number;
+  grounded: boolean;
+}
+
+interface ActiveCan {
+  id: string;
+  levelId: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  lifeLeft: number;
+  bounced: boolean;
+}
+
+interface ActiveSmoke {
+  id: string;
+  levelId: number;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  maxRadius: number;
+  lifeLeft: number;
+  maxLife: number;
+}
+
+interface ServerDoor {
+  id: string;
+  levelId: number;
+  floor: number;
+  mx: number;
+  mz: number;
+  open: boolean;
+  breakHitsLeft: number;
+}
+
+interface ServerNoise {
+  x: number;
+  z: number;
+  radius: number;
+  ttl: number;
+}
+
+interface GridPt {
+  gx: number;
+  gz: number;
+}
+
+interface ServerEntityState {
+  levelId: number;
+  floor: number;
+  x: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  headDeg: number;
+  doorBreak: number;
+  behavior: number;
+  blindedTimer: number;
+  l1Kind: number; // -1 si no aplica
+  patrolX: number;
+  patrolZ: number;
+  investigateX: number;
+  investigateZ: number;
+  hasLastKnown: boolean;
+  lastKnownX: number;
+  lastKnownZ: number;
+  stateTimer: number;
+  attackCooldown: number;
+  doorHitCooldown: number;
+  repathTimer: number;
+  stuckTimer: number;
+  lastCheckX: number;
+  lastCheckZ: number;
+  breakResumeBehavior: number;
+  targetDoorId: string | null;
+  targetUserId: string | null;
+  path: GridPt[];
+  pathGoalGx: number;
+  pathGoalGz: number;
+}
+
 function normalizeOpenMhz(raw: number): number {
   const clamped = Math.min(OPEN_MAX_MHZ, Math.max(OPEN_MIN_MHZ, raw));
   const steps = Math.round((clamped - OPEN_MIN_MHZ) / OPEN_STEP_MHZ);
@@ -1269,10 +1416,91 @@ function stripRadioTxFlag(pose: Record<string, unknown>): Record<string, unknown
   return { ...pose, flags: rawFlags & ~FLAG_RADIO_TX };
 }
 
+function worldToCell(v: number): number {
+  return Math.floor(v / CELL_SIZE);
+}
+
+function worldToChunk(v: number): number {
+  return Math.floor(v / CHUNK_WORLD_SIZE);
+}
+
+function wrapAngleRad(a: number): number {
+  let r = a;
+  const twoPi = Math.PI * 2;
+  while (r > Math.PI) r -= twoPi;
+  while (r < -Math.PI) r += twoPi;
+  return r;
+}
+
+function rotateToward(current: number, target: number, maxDelta: number): number {
+  const diff = wrapAngleRad(target - current);
+  if (Math.abs(diff) <= maxDelta) return target;
+  return current + (diff > 0 ? maxDelta : -maxDelta);
+}
+
+function clampNum(v: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function sanitizeId(raw: unknown, maxLen = 64): string {
+  if (typeof raw !== "string") return "";
+  return raw.trim().replace(/[^a-zA-Z0-9_.:-]/g, "").slice(0, maxLen);
+}
+
 export class SectorRoom {
   private sessions = new Map<WebSocket, PeerMeta>();
   private pairProximityMode = new Map<string, boolean>();
-  private entityState: Record<string, unknown> | null = null;
+  private roomLevelId = 0;
+  private hydrated = false;
+  private hydratePromise: Promise<void> | null = null;
+  private tickHandle: ReturnType<typeof setInterval> | null = null;
+  private lastTickMs = 0;
+  private eventSeq = 1;
+
+  // Estado autoritativo del mundo en memoria (+ respaldo D1/storage para tizas y puertas)
+  private navChunks = new Map<string, Uint8Array>();
+  private doors = new Map<string, ServerDoor>();
+  private activeFlares: ActiveFlare[] = [];
+  private activeCans: ActiveCan[] = [];
+  private activeSmoke: ActiveSmoke[] = [];
+  private noiseEvents: ServerNoise[] = [];
+  private chalkMarks: ChalkMarkRecord[] = [];
+  private entity: ServerEntityState = {
+    levelId: 0,
+    floor: 0,
+    x: 32,
+    z: -18,
+    yaw: 0,
+    speed: 0,
+    headDeg: 0,
+    doorBreak: 0,
+    behavior: BEH_PATROL,
+    blindedTimer: 0,
+    l1Kind: -1,
+    patrolX: 24,
+    patrolZ: -8,
+    investigateX: 24,
+    investigateZ: -8,
+    hasLastKnown: false,
+    lastKnownX: 0,
+    lastKnownZ: 0,
+    stateTimer: 0,
+    attackCooldown: 0,
+    doorHitCooldown: 0,
+    repathTimer: 0,
+    stuckTimer: 0,
+    lastCheckX: 32,
+    lastCheckZ: -18,
+    breakResumeBehavior: BEH_CHASE,
+    targetDoorId: null,
+    targetUserId: null,
+    path: [],
+    pathGoalGx: 1e9,
+    pathGoalGz: 1e9,
+  };
+
   private radioSalt: string | null = null;
   private radioSaltPromise: Promise<string> | null = null;
   private stats: RadioAuditStats = {
@@ -1283,6 +1511,899 @@ export class SectorRoom {
   };
 
   constructor(private state: DurableObjectState, private env: Env) {}
+
+  private async ensureHydrated(levelId: number): Promise<void> {
+    if (this.hydrated) return;
+    if (this.hydratePromise) return this.hydratePromise;
+    this.roomLevelId = levelId;
+    this.entity.levelId = levelId;
+    this.hydratePromise = (async () => {
+      // 1. Restaurar estado de la entidad desde storage del DO si existe
+      try {
+        const savedEnt = await this.state.storage.get<Partial<ServerEntityState>>("entity_snap");
+        if (savedEnt && Number.isFinite(Number(savedEnt.x)) && Number.isFinite(Number(savedEnt.z))) {
+          this.entity.x = Number(savedEnt.x);
+          this.entity.z = Number(savedEnt.z);
+          this.entity.yaw = Number(savedEnt.yaw ?? 0);
+          this.entity.floor = Number(savedEnt.floor ?? 0);
+          this.entity.l1Kind = Number.isFinite(Number(savedEnt.l1Kind)) ? Number(savedEnt.l1Kind) : -1;
+        }
+      } catch {
+        // Continuar con valores por defecto
+      }
+
+      // 2. Cargar marcas de tiza persistentes desde D1 chunk_deltas (sin requerir nueva tabla)
+      try {
+        const rows = await this.env.DB.prepare(
+          "SELECT data_json FROM chunk_deltas WHERE level = ? ORDER BY updated_at DESC LIMIT 60"
+        )
+          .bind(String(levelId))
+          .all<{ data_json: string }>();
+
+        const seen = new Set<string>();
+        const loaded: ChalkMarkRecord[] = [];
+        for (const row of rows.results ?? []) {
+          try {
+            const parsed = JSON.parse(row.data_json) as Partial<ChunkDeltaData>;
+            if (Array.isArray(parsed.chalkMarks)) {
+              for (const m of parsed.chalkMarks) {
+                if (m && typeof m.id === "string" && m.id.length > 0 && !seen.has(m.id)) {
+                  seen.add(m.id);
+                  loaded.push({
+                    id: m.id,
+                    levelId: Number.isFinite(Number(m.levelId)) ? Number(m.levelId) : levelId,
+                    x: Number(m.x ?? 0),
+                    y: Number(m.y ?? 0.04),
+                    z: Number(m.z ?? 0),
+                    yaw: Number(m.yaw ?? 0),
+                    onWall: Boolean(m.onWall),
+                    authorId: typeof m.authorId === "string" ? m.authorId : undefined,
+                    createdAt: Number.isFinite(Number(m.createdAt)) ? Number(m.createdAt) : Date.now(),
+                  });
+                }
+              }
+            }
+          } catch {
+            // Ignorar fila corrupta
+          }
+        }
+        loaded.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+        this.chalkMarks = loaded.slice(-MAX_CHALK_MARKS);
+      } catch {
+        // Si D1 no responde temporalmente, seguimos en memoria
+      }
+
+      this.hydrated = true;
+    })();
+    return this.hydratePromise;
+  }
+
+  private async persistChalkToD1(mark: ChalkMarkRecord): Promise<void> {
+    try {
+      const cx = worldToChunk(mark.x);
+      const cz = worldToChunk(mark.z);
+      const lvlStr = String(mark.levelId);
+      const delta = await loadChunkDelta(this.env, lvlStr, cx, cz);
+      const list = Array.isArray(delta.chalkMarks) ? delta.chalkMarks : [];
+      if (!list.some((m) => m.id === mark.id)) {
+        list.push(mark);
+        if (list.length > 64) list.shift();
+        delta.chalkMarks = list;
+        await this.env.DB.prepare(
+          `INSERT INTO chunk_deltas (level, chunk_x, chunk_z, data_json, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(level, chunk_x, chunk_z)
+           DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at`
+        )
+          .bind(lvlStr, cx, cz, JSON.stringify(delta), Date.now())
+          .run();
+      }
+    } catch {
+      // No romper el bucle en tiempo real si D1 falla momentáneamente
+    }
+  }
+
+  private async persistDoorToD1(levelId: number, x: number, z: number, doorId: string, isOpen: boolean): Promise<void> {
+    try {
+      const cx = worldToChunk(x);
+      const cz = worldToChunk(z);
+      const lvlStr = String(levelId);
+      const delta = await loadChunkDelta(this.env, lvlStr, cx, cz);
+      delta.doors[doorId] = isOpen;
+      await this.env.DB.prepare(
+        `INSERT INTO chunk_deltas (level, chunk_x, chunk_z, data_json, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(level, chunk_x, chunk_z)
+         DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at`
+      )
+        .bind(lvlStr, cx, cz, JSON.stringify(delta), Date.now())
+        .run();
+    } catch {
+      // Ignorar fallo transitorio de D1
+    }
+  }
+
+  private startTickLoop() {
+    if (this.tickHandle !== null) return;
+    this.lastTickMs = Date.now();
+    this.tickHandle = setInterval(() => {
+      if (this.sessions.size === 0) {
+        this.stopTickLoop();
+        return;
+      }
+      const now = Date.now();
+      const dt = Math.min(0.2, Math.max(0.02, (now - this.lastTickMs) / 1000));
+      this.lastTickMs = now;
+      this.stepSimulation(dt);
+    }, TICK_INTERVAL_MS);
+  }
+
+  private stopTickLoop() {
+    if (this.tickHandle !== null) {
+      clearInterval(this.tickHandle);
+      this.tickHandle = null;
+    }
+    this.state.waitUntil(
+      this.state.storage
+        .put("entity_snap", {
+          x: this.entity.x,
+          z: this.entity.z,
+          yaw: this.entity.yaw,
+          floor: this.entity.floor,
+          l1Kind: this.entity.l1Kind,
+        })
+        .catch(() => {})
+    );
+  }
+
+  private formatEntityPayload() {
+    return {
+      type: "entity_state",
+      serverAuth: true,
+      levelId: this.entity.levelId,
+      floor: this.entity.floor,
+      x: Math.round(this.entity.x * 1000) / 1000,
+      z: Math.round(this.entity.z * 1000) / 1000,
+      yaw: Math.round(this.entity.yaw * 1000) / 1000,
+      speed: Math.round(this.entity.speed * 100) / 100,
+      headDeg: Math.round(this.entity.headDeg * 10) / 10,
+      doorBreak: Math.round(this.entity.doorBreak * 100) / 100,
+      behavior: this.entity.behavior,
+      blinded: this.entity.blindedTimer > 0,
+      l1Kind: this.entity.l1Kind,
+    };
+  }
+
+  private navKey(levelId: number, floor: number, cx: number, cz: number): string {
+    return `${levelId}:${floor}:${cx}:${cz}`;
+  }
+
+  private getCellMask(levelId: number, floor: number, gx: number, gz: number): number | null {
+    const cx = Math.floor(gx / CHUNK_SIZE);
+    const cz = Math.floor(gz / CHUNK_SIZE);
+    const grid = this.navChunks.get(this.navKey(levelId, floor, cx, cz));
+    if (!grid) return null;
+    const lx = gx - cx * CHUNK_SIZE;
+    const lz = gz - cz * CHUNK_SIZE;
+    if (lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE) return null;
+    return grid[lz * CHUNK_SIZE + lx];
+  }
+
+  private isSafeCell(x: number, z: number): boolean {
+    const mask = this.getCellMask(this.entity.levelId, this.entity.floor, worldToCell(x), worldToCell(z));
+    return mask !== null && (mask & NAV_SAFE) !== 0;
+  }
+
+  private isEdgeBlockedByWall(gx: number, gz: number, dx: number, dz: number): boolean {
+    const mA = this.getCellMask(this.entity.levelId, this.entity.floor, gx, gz);
+    const mB = this.getCellMask(this.entity.levelId, this.entity.floor, gx + dx, gz + dz);
+    if (mA === null || mB === null) return false; // sin navGrid aún: no trabar permanentemente
+    if (dz === -1) return (mA & NAV_BLOCK_N) !== 0 || (mB & NAV_BLOCK_S) !== 0;
+    if (dz === 1) return (mA & NAV_BLOCK_S) !== 0 || (mB & NAV_BLOCK_N) !== 0;
+    if (dx === 1) return (mA & NAV_BLOCK_E) !== 0 || (mB & NAV_BLOCK_W) !== 0;
+    if (dx === -1) return (mA & NAV_BLOCK_W) !== 0 || (mB & NAV_BLOCK_E) !== 0;
+    return false;
+  }
+
+  private getClosedDoorAtMid(mx: number, mz: number, maxDist = 1.08): ServerDoor | null {
+    const rSq = maxDist * maxDist;
+    let best: ServerDoor | null = null;
+    let bestDSq = rSq;
+    for (const d of this.doors.values()) {
+      if (d.open || d.levelId !== this.entity.levelId || d.floor !== this.entity.floor) continue;
+      const dx = d.mx - mx;
+      const dz = d.mz - mz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDSq) {
+        bestDSq = dSq;
+        best = d;
+      }
+    }
+    return best;
+  }
+
+  private hasGridLineOfSight(ax: number, az: number, bx: number, bz: number): boolean {
+    const dist = Math.hypot(bx - ax, bz - az);
+    const steps = Math.max(1, Math.ceil(dist / 0.65));
+    let prevGx = worldToCell(ax);
+    let prevGz = worldToCell(az);
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const sx = ax + (bx - ax) * t;
+      const sz = az + (bz - az) * t;
+      const gx = worldToCell(sx);
+      const gz = worldToCell(sz);
+      if (gx !== prevGx || gz !== prevGz) {
+        const ddx = gx - prevGx;
+        const ddz = gz - prevGz;
+        if (Math.abs(ddx) + Math.abs(ddz) === 1) {
+          if (this.isEdgeBlockedByWall(prevGx, prevGz, ddx, ddz)) return false;
+          const midX = ((prevGx + gx + 1) * 0.5) * CELL_SIZE;
+          const midZ = ((prevGz + gz + 1) * 0.5) * CELL_SIZE;
+          if (this.getClosedDoorAtMid(midX, midZ, 1.05)) return false;
+        } else {
+          // Paso diagonal: comprobar ambos caminos cardinales
+          const b1 = this.isEdgeBlockedByWall(prevGx, prevGz, ddx, 0) || this.isEdgeBlockedByWall(prevGx + ddx, prevGz, 0, ddz);
+          const b2 = this.isEdgeBlockedByWall(prevGx, prevGz, 0, ddz) || this.isEdgeBlockedByWall(prevGx, prevGz + ddz, ddx, 0);
+          if (b1 && b2) return false;
+        }
+        prevGx = gx;
+        prevGz = gz;
+      }
+    }
+    return true;
+  }
+
+  private canEntityMoveTo(nx: number, nz: number): boolean {
+    const curGx = worldToCell(this.entity.x);
+    const curGz = worldToCell(this.entity.z);
+    const nextGx = worldToCell(nx);
+    const nextGz = worldToCell(nz);
+    if (curGx === nextGx && curGz === nextGz) return true;
+    const dx = nextGx - curGx;
+    const dz = nextGz - curGz;
+    if (Math.abs(dx) === 1 && Math.abs(dz) === 0) {
+      if (this.isEdgeBlockedByWall(curGx, curGz, dx, 0)) return false;
+      const midX = ((curGx + nextGx + 1) * 0.5) * CELL_SIZE;
+      const midZ = (curGz + 0.5) * CELL_SIZE;
+      if (this.getClosedDoorAtMid(midX, midZ, 1.05)) return false;
+    } else if (Math.abs(dx) === 0 && Math.abs(dz) === 1) {
+      if (this.isEdgeBlockedByWall(curGx, curGz, 0, dz)) return false;
+      const midX = (curGx + 0.5) * CELL_SIZE;
+      const midZ = ((curGz + nextGz + 1) * 0.5) * CELL_SIZE;
+      if (this.getClosedDoorAtMid(midX, midZ, 1.05)) return false;
+    } else if (Math.abs(dx) === 1 && Math.abs(dz) === 1) {
+      if (this.isEdgeBlockedByWall(curGx, curGz, dx, 0) || this.isEdgeBlockedByWall(curGx, curGz, 0, dz)) return false;
+    }
+    return true;
+  }
+
+  private emitNoise(x: number, z: number, radius: number) {
+    if (this.noiseEvents.length >= MAX_NOISE_EVENTS) this.noiseEvents.shift();
+    this.noiseEvents.push({ x, z, radius: Math.min(30, Math.max(1, radius)), ttl: 1.0 });
+  }
+
+  private blindEntity(durationSec: number) {
+    const dur = Math.min(8, Math.max(0.5, durationSec));
+    this.entity.blindedTimer = Math.max(this.entity.blindedTimer, dur);
+    this.entity.behavior = BEH_STUNNED;
+    this.entity.targetDoorId = null;
+    this.entity.doorBreak = 0;
+    this.entity.path = [];
+    this.entity.stateTimer = 0;
+  }
+
+  private resetEntityAround(px: number, pz: number) {
+    for (let i = 0; i < 8; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 24 + Math.random() * 12;
+      const cx = px + Math.cos(ang) * dist;
+      const cz = pz + Math.sin(ang) * dist;
+      if (!this.isSafeCell(cx, cz)) {
+        this.entity.x = cx;
+        this.entity.z = cz;
+        break;
+      }
+    }
+    this.entity.behavior = BEH_PATROL;
+    this.entity.blindedTimer = 0;
+    this.entity.hasLastKnown = false;
+    this.entity.path = [];
+    this.entity.stateTimer = 0;
+    this.entity.attackCooldown = 1.5;
+    this.entity.doorHitCooldown = 0;
+    this.entity.doorBreak = 0;
+    this.entity.targetDoorId = null;
+    this.entity.targetUserId = null;
+    this.entity.speed = 0;
+    this.entity.lastCheckX = this.entity.x;
+    this.entity.lastCheckZ = this.entity.z;
+    this.pickNewPatrolPoint(px, pz);
+  }
+
+  private pickNewPatrolPoint(px: number, pz: number) {
+    for (let i = 0; i < 8; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 10 + Math.random() * 18;
+      const cx = px + Math.cos(ang) * dist;
+      const cz = pz + Math.sin(ang) * dist;
+      if (!this.isSafeCell(cx, cz)) {
+        this.entity.patrolX = cx;
+        this.entity.patrolZ = cz;
+        return;
+      }
+    }
+    const ang = Math.random() * Math.PI * 2;
+    this.entity.patrolX = px + Math.cos(ang) * 16;
+    this.entity.patrolZ = pz + Math.sin(ang) * 16;
+  }
+
+  private computeAStarPath(startGx: number, startGz: number, goalGx: number, goalGz: number, allowDoors: boolean, allowSafe: boolean) {
+    const e = this.entity;
+    e.path = [];
+    if (startGx === goalGx && startGz === goalGz) return;
+
+    const key = (gx: number, gz: number) => `${gx},${gz}`;
+    const h = (gx: number, gz: number) => Math.abs(goalGx - gx) + Math.abs(goalGz - gz);
+
+    const open: Array<{ gx: number; gz: number; g: number; f: number }> = [
+      { gx: startGx, gz: startGz, g: 0, f: h(startGx, startGz) },
+    ];
+    const gScore = new Map<string, number>([[key(startGx, startGz), 0]]);
+    const cameFrom = new Map<string, GridPt>();
+    const closed = new Set<string>();
+
+    let bestNode: GridPt = { gx: startGx, gz: startGz };
+    let bestH = h(startGx, startGz);
+    let expansions = 0;
+    const maxExpansions = 180;
+    const maxRadius = 14;
+    const dirs = [
+      [0, -1],
+      [0, 1],
+      [1, 0],
+      [-1, 0],
+    ];
+
+    while (open.length > 0 && expansions < maxExpansions) {
+      let bestIdx = 0;
+      for (let i = 1; i < open.length; i++) {
+        if (open[i].f < open[bestIdx].f) bestIdx = i;
+      }
+      const cur = open.splice(bestIdx, 1)[0];
+      const ck = key(cur.gx, cur.gz);
+      if (closed.has(ck)) continue;
+      closed.add(ck);
+      expansions++;
+
+      const hCur = h(cur.gx, cur.gz);
+      if (hCur < bestH) {
+        bestH = hCur;
+        bestNode = { gx: cur.gx, gz: cur.gz };
+      }
+      if (cur.gx === goalGx && cur.gz === goalGz) {
+        bestNode = { gx: cur.gx, gz: cur.gz };
+        break;
+      }
+
+      // Solo expandir vecinos cuando tengamos navGrid (o hasta radio corto)
+      for (const [dx, dz] of dirs) {
+        const ngx = cur.gx + dx;
+        const ngz = cur.gz + dz;
+        if (Math.abs(ngx - startGx) > maxRadius || Math.abs(ngz - startGz) > maxRadius) continue;
+        const nk = key(ngx, ngz);
+        if (closed.has(nk)) continue;
+
+        if (this.isEdgeBlockedByWall(cur.gx, cur.gz, dx, dz)) continue;
+
+        let stepCost = 1.0;
+        const bx = (ngx + 0.5) * CELL_SIZE;
+        const bz = (ngz + 0.5) * CELL_SIZE;
+        if (this.isSafeCell(bx, bz)) {
+          stepCost += allowSafe ? 10 : 48;
+        }
+        const midX = ((cur.gx + ngx + 1) * 0.5) * CELL_SIZE;
+        const midZ = ((cur.gz + ngz + 1) * 0.5) * CELL_SIZE;
+        if (this.getClosedDoorAtMid(midX, midZ, 1.05)) {
+          stepCost += allowDoors ? 3.8 : 18;
+        }
+
+        const tentativeG = cur.g + stepCost;
+        const prevG = gScore.get(nk);
+        if (prevG === undefined || tentativeG < prevG) {
+          gScore.set(nk, tentativeG);
+          cameFrom.set(nk, { gx: cur.gx, gz: cur.gz });
+          open.push({ gx: ngx, gz: ngz, g: tentativeG, f: tentativeG + h(ngx, ngz) });
+        }
+      }
+    }
+
+    const rev: GridPt[] = [];
+    let trace: GridPt = bestNode;
+    let guard = 0;
+    while ((trace.gx !== startGx || trace.gz !== startGz) && guard < 100) {
+      rev.push(trace);
+      const prev = cameFrom.get(key(trace.gx, trace.gz));
+      if (!prev) break;
+      trace = prev;
+      guard++;
+    }
+    e.path = rev.reverse();
+  }
+
+  private stepSimulation(dt: number) {
+    // 1. Bengalas activas
+    for (let i = this.activeFlares.length - 1; i >= 0; i--) {
+      const fl = this.activeFlares[i];
+      fl.lifeLeft -= dt;
+      if (!fl.grounded) {
+        fl.vy += -11.5 * dt;
+        const nx = fl.x + fl.vx * dt;
+        const nz = fl.z + fl.vz * dt;
+        const ny = fl.y + fl.vy * dt;
+        const cgx = worldToCell(fl.x);
+        const cgz = worldToCell(fl.z);
+        const ngx = worldToCell(nx);
+        const ngz = worldToCell(nz);
+        if ((ngx !== cgx || ngz !== cgz) && this.isEdgeBlockedByWall(cgx, cgz, ngx - cgx, ngz - cgz)) {
+          fl.vx *= -0.3;
+          fl.vz *= -0.3;
+        } else {
+          fl.x = nx;
+          fl.z = nz;
+        }
+        if (ny <= 0.08) {
+          fl.y = 0.08;
+          fl.vx = 0;
+          fl.vy = 0;
+          fl.vz = 0;
+          fl.grounded = true;
+        } else {
+          fl.y = ny;
+        }
+      }
+      if (fl.lifeLeft <= 0) this.activeFlares.splice(i, 1);
+    }
+
+    // 2. Latas lanzadas (emiten ruido autoritativo al caer)
+    for (let i = this.activeCans.length - 1; i >= 0; i--) {
+      const c = this.activeCans[i];
+      c.lifeLeft -= dt;
+      if (!c.bounced) {
+        c.vy += -12.0 * dt;
+        const nx = c.x + c.vx * dt;
+        const nz = c.z + c.vz * dt;
+        const ny = c.y + c.vy * dt;
+        const cgx = worldToCell(c.x);
+        const cgz = worldToCell(c.z);
+        const ngx = worldToCell(nx);
+        const ngz = worldToCell(nz);
+        const hitWall = (ngx !== cgx || ngz !== cgz) && this.isEdgeBlockedByWall(cgx, cgz, ngx - cgx, ngz - cgz);
+        if (hitWall || ny <= 0.08) {
+          c.bounced = true;
+          c.y = Math.max(0.08, ny);
+          c.vx = 0;
+          c.vy = 0;
+          c.vz = 0;
+          this.emitNoise(c.x, c.z, 26);
+        } else {
+          c.x = nx;
+          c.y = ny;
+          c.z = nz;
+        }
+      }
+      if (c.lifeLeft <= 0) this.activeCans.splice(i, 1);
+    }
+
+    // 3. Nubes de humo de extintor (ceguera automática a la entidad)
+    for (let i = this.activeSmoke.length - 1; i >= 0; i--) {
+      const s = this.activeSmoke[i];
+      s.lifeLeft -= dt;
+      s.radius = Math.min(s.maxRadius, s.radius + dt * 1.4);
+      if (Math.hypot(this.entity.x - s.x, this.entity.z - s.z) < s.radius + 0.6) {
+        this.blindEntity(2.0);
+      }
+      if (s.lifeLeft <= 0) this.activeSmoke.splice(i, 1);
+    }
+
+    // 4. Ruidos → entidad autoritativa
+    for (let i = this.noiseEvents.length - 1; i >= 0; i--) {
+      const nv = this.noiseEvents[i];
+      const e = this.entity;
+      if (e.behavior !== BEH_STUNNED && e.blindedTimer <= 0 && e.behavior !== BEH_CHASE) {
+        if (Math.hypot(nv.x - e.x, nv.z - e.z) <= nv.radius) {
+          e.investigateX = nv.x;
+          e.investigateZ = nv.z;
+          e.hasLastKnown = true;
+          e.lastKnownX = nv.x;
+          e.lastKnownZ = nv.z;
+          if (e.behavior !== BEH_BREAK_DOOR) {
+            e.behavior = BEH_INVESTIGATE;
+            e.stateTimer = 0;
+          } else {
+            e.breakResumeBehavior = BEH_INVESTIGATE;
+          }
+          e.repathTimer = 0;
+        }
+      }
+      nv.ttl -= dt;
+      if (nv.ttl <= 0) this.noiseEvents.splice(i, 1);
+    }
+
+    // 5. Simulación autoritativa de la entidad
+    this.tickServerEntity(dt);
+
+    // 6. Difusión autoritativa de estado de la entidad (10 Hz)
+    this.broadcast(this.formatEntityPayload());
+  }
+
+  private tickServerEntity(dt: number) {
+    const e = this.entity;
+    const prevX = e.x;
+    const prevZ = e.z;
+
+    if (e.attackCooldown > 0) e.attackCooldown = Math.max(0, e.attackCooldown - dt);
+    if (e.doorHitCooldown > 0) e.doorHitCooldown = Math.max(0, e.doorHitCooldown - dt);
+    if (e.repathTimer > 0) e.repathTimer = Math.max(0, e.repathTimer - dt);
+    e.stateTimer += dt;
+
+    // Seleccionar jugadores activos en el mismo nivel
+    const peers = Array.from(this.sessions.values()).filter(
+      (p) => p.levelId === this.roomLevelId && p.lastPose !== undefined && !p.creative
+    );
+    if (peers.length === 0) {
+      e.speed = 0;
+      return;
+    }
+
+    // Sincronizar piso con el primer jugador más cercano si la entidad está en Nivel 1
+    let nearestPeer = peers[0];
+    let nearestDist = Math.hypot(nearestPeer.x - e.x, nearestPeer.z - e.z);
+    for (let i = 1; i < peers.length; i++) {
+      const p = peers[i];
+      const d = Math.hypot(p.x - e.x, p.z - e.z);
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearestPeer = p;
+      }
+    }
+
+    if (nearestDist > 54) {
+      e.floor = nearestPeer.floor;
+      this.resetEntityAround(nearestPeer.x, nearestPeer.z);
+      return;
+    }
+
+    // Estado STUNNED (extintor)
+    if (e.blindedTimer > 0) {
+      e.blindedTimer = Math.max(0, e.blindedTimer - dt);
+      e.behavior = BEH_STUNNED;
+      e.doorBreak = 0;
+      if (nearestDist > 0.2 && nearestDist < 8) {
+        const sx = e.x - ((nearestPeer.x - e.x) / nearestDist) * 0.42 * dt;
+        const sz = e.z - ((nearestPeer.z - e.z) / nearestDist) * 0.42 * dt;
+        if (this.canEntityMoveTo(sx, e.z)) e.x = sx;
+        if (this.canEntityMoveTo(e.x, sz)) e.z = sz;
+      }
+      if (e.blindedTimer <= 0) {
+        e.behavior = BEH_SEARCH_LAST_SEEN;
+        e.stateTimer = 0;
+      }
+      e.speed = Math.hypot(e.x - prevX, e.z - prevZ) / Math.max(0.01, dt);
+      return;
+    } else if (e.behavior === BEH_STUNNED) {
+      e.behavior = BEH_SEARCH_LAST_SEEN;
+      e.stateTimer = 0;
+    }
+
+    // Evaluar visibilidad contra TODOS los jugadores en este nivel y piso
+    let seenPeer: PeerMeta | null = null;
+    let seenDist = Infinity;
+    for (const p of peers) {
+      if (p.floor !== e.floor) continue;
+      const dx = p.x - e.x;
+      const dz = p.z - e.z;
+      const dist = Math.hypot(dx, dz);
+      const flashlight = (p.flags & FLAG_FLASHLIGHT) !== 0;
+      const sprinting = (p.flags & FLAG_RUNNING) !== 0;
+      const crouching = (p.flags & FLAG_CROUCHING) !== 0;
+      const hidden = p.hidden && !flashlight;
+      const detectRange = hidden
+        ? 0.75
+        : flashlight
+        ? 20.0
+        : sprinting
+        ? 16.0
+        : p.inDark
+        ? 3.0
+        : crouching
+        ? 4.6
+        : 9.5;
+      if (dist >= detectRange || hidden) continue;
+
+      const angleToP = Math.atan2(dx, dz);
+      const angleDiff = Math.abs(wrapAngleRad(angleToP - e.yaw));
+      const inFov = e.behavior === BEH_CHASE || e.behavior === BEH_BREAK_DOOR || flashlight || sprinting || dist < 3.6 || angleDiff < 1.35;
+      if (!inFov) continue;
+      if (this.isSafeCell(p.x, p.z) && dist > 6.5 && e.behavior !== BEH_CHASE) continue;
+      if (!this.hasGridLineOfSight(e.x, e.z, p.x, p.z)) continue;
+
+      if (dist < seenDist) {
+        seenDist = dist;
+        seenPeer = p;
+      }
+    }
+
+    const canSee = seenPeer !== null;
+    if (seenPeer) {
+      e.targetUserId = seenPeer.userId;
+      e.hasLastKnown = true;
+      e.lastKnownX = seenPeer.x;
+      e.lastKnownZ = seenPeer.z;
+      const ang = Math.atan2(seenPeer.x - e.x, seenPeer.z - e.z);
+      e.headDeg = Math.max(-45, Math.min(45, (wrapAngleRad(ang - e.yaw) * 180) / Math.PI));
+    } else if (e.behavior === BEH_INVESTIGATE) {
+      const ang = Math.atan2(e.investigateX - e.x, e.investigateZ - e.z);
+      e.headDeg = Math.max(-45, Math.min(45, (wrapAngleRad(ang - e.yaw) * 180) / Math.PI));
+    } else {
+      e.headDeg = 0;
+    }
+
+    // Transiciones FSM
+    if (e.behavior === BEH_PATROL) {
+      if (canSee || (nearestDist < 2.1 && !nearestPeer.hidden && !this.isSafeCell(nearestPeer.x, nearestPeer.z))) {
+        e.behavior = BEH_CHASE;
+        e.targetUserId = seenPeer?.userId ?? nearestPeer.userId;
+        e.stateTimer = 0;
+        e.repathTimer = 0;
+      }
+    } else if (e.behavior === BEH_INVESTIGATE) {
+      if (canSee) {
+        e.behavior = BEH_CHASE;
+        e.stateTimer = 0;
+        e.repathTimer = 0;
+      } else if (Math.hypot(e.investigateX - e.x, e.investigateZ - e.z) < 1.45 || e.stateTimer > 14) {
+        e.behavior = BEH_SEARCH_LAST_SEEN;
+        e.stateTimer = 0;
+        e.path = [];
+      }
+    } else if (e.behavior === BEH_CHASE) {
+      if (canSee) {
+        e.stateTimer = 0;
+      } else if (e.hasLastKnown && Math.hypot(e.lastKnownX - e.x, e.lastKnownZ - e.z) < 1.45) {
+        e.behavior = BEH_SEARCH_LAST_SEEN;
+        e.stateTimer = 0;
+        e.path = [];
+      } else if (e.stateTimer > 11) {
+        e.behavior = BEH_SEARCH_LAST_SEEN;
+        e.stateTimer = 0;
+        e.path = [];
+      }
+    } else if (e.behavior === BEH_SEARCH_LAST_SEEN) {
+      if (canSee) {
+        e.behavior = BEH_CHASE;
+        e.stateTimer = 0;
+        e.repathTimer = 0;
+      } else if (e.stateTimer > 5.5) {
+        e.behavior = BEH_PATROL;
+        e.stateTimer = 0;
+        e.hasLastKnown = false;
+        this.pickNewPatrolPoint(nearestPeer.x, nearestPeer.z);
+        e.repathTimer = 0;
+      }
+    } else if (e.behavior === BEH_BREAK_DOOR) {
+      const door = e.targetDoorId ? this.doors.get(e.targetDoorId) : undefined;
+      if (!door || door.open) {
+        e.targetDoorId = null;
+        e.behavior = e.breakResumeBehavior;
+        e.stateTimer = 0;
+        e.doorBreak = 0;
+      }
+    }
+
+    // Ejecutar comportamiento activo
+    if (e.behavior === BEH_BREAK_DOOR) {
+      const door = e.targetDoorId ? this.doors.get(e.targetDoorId) : undefined;
+      if (door && !door.open) {
+        const targetYaw = Math.atan2(door.mx - e.x, door.mz - e.z);
+        e.yaw = rotateToward(e.yaw, targetYaw, dt * 8);
+        e.doorBreak = Math.min(1, Math.max(0, (DOOR_HIT_INTERVAL_SEC - e.doorHitCooldown) / DOOR_HIT_INTERVAL_SEC));
+        if (e.doorHitCooldown <= 0) {
+          e.doorHitCooldown = DOOR_HIT_INTERVAL_SEC;
+          e.doorBreak = 0;
+          door.breakHitsLeft -= 1;
+          this.broadcast({ type: "entity_event", kind: "door_bang", levelId: e.levelId, x: door.mx, z: door.mz });
+          if (door.breakHitsLeft <= 0) {
+            door.open = true;
+            e.targetDoorId = null;
+            e.behavior = e.breakResumeBehavior;
+            e.stateTimer = 0;
+            e.repathTimer = 0;
+            this.broadcast({ type: "door_state", levelId: door.levelId, doorId: door.id, isOpen: true, forced: true });
+            this.state.waitUntil(this.persistDoorToD1(door.levelId, door.mx, door.mz, door.id, true));
+          }
+        }
+      }
+      e.speed = 0;
+      return;
+    }
+
+    if (e.behavior === BEH_SEARCH_LAST_SEEN) {
+      e.doorBreak = 0;
+      e.yaw = wrapAngleRad(e.yaw + Math.sin(e.stateTimer * 1.45) * 0.55 * dt);
+      e.speed = 0;
+      return;
+    }
+
+    let goalX = e.patrolX;
+    let goalZ = e.patrolZ;
+    let speed = 1.25;
+    let allowDoors = false;
+    let allowSafe = false;
+
+    if (e.behavior === BEH_PATROL) {
+      e.doorBreak = 0;
+      if (Math.hypot(e.patrolX - e.x, e.patrolZ - e.z) < 1.5 || e.stateTimer > 18) {
+        e.stateTimer = 0;
+        this.pickNewPatrolPoint(nearestPeer.x, nearestPeer.z);
+        e.repathTimer = 0;
+      }
+      goalX = e.patrolX;
+      goalZ = e.patrolZ;
+      speed = 1.25;
+    } else if (e.behavior === BEH_INVESTIGATE) {
+      e.doorBreak = 0;
+      goalX = e.investigateX;
+      goalZ = e.investigateZ;
+      speed = 1.95;
+      allowDoors = true;
+    } else if (e.behavior === BEH_CHASE) {
+      e.doorBreak = 0;
+      goalX = seenPeer ? seenPeer.x : e.hasLastKnown ? e.lastKnownX : nearestPeer.x;
+      goalZ = seenPeer ? seenPeer.z : e.hasLastKnown ? e.lastKnownZ : nearestPeer.z;
+      speed = seenPeer ? 2.75 : 2.35;
+      allowDoors = true;
+      allowSafe = seenPeer !== null && seenDist < 5.5;
+    }
+
+    const goalGx = worldToCell(goalX);
+    const goalGz = worldToCell(goalZ);
+    const startGx = worldToCell(e.x);
+    const startGz = worldToCell(e.z);
+    if (e.path.length === 0 || goalGx !== e.pathGoalGx || goalGz !== e.pathGoalGz || e.repathTimer <= 0) {
+      e.repathTimer = e.behavior === BEH_CHASE ? 0.55 : e.behavior === BEH_INVESTIGATE ? 0.95 : 1.45;
+      e.pathGoalGx = goalGx;
+      e.pathGoalGz = goalGz;
+      this.computeAStarPath(startGx, startGz, goalGx, goalGz, allowDoors, allowSafe);
+    }
+
+    while (e.path.length > 0) {
+      const wp = e.path[0];
+      const wx = (wp.gx + 0.5) * CELL_SIZE;
+      const wz = (wp.gz + 0.5) * CELL_SIZE;
+      if (Math.hypot(wx - e.x, wz - e.z) < 0.85) e.path.shift();
+      else break;
+    }
+
+    const tx = e.path.length > 0 ? (e.path[0].gx + 0.5) * CELL_SIZE : goalX;
+    const tz = e.path.length > 0 ? (e.path[0].gz + 0.5) * CELL_SIZE : goalZ;
+    const vx = tx - e.x;
+    const vz = tz - e.z;
+    const vLen = Math.hypot(vx, vz);
+    if (vLen > 0.05) {
+      const dirX = vx / vLen;
+      const dirZ = vz / vLen;
+      e.yaw = rotateToward(e.yaw, Math.atan2(dirX, dirZ), dt * (e.behavior === BEH_CHASE ? 9.5 : 5.2));
+      const nx = e.x + dirX * speed * dt;
+      const nz = e.z + dirZ * speed * dt;
+      const movedX = this.canEntityMoveTo(nx, e.z);
+      const movedZ = this.canEntityMoveTo(e.x, nz);
+      if (movedX) e.x = nx;
+      if (movedZ) e.z = nz;
+
+      if (allowDoors && (!movedX || !movedZ || Math.hypot(tx - e.x, tz - e.z) < 1.85)) {
+        const door = this.getClosedDoorAtMid(e.x + dirX * 0.65, e.z + dirZ * 0.65, 1.55);
+        if (door) {
+          const dLen = Math.max(0.001, Math.hypot(door.mx - e.x, door.mz - e.z));
+          const dot = ((door.mx - e.x) / dLen) * dirX + ((door.mz - e.z) / dLen) * dirZ;
+          if (dot > 0.25) {
+            e.breakResumeBehavior = e.behavior;
+            e.behavior = BEH_BREAK_DOOR;
+            e.targetDoorId = door.id;
+            e.doorHitCooldown = 0.35;
+            e.doorBreak = 0;
+            e.stateTimer = 0;
+            e.speed = 0;
+            return;
+          }
+        }
+      }
+
+      e.stuckTimer += dt;
+      if (e.stuckTimer > 0.65) {
+        const moved = Math.hypot(e.x - e.lastCheckX, e.z - e.lastCheckZ);
+        e.lastCheckX = e.x;
+        e.lastCheckZ = e.z;
+        e.stuckTimer = 0;
+        if (moved < 0.25) {
+          if (e.behavior === BEH_PATROL) this.pickNewPatrolPoint(nearestPeer.x, nearestPeer.z);
+          e.repathTimer = 0;
+        }
+      }
+    }
+
+    e.speed = Math.hypot(e.x - prevX, e.z - prevZ) / Math.max(0.01, dt);
+
+    // Captura de jugador
+    if (e.behavior === BEH_CHASE && e.attackCooldown <= 0) {
+      for (const p of peers) {
+        if (p.floor !== e.floor) continue;
+        const flashlight = (p.flags & FLAG_FLASHLIGHT) !== 0;
+        if (p.hidden && !flashlight) continue;
+        if (Math.hypot(p.x - e.x, p.z - e.z) < 1.25) {
+          e.attackCooldown = 3.5;
+          e.stateTimer = 0;
+          this.broadcast({
+            type: "entity_event",
+            kind: "player_caught",
+            levelId: e.levelId,
+            targetUserId: p.userId,
+            x: p.x,
+            z: p.z,
+          });
+          this.resetEntityAround(p.x, p.z);
+          break;
+        }
+      }
+    }
+  }
+
+  private handleNavGrid(msg: Record<string, unknown>) {
+    const levelId = Math.trunc(clampNum(msg.levelId, this.roomLevelId, 0, 99));
+    const floor = Math.trunc(clampNum(msg.floor, 0, -4, 4));
+    const cx = Math.trunc(clampNum(msg.cx, 0, -5000, 5000));
+    const cz = Math.trunc(clampNum(msg.cz, 0, -5000, 5000));
+    const bitsB64 = typeof msg.bits === "string" ? msg.bits : "";
+    if (bitsB64.length < 300 || bitsB64.length > 420 || !BASE64_RE.test(bitsB64)) return;
+
+    const raw = base64UrlDecode(bitsB64.replace(/\+/g, "-").replace(/\//g, "_"));
+    if (raw.length !== CHUNK_SIZE * CHUNK_SIZE) return;
+
+    const key = this.navKey(levelId, floor, cx, cz);
+    if (!this.navChunks.has(key) && this.navChunks.size >= MAX_NAV_CHUNKS) {
+      const oldestKey = this.navChunks.keys().next().value;
+      if (oldestKey) this.navChunks.delete(oldestKey);
+    }
+    // Actualizar grid (si force=true o aún no existe) para reflejar muros construidos por jugadores
+    if (!this.navChunks.has(key) || msg.force === true) {
+      this.navChunks.set(key, raw);
+    }
+
+    if (Array.isArray(msg.doors)) {
+      const limit = Math.min(32, msg.doors.length);
+      for (let i = 0; i < limit; i++) {
+        const d = msg.doors[i] as Record<string, unknown> | null;
+        if (!d) continue;
+        const id = sanitizeId(d.id, 64);
+        if (!id) continue;
+        const mx = Number(d.mx);
+        const mz = Number(d.mz);
+        if (!Number.isFinite(mx) || !Number.isFinite(mz)) continue;
+        const existing = this.doors.get(id);
+        if (!existing) {
+          this.doors.set(id, {
+            id,
+            levelId,
+            floor,
+            mx,
+            mz,
+            open: Boolean(d.open),
+            breakHitsLeft: 3,
+          });
+        }
+      }
+    }
+  }
 
   private async ensureRadioSalt(): Promise<string> {
     if (this.radioSalt) return this.radioSalt;
@@ -1324,6 +2445,7 @@ export class SectorRoom {
         userId: meta.userId,
         displayName: meta.displayName,
         levelId: meta.levelId,
+        floor: meta.floor,
         x: meta.x,
         z: meta.z,
         radioEnabled: meta.radioEnabled,
@@ -1344,8 +2466,16 @@ export class SectorRoom {
           userId: att.userId,
           displayName: typeof att.displayName === "string" ? att.displayName : fallbackName,
           levelId: Number.isFinite(Number(att.levelId)) ? Number(att.levelId) : levelId,
+          floor: Number.isFinite(Number(att.floor)) ? Number(att.floor) : 0,
           x: Number.isFinite(Number(att.x)) ? Number(att.x) : 0,
+          y: 0,
           z: Number.isFinite(Number(att.z)) ? Number(att.z) : 0,
+          yaw: 0,
+          flags: 0,
+          hidden: false,
+          inDark: false,
+          creative: false,
+          lastNoiseMs: 0,
           radioEnabled: Boolean(att.radioEnabled),
           band: att.band === "PRIVATE" ? "PRIVATE" : "OPEN",
           channelKey: typeof att.channelKey === "string" ? att.channelKey : "",
@@ -1364,8 +2494,16 @@ export class SectorRoom {
       userId: fallbackId,
       displayName: fallbackName,
       levelId,
+      floor: 0,
       x: 0,
+      y: 0,
       z: 0,
+      yaw: 0,
+      flags: 0,
+      hidden: false,
+      inDark: false,
+      creative: false,
+      lastNoiseMs: 0,
       radioEnabled: false,
       band: "OPEN",
       channelKey: "",
@@ -1398,7 +2536,7 @@ export class SectorRoom {
     const levelParam = Number(url.searchParams.get("level") ?? 0);
     const initialLevel = Number.isFinite(levelParam) ? levelParam : 0;
 
-    // Inicializar salt persistente antes de recibir mensajes de sintonía
+    await this.ensureHydrated(initialLevel);
     const defaultChannelKey = await this.computeChannelKey("OPEN", "92.5");
 
     const pair = new WebSocketPair();
@@ -1411,11 +2549,13 @@ export class SectorRoom {
     }
     this.sessions.set(server, meta);
     this.persistAttachment(server, meta);
+    this.startTickLoop();
 
-    // Enviar estado actual de compañeros y entidad local del nivel (sin channelKey ni PIN)
+    // Enviar snapshot autoritativo completo al conectarse (compañeros, entidad, tizas, bengalas, latas, humo, puertas)
     server.send(
       JSON.stringify({
         type: "sector_welcome",
+        serverAuth: true,
         peers: Array.from(this.sessions.values())
           .filter((p) => p.userId !== userId)
           .map((p) => ({
@@ -1423,7 +2563,18 @@ export class SectorRoom {
             displayName: p.displayName,
             pose: p.lastPose ? stripRadioTxFlag(p.lastPose) : undefined,
           })),
-        entity: this.entityState,
+        entity: this.formatEntityPayload(),
+        chalkMarks: this.chalkMarks.map((m) => ({
+          eventKind: "chalk",
+          ...m,
+        })),
+        activeFlares: this.activeFlares,
+        activeCans: this.activeCans,
+        activeSmoke: this.activeSmoke,
+        doors: Array.from(this.doors.values())
+          .filter((d) => d.open)
+          .slice(0, 120)
+          .map((d) => ({ doorId: d.id, levelId: d.levelId, isOpen: d.open })),
       })
     );
     this.broadcast({ type: "peer_joined", userId, displayName }, server);
@@ -1431,7 +2582,7 @@ export class SectorRoom {
     server.addEventListener("message", (event) => {
       try {
         const raw = String(event.data);
-        if (raw.length > MAX_VOICE_RAW_LEN) return;
+        if (raw.length > MAX_WS_RAW_LEN) return;
         const msg = JSON.parse(raw) as Record<string, unknown>;
         const msgType = String(msg.type ?? "");
         if (msgType === "ping") {
@@ -1443,26 +2594,62 @@ export class SectorRoom {
         } else if (msgType === "pose") {
           const safePose = stripRadioTxFlag(msg);
           const lx = Number(msg.x);
+          const ly = Number(msg.y);
           const lz = Number(msg.z);
+          const yaw = Number(msg.yaw);
           const lvl = Number(msg.levelId);
+          const flr = Number(msg.floor);
+          const flg = Number(msg.flags);
           if (Number.isFinite(lx)) meta.x = lx;
+          if (Number.isFinite(ly)) meta.y = ly;
           if (Number.isFinite(lz)) meta.z = lz;
+          if (Number.isFinite(yaw)) meta.yaw = yaw;
           if (Number.isFinite(lvl)) meta.levelId = lvl;
+          if (Number.isFinite(flr)) meta.floor = flr;
+          if (Number.isFinite(flg)) meta.flags = Math.trunc(flg);
+          meta.hidden = Boolean(msg.hidden);
+          meta.inDark = Boolean(msg.inDark);
+          meta.creative = Boolean(msg.creative);
           meta.lastPose = safePose;
           this.broadcast({ ...safePose, userId, displayName }, server);
+        } else if (msgType === "nav_grid") {
+          this.handleNavGrid(msg);
+        } else if (msgType === "noise") {
+          const now = Date.now();
+          if (now - meta.lastNoiseMs >= 220) {
+            meta.lastNoiseMs = now;
+            const nx = clampNum(msg.x, meta.x, -100000, 100000);
+            const nz = clampNum(msg.z, meta.z, -100000, 100000);
+            const r = clampNum(msg.radius, 12, 1, 28);
+            this.emitNoise(nx, nz, r);
+          }
         } else if (msgType === "entity_state") {
-          this.entityState = msg;
-          this.broadcast({ ...msg, from: userId }, server);
+          // Modo autoritativo en servidor: el servidor ignora estados de entidad enviados por clientes
+          return;
         } else if (msgType === "radio_activity") {
           this.handleRadioActivity(server, meta, msg);
-        } else if (msgType === "voice_event") {
-          this.broadcast({ ...msg, userId, displayName }, server);
+        } else if (msgType === "voice_event" || msgType === "world_event") {
+          this.handleWorldEvent(server, meta, msg);
         } else if (msgType === "voice_frame") {
           this.handleVoiceFrame(server, meta, msg);
+        } else if (msgType === "door_state") {
+          const doorId = sanitizeId(msg.doorId, 64);
+          const lvlId = Math.trunc(clampNum(msg.levelId, meta.levelId, 0, 99));
+          const isOpen = Boolean(msg.isOpen);
+          if (doorId) {
+            const existing = this.doors.get(doorId);
+            if (existing) {
+              existing.open = isOpen;
+              existing.breakHitsLeft = isOpen ? 0 : 3;
+              this.state.waitUntil(this.persistDoorToD1(lvlId, existing.mx, existing.mz, doorId, isOpen));
+            } else {
+              this.state.waitUntil(this.persistDoorToD1(lvlId, meta.x, meta.z, doorId, isOpen));
+            }
+            this.broadcast({ ...msg, doorId, levelId: lvlId, isOpen, userId, displayName }, server);
+          }
         } else if (
           msgType === "structure_placed" ||
           msgType === "structure_removed" ||
-          msgType === "door_state" ||
           msgType === "container_looted"
         ) {
           this.broadcast({ ...msg, userId, displayName }, server);
@@ -1476,11 +2663,128 @@ export class SectorRoom {
       this.sessions.delete(server);
       this.clearPairStatesFor(userId);
       this.broadcast({ type: "peer_left", userId }, server);
+      if (this.sessions.size === 0) {
+        this.stopTickLoop();
+      }
     };
     server.addEventListener("close", cleanup);
     server.addEventListener("error", cleanup);
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private handleWorldEvent(senderWs: WebSocket, sender: PeerMeta, msg: Record<string, unknown>) {
+    const kind = String(msg.eventKind ?? "");
+    const lvlId = Math.trunc(clampNum(msg.levelId, sender.levelId, 0, 99));
+
+    if (kind === "flare") {
+      const fl: ActiveFlare = {
+        id: `fl_${Date.now()}_${this.eventSeq++}`,
+        levelId: lvlId,
+        x: clampNum(msg.x, sender.x, -100000, 100000),
+        y: clampNum(msg.y, 1.2, 0.05, 8),
+        z: clampNum(msg.z, sender.z, -100000, 100000),
+        vx: clampNum(msg.vx, 0, -25, 25),
+        vy: clampNum(msg.vy, 2, -20, 20),
+        vz: clampNum(msg.vz, 0, -25, 25),
+        lifeLeft: clampNum(msg.life, 28, 1, 35),
+        grounded: false,
+      };
+      if (this.activeFlares.length >= MAX_ACTIVE_FLARES) this.activeFlares.shift();
+      this.activeFlares.push(fl);
+      this.broadcast({ ...msg, eventKind: "flare", id: fl.id, levelId: lvlId, userId: sender.userId, displayName: sender.displayName }, senderWs);
+      return;
+    }
+
+    if (kind === "can") {
+      const c: ActiveCan = {
+        id: `cn_${Date.now()}_${this.eventSeq++}`,
+        levelId: lvlId,
+        x: clampNum(msg.x, sender.x, -100000, 100000),
+        y: clampNum(msg.y, 1.2, 0.05, 8),
+        z: clampNum(msg.z, sender.z, -100000, 100000),
+        vx: clampNum(msg.vx, 0, -25, 25),
+        vy: clampNum(msg.vy, 2.5, -20, 20),
+        vz: clampNum(msg.vz, 0, -25, 25),
+        lifeLeft: 18,
+        bounced: false,
+      };
+      if (this.activeCans.length >= MAX_ACTIVE_CANS) this.activeCans.shift();
+      this.activeCans.push(c);
+      this.broadcast({ ...msg, eventKind: "can", id: c.id, levelId: lvlId, userId: sender.userId, displayName: sender.displayName }, senderWs);
+      return;
+    }
+
+    if (kind === "smoke") {
+      const ox = clampNum(msg.ox, sender.x, -100000, 100000);
+      const oy = clampNum(msg.oy, 1.0, 0.2, 8);
+      const oz = clampNum(msg.oz, sender.z, -100000, 100000);
+      const fx = clampNum(msg.fx, 0, -1.5, 1.5);
+      const fz = clampNum(msg.fz, -1, -1.5, 1.5);
+      for (let i = 0; i <= 3; i++) {
+        const d = i * 0.85;
+        if (this.activeSmoke.length >= MAX_ACTIVE_SMOKE) this.activeSmoke.shift();
+        this.activeSmoke.push({
+          id: `sm_${Date.now()}_${this.eventSeq++}`,
+          levelId: lvlId,
+          x: ox + fx * d,
+          y: Math.max(0.45, oy - 0.08 * i + (i % 2) * 0.16),
+          z: oz + fz * d,
+          radius: 0.75,
+          maxRadius: 3.1,
+          lifeLeft: 6.5,
+          maxLife: 6.5,
+        });
+      }
+      // Validación autoritativa de ceguera en el servidor
+      const hitDist = Math.hypot(this.entity.x - (ox + fx * 2.4), this.entity.z - (oz + fz * 2.4));
+      const senderDist = Math.hypot(this.entity.x - sender.x, this.entity.z - sender.z);
+      const blindedByServer = hitDist < 7.2 || senderDist < 6.0;
+      if (blindedByServer) {
+        this.blindEntity(5.5);
+        this.broadcast({ type: "entity_event", kind: "blinded", levelId: lvlId, durationSec: 5.5 });
+      }
+      this.broadcast(
+        { ...msg, eventKind: "smoke", levelId: lvlId, blind: blindedByServer, userId: sender.userId, displayName: sender.displayName },
+        senderWs
+      );
+      return;
+    }
+
+    if (kind === "chalk") {
+      const id = sanitizeId(msg.id, 64) || `chk_${Date.now()}_${this.eventSeq++}`;
+      const mark: ChalkMarkRecord = {
+        id,
+        levelId: lvlId,
+        x: clampNum(msg.x, sender.x, -100000, 100000),
+        y: clampNum(msg.y, 0.04, 0, 5),
+        z: clampNum(msg.z, sender.z, -100000, 100000),
+        yaw: clampNum(msg.yaw, 0, -Math.PI * 4, Math.PI * 4),
+        onWall: Boolean(msg.onWall),
+        authorId: sender.userId,
+        createdAt: Date.now(),
+      };
+      if (!this.chalkMarks.some((m) => m.id === id)) {
+        this.chalkMarks.push(mark);
+        if (this.chalkMarks.length > MAX_CHALK_MARKS) this.chalkMarks.shift();
+        this.state.waitUntil(this.persistChalkToD1(mark));
+      }
+      this.broadcast({ eventKind: "chalk", ...mark, userId: sender.userId, displayName: sender.displayName }, senderWs);
+      return;
+    }
+
+    if (kind === "blind") {
+      // Comprobar distancia real antes de permitir ceguera manual
+      const senderDist = Math.hypot(this.entity.x - sender.x, this.entity.z - sender.z);
+      if (senderDist < 9.5) {
+        const dur = clampNum(msg.dur, 5.5, 0.5, 8);
+        this.blindEntity(dur);
+        this.broadcast({ type: "entity_event", kind: "blinded", levelId: lvlId, durationSec: dur });
+      }
+      return;
+    }
+
+    this.broadcast({ ...msg, userId: sender.userId, displayName: sender.displayName }, senderWs);
   }
 
   private async handleRadioTune(ws: WebSocket, meta: PeerMeta, msg: Record<string, unknown>) {
@@ -1635,10 +2939,15 @@ export class SectorRoom {
     sender.x = x;
     sender.z = z;
 
-    // TODO: Validar hasRadioItem contra el inventario autoritativo de D1 cuando SectorRoom cargue inventario por sesión.
     const isRadioTx = Boolean(msg.isRadio) && sender.radioEnabled && sender.channelKey.length > 0;
     const inAnomaly = Boolean(msg.inAnomaly);
     const normalizedSeq = ((Math.trunc(seq) % 65536) + 65536) % 65536;
+
+    // La voz también atrae a la entidad en el servidor
+    if (Date.now() - sender.lastNoiseMs >= 650) {
+      sender.lastNoiseMs = Date.now();
+      this.emitNoise(x, z, isRadioTx ? 12 : 15);
+    }
 
     for (const [rxWs, rxMeta] of this.sessions.entries()) {
       // Sin loopback hacia el propio emisor
@@ -1664,8 +2973,6 @@ export class SectorRoom {
         rxMeta.channelKey === sender.channelKey;
 
       if (inProximity) {
-        // Prioridad proximidad: UN solo frame PROXIMITY (sin segundo frame RADIO)
-        // No se envía channel, band, freq, pin ni channelKey.
         const out = JSON.stringify({
           type: "voice_frame",
           userId: sender.userId,
@@ -1689,7 +2996,6 @@ export class SectorRoom {
           this.sessions.delete(rxWs);
         }
       } else if (isRadioTx) {
-        // Alcance por nivel en SectorRoom; solo reenviar RADIO si coinciden radioEnabled y channelKey
         if (sameFreq && sameLevel) {
           const out = JSON.stringify({
             type: "voice_frame",

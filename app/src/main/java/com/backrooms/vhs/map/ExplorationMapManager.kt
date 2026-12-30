@@ -199,12 +199,20 @@ class ExplorationMapManager(private val context: Context) {
     }
 
     fun addChalkMark(level: LevelType, mark: ChalkMark) {
-        chalkMarksByLevel[level]?.add(mark)
+        val list = chalkMarksByLevel[level] ?: return
+        synchronized(list) {
+            if (list.any { it.id == mark.id }) return
+            list.add(mark)
+        }
         val gx = Chunk.worldToCellCoord(mark.x)
         val gz = Chunk.worldToCellCoord(mark.z)
-        markersByLevel[level]?.add(
-            MapMarker(mark.id, level, gx, gz, MarkerKind.NOTE, "TIZA", false)
-        )
+        markersByLevel[level]?.let { mList ->
+            synchronized(mList) {
+                if (mList.none { it.id == mark.id }) {
+                    mList.add(MapMarker(mark.id, level, gx, gz, MarkerKind.NOTE, "TIZA", false))
+                }
+            }
+        }
         mapVersion++
         saveDirty = true
     }

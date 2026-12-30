@@ -166,11 +166,12 @@ class ProceduralAudioEngine {
         var dripPhase = 0.0
         var dripFreq = 980.0
         var buzzTimer = 0.0f
+        var smoothedDuck = 1.0f
 
         while (running) {
             val active = enabled && !isPaused
-            val duckFactor = if (voiceDucking) 0.58f else 1.0f
-            val vol = (masterVolume * duckFactor).coerceIn(0f, 1f)
+            val duckTarget = if (voiceDucking) 0.28f else 1.0f
+            val baseVol = masterVolume.coerceIn(0f, 1f)
             val humFreq = baseHumFreq.toDouble()
             val stat = staticIntensity.coerceIn(0f, 1f)
             val prox = entityProximity.coerceIn(0f, 1f)
@@ -284,6 +285,9 @@ class ProceduralAudioEngine {
                     burstSamplesLeft--
                 }
 
+                val duckCoeff = if (duckTarget < smoothedDuck) 0.0028f else 0.0007f
+                smoothedDuck += (duckTarget - smoothedDuck) * duckCoeff
+                val vol = (baseVol * smoothedDuck).coerceIn(0f, 1f)
                 val mix = (ambientSample + drone + stepSample + burstSample) * vol
                 val clamped = mix.coerceIn(-0.95, 0.95)
                 buffer[i] = (clamped * 32767.0).toInt().toShort()

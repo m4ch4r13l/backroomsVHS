@@ -1,14 +1,18 @@
 package com.backrooms.vhs.audio
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -44,7 +48,8 @@ data class ActiveSpeakerInfo(
  */
 class ProximityVoiceManager(
     private val onSendVoiceFrame: (pcmBytes: ByteArray, isRadioTx: Boolean, sequence: Int, timestampMs: Long) -> Unit,
-    private val onLocalVoiceActivity: (isTalking: Boolean, isRadioTx: Boolean) -> Unit
+    private val onLocalVoiceActivity: (isTalking: Boolean, isRadioTx: Boolean) -> Unit,
+    private val context: Context? = null
 ) {
     companion object {
         const val SAMPLE_RATE = 16000
@@ -54,7 +59,7 @@ class ProximityVoiceManager(
         const val PROXIMITY_RADIUS = 24.0f
         const val PROXIMITY_HYSTERESIS_EXIT = 25.5f // +1.5 m hysteresis
         const val MAX_HEAR_DIST = PROXIMITY_RADIUS
-        private const val VAD_HANGOVER_FRAMES = 10 // ~300 ms hold after voice drops
+        private const val VAD_HANGOVER_FRAMES = 6 // ~180 ms hold after voice drops
         private const val DEDUP_RING_SIZE = 32
         private const val DEDUP_TIME_WINDOW_MS = 150L
         private const val DEDUP_COLLISION_MS = 120L
@@ -153,11 +158,12 @@ class ProximityVoiceManager(
     fun isPeerMuted(id: String): Boolean = mutedPeerIds.contains(id)
 
     // User-tunable microphone & voice playback settings (synced from SettingsOverlay / DataStore)
-    @Volatile var micSourceMode: Int = 0           // 0=MIC, 1=VOICE_RECOGNITION, 2=VOICE_COMMUNICATION
-    @Volatile var micGain: Float = 3.5f            // 1.0..8.0 software preamp
+    @Volatile var micSourceMode: Int = 2           // 0=MIC, 1=VOICE_RECOGNITION, 2=VOICE_COMMUNICATION
+    @Volatile var micGain: Float = 2.4f            // 1.0..8.0 software preamp
     @Volatile var voicePlaybackGain: Float = 2.8f  // 1.0..6.0 playback boost
-    @Volatile var micVadThreshold: Float = 0.008f  // 0.002..0.04 RMS gate
+    @Volatile var micVadThreshold: Float = 0.014f  // 0.002..0.04 RMS gate
     @Volatile var micAlwaysTransmit: Boolean = false
+    @Volatile var micEchoCancel: Boolean = true
 
     // Live mic test / settings level meter state
     @Volatile var micTestActive: Boolean = false
@@ -180,6 +186,13 @@ class ProximityVoiceManager(
     private var agc: AutomaticGainControl? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private var echoCanceler: AcousticEchoCanceler? = null
+
+    private val audioModeLock = Any()
+    private val audioManager: AudioManager? =
+        context?.applicationContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var commModeApplied = false
+    private var savedAudioMode = AudioManager.MODE_NORMAL
+    private var savedSpeakerphoneOn = false
 
     private class DedupEntry(
         var seq: Int = -1,
@@ -311,6 +324,66 @@ class ProximityVoiceManager(
             audioRecord?.release()
         } catch (_: Throwable) {}
         audioRecord = null
+        updateCommunicationAudioMode(false)
+    }
+
+    private fun hasExternalAudioOutput(am: AudioManager): Boolean {
+        return try {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
+                when (dev.type) {
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_USB_HEADSET,
+                    AudioDeviceInfo.TYPE_USB_DEVICE,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> true
+                    else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        (dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET || dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+                }
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun updateCommunicationAudioMode(active: Boolean) {
+        val am = audioManager ?: return
+        synchronized(audioModeLock) {
+            if (active == commModeApplied) return
+            try {
+                if (active) {
+                    savedAudioMode = am.mode
+                    savedSpeakerphoneOn = am.isSpeakerphoneOn
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    if (!hasExternalAudioOutput(am)) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            val speaker = am.availableCommunicationDevices.firstOrNull {
+                                it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                            }
+                            if (speaker != null) am.setCommunicationDevice(speaker)
+                        } else {
+                            am.isSpeakerphoneOn = true
+                        }
+                    }
+                    commModeApplied = true
+                } else {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        am.clearCommunicationDevice()
+                    } else {
+                        am.isSpeakerphoneOn = savedSpeakerphoneOn
+                    }
+                    am.mode = if (savedAudioMode == AudioManager.MODE_IN_COMMUNICATION) {
+                        AudioManager.MODE_NORMAL
+                    } else {
+                        savedAudioMode
+                    }
+                    commModeApplied = false
+                }
+            } catch (_: Throwable) {
+                commModeApplied = false
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -478,23 +551,33 @@ class ProximityVoiceManager(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(FRAME_BYTES * 2)
 
-        // Order audio sources based on user setting (default: MIC for maximum natural loudness).
-        val sourceOrder = when (micSourceMode) {
-            1 -> intArrayOf(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                MediaRecorder.AudioSource.MIC,
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION
-            )
-            2 -> intArrayOf(
+        // With echo cancel enabled, prioritize VOICE_COMMUNICATION so Android's HAL AEC reference
+        // subtracts speaker audio (game SFX + remote players) before the mic frame reaches Kotlin.
+        val echoCancelOn = micEchoCancel
+        val sourceOrder = if (echoCancelOn) {
+            intArrayOf(
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                MediaRecorder.AudioSource.MIC,
-                MediaRecorder.AudioSource.VOICE_RECOGNITION
-            )
-            else -> intArrayOf(
-                MediaRecorder.AudioSource.MIC,
                 MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                MediaRecorder.AudioSource.MIC
             )
+        } else {
+            when (micSourceMode) {
+                1 -> intArrayOf(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                )
+                2 -> intArrayOf(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION
+                )
+                else -> intArrayOf(
+                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                )
+            }
         }
         var recorder: AudioRecord? = null
         for (src in sourceOrder) {
@@ -522,7 +605,8 @@ class ProximityVoiceManager(
         val sessionId = activeRecorder.audioSessionId
         try {
             if (AutomaticGainControl.isAvailable()) {
-                agc = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+                // Disable AGC when echo cancellation is active so silence never pumps up game noise.
+                agc = AutomaticGainControl.create(sessionId)?.apply { enabled = !echoCancelOn }
             }
         } catch (_: Throwable) {}
         try {
@@ -532,14 +616,20 @@ class ProximityVoiceManager(
         } catch (_: Throwable) {}
         try {
             if (AcousticEchoCanceler.isAvailable()) {
-                echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+                echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply { enabled = echoCancelOn }
             }
         } catch (_: Throwable) {}
 
         val thread = Thread({
             val pcmBuf = ByteArray(FRAME_BYTES)
-            var hpPrevX = 0f
-            var hpPrevY = 0f
+            val filtered = FloatArray(FRAME_SAMPLES)
+            var hp1PrevX = 0f
+            var hp1PrevY = 0f
+            var hp2PrevX = 0f
+            var hp2PrevY = 0f
+            var lpPrevY = 0f
+            var noiseFloorRms = 0.004f
+            var gateGain = 0f
             try {
                 activeRecorder.startRecording()
                 var prevTalking = false
@@ -551,9 +641,11 @@ class ProximityVoiceManager(
                     val pttActive = radioPttHeld && hasRadioItem && radioEnabled
                     val testing = micTestActive
                     val wantCapture = pttActive || micEnabled || testing
+                    updateCommunicationAudioMode(wantCapture && micEchoCancel)
                     if (!wantCapture) {
                         vadHangover = 0
                         lastInputLevel = 0f
+                        gateGain = 0f
                         if (prevTalking) {
                             prevTalking = false
                             prevRadio = false
@@ -562,27 +654,85 @@ class ProximityVoiceManager(
                         continue
                     }
 
-                    val rawRms = computeRmsNormalized(pcmBuf, read)
+                    val sampleCount = read / 2
                     val curGain = micGain.coerceIn(1.0f, 8.0f)
-                    val boostedRms = (rawRms * curGain).coerceIn(0f, 1f)
+                    val useVoiceFilter = micEchoCancel
+                    var sumSq = 0.0
+                    // Voice-band filter: 2-stage cascaded HPF (~220 Hz, -12 dB/oct) kills 60/120 Hz lamp hum
+                    // & concrete rumble; gentle LPF (~3.8 kHz) trims VHS static hiss & water drips.
+                    for (idx in 0 until sampleCount) {
+                        val bi = idx * 2
+                        val lo = pcmBuf[bi].toInt() and 0xFF
+                        val hi = pcmBuf[bi + 1].toInt()
+                        val raw = ((hi shl 8) or lo).toShort() / 32768f
+                        val band = if (useVoiceFilter) {
+                            val hp1 = 0.92f * (hp1PrevY + raw - hp1PrevX)
+                            hp1PrevX = raw
+                            hp1PrevY = hp1
+                            val hp2 = 0.92f * (hp2PrevY + hp1 - hp2PrevX)
+                            hp2PrevX = hp1
+                            hp2PrevY = hp2
+                            val lp = lpPrevY + 0.56f * (hp2 - lpPrevY)
+                            lpPrevY = lp
+                            lp
+                        } else {
+                            val hp1 = 0.94f * (hp1PrevY + raw - hp1PrevX)
+                            hp1PrevX = raw
+                            hp1PrevY = hp1
+                            hp1
+                        }
+                        filtered[idx] = band
+                        sumSq += (band * band).toDouble()
+                    }
+                    val postFilterRms = if (sampleCount > 0) sqrt(sumSq / sampleCount).toFloat() else 0f
+                    val boostedRms = (postFilterRms * curGain).coerceIn(0f, 1f)
                     lastInputLevel = boostedRms
 
-                    // Apply high-pass (~95 Hz) + configurable software preamp + smooth soft-limiter
+                    // Adaptive noise floor tracking steady game ambient / speaker bleed
+                    val baseThreshold = micVadThreshold.coerceIn(0.002f, 0.04f)
+                    if (useVoiceFilter) {
+                        if (postFilterRms < noiseFloorRms) {
+                            noiseFloorRms = noiseFloorRms * 0.75f + postFilterRms * 0.25f
+                        } else if (postFilterRms < baseThreshold * 2.4f && vadHangover == 0) {
+                            noiseFloorRms = noiseFloorRms * 0.97f + postFilterRms * 0.03f
+                        }
+                    }
+                    val effectiveThreshold = if (useVoiceFilter) {
+                        maxOf(baseThreshold, (noiseFloorRms * 2.3f).coerceAtMost(0.038f))
+                    } else {
+                        baseThreshold
+                    }
+
+                    // Voice activity RMS gate evaluated on voice-band filtered signal
+                    val transmitting = when {
+                        pttActive -> true
+                        micAlwaysTransmit && micEnabled -> true
+                        micEnabled -> {
+                            if (postFilterRms >= effectiveThreshold) {
+                                vadHangover = VAD_HANGOVER_FRAMES
+                                true
+                            } else if (vadHangover > 0) {
+                                vadHangover--
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        else -> false
+                    }
+
+                    // Smooth noise-gate envelope silences steady game bleed between words without clicks
+                    val gateTarget = if (!useVoiceFilter || transmitting || pttActive || micAlwaysTransmit) 1f else 0f
                     val boosted = ByteArray(read)
-                    var i = 0
-                    while (i + 1 < read) {
-                        val lo = pcmBuf[i].toInt() and 0xFF
-                        val hi = pcmBuf[i + 1].toInt()
-                        val raw = ((hi shl 8) or lo).toShort() / 32768f
-                        val hp = 0.94f * (hpPrevY + raw - hpPrevX)
-                        hpPrevX = raw
-                        hpPrevY = hp
-                        val driven = hp * curGain
+                    for (idx in 0 until sampleCount) {
+                        val coeff = if (gateTarget > gateGain) 0.08f else 0.012f
+                        gateGain += (gateTarget - gateGain) * coeff
+                        val driven = filtered[idx] * curGain * gateGain
                         val limited = (driven / (1f + abs(driven) * 0.45f)).coerceIn(-0.98f, 0.98f)
                         val s = (limited * 32767f).toInt().toShort().toInt()
-                        boosted[i] = (s and 0xFF).toByte()
-                        boosted[i + 1] = ((s ushr 8) and 0xFF).toByte()
-                        i += 2
+                        val bi = idx * 2
+                        boosted[bi] = (s and 0xFF).toByte()
+                        boosted[bi + 1] = ((s ushr 8) and 0xFF).toByte()
                     }
 
                     // Self-monitor loopback while testing inside Ajustes
@@ -597,25 +747,6 @@ class ProximityVoiceManager(
                             senderInAnomaly = false,
                             pcmBytes = boosted
                         )
-                    }
-
-                    // Voice activity RMS gate evaluated on raw signal with configurable sensitivity.
-                    val threshold = micVadThreshold.coerceIn(0.002f, 0.04f)
-                    val transmitting = when {
-                        pttActive -> true
-                        micAlwaysTransmit && micEnabled -> true
-                        micEnabled -> {
-                            if (rawRms >= threshold) {
-                                vadHangover = VAD_HANGOVER_FRAMES
-                                true
-                            } else if (vadHangover > 0) {
-                                vadHangover--
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        else -> false
                     }
 
                     if (pttActive != prevRadio) {
@@ -634,6 +765,7 @@ class ProximityVoiceManager(
                 }
             } catch (_: Throwable) {
             } finally {
+                updateCommunicationAudioMode(false)
                 onLocalVoiceActivity(false, false)
             }
         }, "BackroomsVoiceRec").apply { isDaemon = true }
@@ -652,7 +784,7 @@ class ProximityVoiceManager(
             AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )

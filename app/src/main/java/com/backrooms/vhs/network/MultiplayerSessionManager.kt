@@ -45,6 +45,7 @@ interface MultiplayerGameBridge {
     fun onRemotePlayerDamage(amount: Float, x: Float, z: Float)
     fun onHostClosing(reason: String)
     fun onVoiceNoiseAt(x: Float, z: Float, radius: Float)
+    fun onRemoteWorldEvent(eventKind: String, levelId: Int, payloadJson: String) {}
     fun onToast(message: String)
 }
 
@@ -211,7 +212,8 @@ class MultiplayerSessionManager(
             if (talking && _uiState.value.role == NetworkRole.HOST) {
                 bridge.onVoiceNoiseAt(localX, localZ, if (isRadioTx) 12f else 15f)
             }
-        }
+        },
+        context = context.applicationContext
     ).apply {
         localPlayerId = this@MultiplayerSessionManager.localPlayerId
         radioEnabled = _uiState.value.radioEnabled
@@ -280,12 +282,14 @@ class MultiplayerSessionManager(
 
     fun applyMicSettings(settings: SavedSettings) {
         val sourceChanged = voiceManager.micSourceMode != settings.micSourceMode
+        val echoChanged = voiceManager.micEchoCancel != settings.micEchoCancel
         voiceManager.micSourceMode = settings.micSourceMode
         voiceManager.micGain = settings.micGain
         voiceManager.voicePlaybackGain = settings.voicePlaybackGain
         voiceManager.micVadThreshold = settings.micVadThreshold
         voiceManager.micAlwaysTransmit = settings.micAlwaysTransmit
-        if (sourceChanged) {
+        voiceManager.micEchoCancel = settings.micEchoCancel
+        if (sourceChanged || echoChanged) {
             voiceManager.restartCaptureForSettings(_uiState.value.hasMicPermission)
         }
     }
@@ -612,6 +616,13 @@ class MultiplayerSessionManager(
         localLevelId = level.id
         if (!isSessionActive) return
         val msg = TcpMessage.LevelChange(localPlayerId, level.id)
+        if (transport.role == NetworkRole.HOST) transport.broadcastTcp(msg)
+        else transport.sendTcpToHost(msg)
+    }
+
+    fun notifyWorldEvent(eventKind: String, level: LevelType, payloadJson: String) {
+        if (!isSessionActive) return
+        val msg = TcpMessage.WorldEvent(eventKind, level.id, payloadJson)
         if (transport.role == NetworkRole.HOST) transport.broadcastTcp(msg)
         else transport.sendTcpToHost(msg)
     }
@@ -1153,6 +1164,13 @@ class MultiplayerSessionManager(
                 if (transport.role == NetworkRole.HOST) {
                     val cid = senderId ?: message.playerId
                     relayHostRadioActivity(cid, message.isSpeakingOnRadio)
+                }
+            }
+
+            is TcpMessage.WorldEvent -> {
+                bridge.onRemoteWorldEvent(message.eventKind, message.levelId, message.payloadJson)
+                if (transport.role == NetworkRole.HOST) {
+                    transport.broadcastTcp(message, excludeClientId = senderId)
                 }
             }
 

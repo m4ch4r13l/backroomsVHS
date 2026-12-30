@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS chunk_deltas (
     level TEXT NOT NULL,
     chunk_x INTEGER NOT NULL,
     chunk_z INTEGER NOT NULL,
-    data_json TEXT NOT NULL DEFAULT '{"structures":[],"doors":{},"lootedProps":[],"stickers":[]}',
+    data_json TEXT NOT NULL DEFAULT '{"structures":[],"doors":{},"lootedProps":[],"stickers":[],"chalkMarks":[]}',
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (level, chunk_x, chunk_z)
 );

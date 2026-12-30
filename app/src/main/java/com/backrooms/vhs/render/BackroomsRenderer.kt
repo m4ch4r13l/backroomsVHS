@@ -35,6 +35,7 @@ import com.backrooms.vhs.world.ZoneType
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.ConcurrentLinkedQueue
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.cos
@@ -112,6 +113,11 @@ interface GameRenderCallbacks {
     fun onStructurePlacedSync(record: com.backrooms.vhs.map.PlacedStructureRecord) {}
     fun onStructureRemovedSync(structureId: String, level: LevelType) {}
     fun onContainerLootedSync(containerId: String, level: LevelType) {}
+    fun onFlareThrownSync(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float) {}
+    fun onCanThrownSync(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float) {}
+    fun onExtinguisherUsedSync(ox: Float, oy: Float, oz: Float, fx: Float, fz: Float, blindEntity: Boolean) {}
+    fun onChalkPlacedSync(id: String, x: Float, y: Float, z: Float, yawRad: Float, onWall: Boolean) {}
+    fun onEntityBlindedSync(durationSec: Float) {}
     fun onInteractNpc(npc: com.backrooms.vhs.world.Level1Npc) {}
 }
 
@@ -231,6 +237,12 @@ class BackroomsRenderer(
     private val thrownFlares = ArrayList<ThrownFlare>(8)
     private val thrownCans = ArrayList<ThrownCan>(8)
     private val smokeClouds = ArrayList<SmokeCloud>(16)
+    private val pendingRemoteFlares = ConcurrentLinkedQueue<ThrownFlare>()
+    private val pendingRemoteCans = ConcurrentLinkedQueue<ThrownCan>()
+    private val pendingRemoteSmokeClouds = ConcurrentLinkedQueue<SmokeCloud>()
+    private val pendingServerDoorBangs = ConcurrentLinkedQueue<Pair<Float, Float>>()
+    @Volatile private var pendingServerCaught: Boolean = false
+    @Volatile private var pendingRemoteBlindSec: Float = 0f
     private val noiseEvents = ArrayList<NoiseEvent>(16)
     private val flareLamps = ArrayList<LampNode>(8)
     private class HandFlare(
@@ -284,6 +296,8 @@ class BackroomsRenderer(
     @Volatile var moveInputY = 0f
     @Volatile var pendingYawDelta = 0f
     @Volatile var pendingPitchDelta = 0f
+    @Volatile var externalLookRateX = 0f
+    @Volatile var externalLookRateY = 0f
     @Volatile var isHoldingDismantle = false
     @Volatile var isHoldingSprint = false
     @Volatile var isPaused = false
@@ -297,6 +311,7 @@ class BackroomsRenderer(
     @Volatile var radioTransmitting: Boolean = false
     @Volatile var radioReceiving: Boolean = false
     @Volatile var onMultiplayerTick: ((dt: Float, localState: PlayerVisualState, level: LevelType, inAnomaly: Boolean) -> List<PlayerVisualState>)? = null
+    @Volatile var onLocalNoiseSync: ((x: Float, z: Float, radius: Float) -> Unit)? = null
 
     fun emitNoiseEvent(x: Float, z: Float, radius: Float) {
         synchronized(noiseEvents) {
@@ -304,6 +319,67 @@ class BackroomsRenderer(
                 noiseEvents.add(NoiseEvent(x, z, radius, ttl = 0.8f))
             }
         }
+    }
+
+    fun spawnRemoteFlare(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float, grounded: Boolean = false) {
+        if (pendingRemoteFlares.size < 24) {
+            pendingRemoteFlares.add(ThrownFlare(x = x, y = y, z = z, vx = vx, vy = vy, vz = vz, lifeLeft = lifeLeft.coerceIn(0.5f, 35f), grounded = grounded))
+        }
+    }
+
+    fun spawnRemoteCan(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float = 8f, bounced: Boolean = false) {
+        if (pendingRemoteCans.size < 24) {
+            pendingRemoteCans.add(ThrownCan(x = x, y = y, z = z, vx = vx, vy = vy, vz = vz, bounced = bounced, lifeLeft = lifeLeft.coerceIn(0.5f, 20f)))
+        }
+    }
+
+    fun spawnRemoteSmokeCloud(x: Float, y: Float, z: Float, radius: Float, maxRadius: Float, lifeLeft: Float, maxLife: Float) {
+        if (pendingRemoteSmokeClouds.size < 36) {
+            pendingRemoteSmokeClouds.add(
+                SmokeCloud(
+                    x = x,
+                    y = y,
+                    z = z,
+                    radius = radius.coerceAtLeast(0.4f),
+                    maxRadius = maxRadius.coerceAtLeast(1.0f),
+                    lifeLeft = lifeLeft.coerceIn(0.3f, 10f),
+                    maxLife = maxLife.coerceAtLeast(1f)
+                )
+            )
+        }
+    }
+
+    fun spawnRemoteExtinguisher(ox: Float, oy: Float, oz: Float, fx: Float, fz: Float) {
+        for (i in 0..3) {
+            val d = i * 0.85f
+            if (pendingRemoteSmokeClouds.size < 36) {
+                pendingRemoteSmokeClouds.add(
+                    SmokeCloud(
+                        x = ox + fx * d,
+                        y = (oy - 0.08f * i + (i % 2) * 0.16f).coerceAtLeast(0.45f),
+                        z = oz + fz * d,
+                        radius = 0.75f,
+                        maxRadius = 3.1f,
+                        lifeLeft = 6.5f,
+                        maxLife = 6.5f
+                    )
+                )
+            }
+        }
+    }
+
+    fun triggerRemoteEntityBlind(durationSec: Float) {
+        pendingRemoteBlindSec = maxOf(pendingRemoteBlindSec, durationSec.coerceIn(0.5f, 8f))
+    }
+
+    fun triggerServerDoorBang(x: Float, z: Float) {
+        if (pendingServerDoorBangs.size < 8) {
+            pendingServerDoorBangs.add(x to z)
+        }
+    }
+
+    fun triggerServerPlayerCaught() {
+        pendingServerCaught = true
     }
 
     @Volatile var requestPlaceStructure: PropType? = null
@@ -873,8 +949,14 @@ class BackroomsRenderer(
                     )
                 }
                 val exDist = entity.distanceTo(player.x + fx * 2.4f, player.z + fz * 2.4f)
-                if (exDist < 7.2f || entity.distanceTo(player.x, player.z) < 6.0f) {
-                    entity.blind(5.5f)
+                val blindedNow = exDist < 7.2f || entity.distanceTo(player.x, player.z) < 6.0f
+                callbacks.onExtinguisherUsedSync(originX, originY, originZ, fx, fz, blindedNow)
+                if (blindedNow) {
+                    if (isEntityAuthoritative) {
+                        entity.blind(5.5f)
+                    } else {
+                        callbacks.onEntityBlindedSync(5.5f)
+                    }
                     callbacks.onToast("Entidad cegada — ¡corre!")
                 } else {
                     callbacks.onToast("Nube de extintor desplegada")
@@ -882,39 +964,56 @@ class BackroomsRenderer(
             }
 
             ItemType.FLARE -> {
+                val fx0 = player.x + fx * 0.55f
+                val fy0 = player.getEyeY() - 0.15f
+                val fz0 = player.z + fz * 0.55f
+                val vx0 = fx * 6.8f
+                val vy0 = 2.6f
+                val vz0 = fz * 6.8f
                 thrownFlares.add(
                     ThrownFlare(
-                        x = player.x + fx * 0.55f,
-                        y = player.getEyeY() - 0.15f,
-                        z = player.z + fz * 0.55f,
-                        vx = fx * 6.8f,
-                        vy = 2.6f,
-                        vz = fz * 6.8f,
+                        x = fx0,
+                        y = fy0,
+                        z = fz0,
+                        vx = vx0,
+                        vy = vy0,
+                        vz = vz0,
                         lifeLeft = 28f
                     )
                 )
+                callbacks.onFlareThrownSync(fx0, fy0, fz0, vx0, vy0, vz0, 28f)
                 audioEngine.triggerCraftSound()
                 callbacks.onToast("Bengala lanzada")
             }
 
             ItemType.EMPTY_CAN -> {
+                val cx0 = player.x + fx * 0.55f
+                val cy0 = player.getEyeY() - 0.15f
+                val cz0 = player.z + fz * 0.55f
+                val vx0 = fx * 8.6f
+                val vy0 = 2.8f
+                val vz0 = fz * 8.6f
                 thrownCans.add(
                     ThrownCan(
-                        x = player.x + fx * 0.55f,
-                        y = player.getEyeY() - 0.15f,
-                        z = player.z + fz * 0.55f,
-                        vx = fx * 8.6f,
-                        vy = 2.8f,
-                        vz = fz * 8.6f
+                        x = cx0,
+                        y = cy0,
+                        z = cz0,
+                        vx = vx0,
+                        vy = vy0,
+                        vz = vz0
                     )
                 )
+                callbacks.onCanThrownSync(cx0, cy0, cz0, vx0, vy0, vz0)
                 callbacks.onToast("Lata lanzada")
             }
 
             ItemType.CHALK -> {
                 val mx = player.x + fx * 1.1f
                 val mz = player.z + fz * 1.1f
-                chunkManager.placeChalkMark(mx, 0.04f, mz, player.yawRad, onWall = false)
+                val markId = chunkManager.placeChalkMark(mx, 0.04f, mz, player.yawRad, onWall = false)
+                if (markId != null) {
+                    callbacks.onChalkPlacedSync(markId, mx, 0.04f, mz, player.yawRad, false)
+                }
                 audioEngine.triggerDismantleSound()
                 callbacks.onToast("Marca de tiza añadida al mapa")
             }
@@ -924,7 +1023,8 @@ class BackroomsRenderer(
     }
 
     private fun updateGameplay(dt: Float) {
-        val dyaw = pendingYawDelta; val dpitch = pendingPitchDelta
+        val dyaw = pendingYawDelta + externalLookRateX * dt
+        val dpitch = pendingPitchDelta + externalLookRateY * dt
         pendingYawDelta = 0f; pendingPitchDelta = 0f
         if (dyaw != 0f || dpitch != 0f) player.rotate(dyaw, dpitch)
 
@@ -1026,6 +1126,7 @@ class BackroomsRenderer(
         if (stepNoise > 2.5f && stepNoiseTimer <= 0f) {
             stepNoiseTimer = if (player.isSprinting) 0.28f else 0.55f
             noiseEvents.add(NoiseEvent(player.x, player.z, stepNoise, ttl = 0.8f))
+            onLocalNoiseSync?.invoke(player.x, player.z, stepNoise)
         }
 
         // Update local & remote articulated player visual states and procedural animations
@@ -1108,6 +1209,7 @@ class BackroomsRenderer(
                 },
                 onDoorForcedOpen = { door ->
                     chunkManager.forceOpenDoor(door)
+                    callbacks.onDoorToggledSync(door.id, chunkManager.currentLevel, true)
                     audioEngine.triggerDoorSound()
                     player.vhsSpike = maxOf(player.vhsSpike, 0.42f)
                     callbacks.onToast("¡La entidad forzó una puerta!")
@@ -1467,6 +1569,52 @@ class BackroomsRenderer(
     }
 
     private fun updateTacticalEntities(dt: Float) {
+        while (true) {
+            val rf = pendingRemoteFlares.poll() ?: break
+            thrownFlares.add(rf)
+        }
+        while (true) {
+            val rc = pendingRemoteCans.poll() ?: break
+            thrownCans.add(rc)
+        }
+        while (true) {
+            val rs = pendingRemoteSmokeClouds.poll() ?: break
+            smokeClouds.add(rs)
+        }
+        while (true) {
+            val bang = pendingServerDoorBangs.poll() ?: break
+            val bd = kotlin.math.hypot(player.x - bang.first, player.z - bang.second)
+            val bangProx = ((18f - bd) / 18f).coerceIn(0.15f, 1f)
+            player.vhsSpike = maxOf(player.vhsSpike, 0.36f * bangProx)
+            audioEngine.triggerDamageSound()
+            entityAnimator.triggerAttackSwing()
+        }
+        if (pendingServerCaught) {
+            pendingServerCaught = false
+            if (!isCreativeMode) {
+                player.damageFlash = 1.0f
+                player.vhsSpike = 0.78f
+                audioEngine.triggerDamageSound()
+                val deathX = player.x
+                val deathZ = player.z
+                chunkManager.spawnDeathCrate(deathX, deathZ)
+                val (rx, rz) = chunkManager.findNearestCotOrSpawn(deathX, deathZ)
+                player.x = rx; player.z = rz; player.y = 0f; player.vy = 0f
+                player.isHiddenInLocker = false; player.isHidden = false
+                player.health = 80f
+                player.sanity = (player.sanity - 22f).coerceAtLeast(25f)
+                entityAnimator.triggerAttackSwing()
+                callbacks.onPlayerCaught(deathX, deathZ, chunkManager.currentLevel)
+            }
+        }
+        val rb = pendingRemoteBlindSec
+        if (rb > 0f) {
+            pendingRemoteBlindSec = 0f
+            if (isEntityAuthoritative) {
+                entity.blind(rb)
+            }
+        }
+
         var fi = thrownFlares.size - 1
         while (fi >= 0) {
             val fl = thrownFlares[fi]
@@ -1520,7 +1668,7 @@ class BackroomsRenderer(
             val s = smokeClouds[si]
             s.lifeLeft -= dt
             s.radius = (s.radius + dt * 1.4f).coerceAtMost(s.maxRadius)
-            if (entity.distanceTo(s.x, s.z) < s.radius + 0.6f) {
+            if (isEntityAuthoritative && entity.distanceTo(s.x, s.z) < s.radius + 0.6f) {
                 entity.blind(2.0f)
             }
             if (s.lifeLeft <= 0f) smokeClouds.removeAt(si)

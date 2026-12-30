@@ -305,7 +305,8 @@ fun ActiveGameHud(
     onTeleportToNearestStair: () -> Unit = {},
     onCyclePowerState: () -> Unit = {},
     onClaimNpcSupplies: () -> Unit = {},
-    onDismissNpcDialog: () -> Unit = {}
+    onDismissNpcDialog: () -> Unit = {},
+    onMouseCaptureRequest: () -> Unit = {}
 ) {
     val hud = uiState.hud
     val build = hud.build
@@ -362,6 +363,9 @@ fun ActiveGameHud(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        if (down.type == androidx.compose.ui.input.pointer.PointerType.Mouse) {
+                            onMouseCaptureRequest()
+                        }
                         val downTime = down.uptimeMillis
                         var lastPos = down.position
                         var moved = 0f
@@ -1068,7 +1072,7 @@ fun SettingsOverlay(
     onMinExitDistChanged: (Int) -> Unit,
     onCreativeModeChanged: (Boolean) -> Unit,
     onDebugRemotePlayerChanged: (Boolean) -> Unit,
-    onMicSettingsChanged: (Int, Float, Float, Float, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onMicSettingsChanged: (Int, Float, Float, Float, Boolean, Boolean) -> Unit = { _, _, _, _, _, _ -> },
     onMicPermissionResult: (Boolean) -> Unit = {},
     onStartMicTest: (Boolean) -> Unit = {},
     onStopMicTest: () -> Unit = {},
@@ -1313,8 +1317,49 @@ fun SettingsOverlay(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Cancelar eco y ruido del juego",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = VhsColors.PhosphorWhite
+                        )
+                        Text(
+                            text = if (uiState.settings.micEchoCancel) {
+                                "AEC por hardware + filtro de voz activo"
+                            } else {
+                                "Desactivado (usar solo con audífonos)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (uiState.settings.micEchoCancel) VhsColors.GlitchMint else VhsColors.AmberWarn
+                        )
+                    }
+                    Switch(
+                        checked = uiState.settings.micEchoCancel,
+                        onCheckedChange = {
+                            onMicSettingsChanged(
+                                uiState.settings.micSourceMode,
+                                uiState.settings.micGain,
+                                uiState.settings.voicePlaybackGain,
+                                uiState.settings.micVadThreshold,
+                                uiState.settings.micAlwaysTransmit,
+                                it
+                            )
+                        },
+                        modifier = Modifier.testTag("mic_echo_cancel_toggle")
+                    )
+                }
+
                 Text(
-                    text = "Modo de entrada:",
+                    text = if (uiState.settings.micEchoCancel) {
+                        "Modo de entrada (forzado a VOZ con cancelación activa):"
+                    } else {
+                        "Modo de entrada:"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = VhsColors.MutedText
                 )
@@ -1324,7 +1369,11 @@ fun SettingsOverlay(
                 ) {
                     val modes = listOf(0 to "MIC", 1 to "RECON.", 2 to "VOZ")
                     modes.forEach { (modeId, label) ->
-                        val selected = uiState.settings.micSourceMode == modeId
+                        val selected = if (uiState.settings.micEchoCancel) {
+                            modeId == 2
+                        } else {
+                            uiState.settings.micSourceMode == modeId
+                        }
                         OutlinedButton(
                             onClick = {
                                 onMicSettingsChanged(
@@ -1332,9 +1381,11 @@ fun SettingsOverlay(
                                     uiState.settings.micGain,
                                     uiState.settings.voicePlaybackGain,
                                     uiState.settings.micVadThreshold,
-                                    uiState.settings.micAlwaysTransmit
+                                    uiState.settings.micAlwaysTransmit,
+                                    uiState.settings.micEchoCancel
                                 )
                             },
+                            enabled = !uiState.settings.micEchoCancel,
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = if (selected) VhsColors.GlitchMint.copy(alpha = 0.22f) else Color.Transparent,
@@ -1365,7 +1416,8 @@ fun SettingsOverlay(
                                 it,
                                 uiState.settings.voicePlaybackGain,
                                 uiState.settings.micVadThreshold,
-                                uiState.settings.micAlwaysTransmit
+                                uiState.settings.micAlwaysTransmit,
+                                uiState.settings.micEchoCancel
                             )
                         },
                         colors = SliderDefaults.colors(
@@ -1391,7 +1443,8 @@ fun SettingsOverlay(
                                 uiState.settings.micGain,
                                 it,
                                 uiState.settings.micVadThreshold,
-                                uiState.settings.micAlwaysTransmit
+                                uiState.settings.micAlwaysTransmit,
+                                uiState.settings.micEchoCancel
                             )
                         },
                         colors = SliderDefaults.colors(
@@ -1422,7 +1475,8 @@ fun SettingsOverlay(
                                 uiState.settings.micGain,
                                 uiState.settings.voicePlaybackGain,
                                 it,
-                                uiState.settings.micAlwaysTransmit
+                                uiState.settings.micAlwaysTransmit,
+                                uiState.settings.micEchoCancel
                             )
                         },
                         colors = SliderDefaults.colors(
@@ -1451,7 +1505,8 @@ fun SettingsOverlay(
                                 uiState.settings.micGain,
                                 uiState.settings.voicePlaybackGain,
                                 uiState.settings.micVadThreshold,
-                                it
+                                it,
+                                uiState.settings.micEchoCancel
                             )
                         },
                         modifier = Modifier.testTag("mic_always_tx_toggle")
@@ -1517,7 +1572,7 @@ fun SettingsOverlay(
                             .testTag("mic_loopback_btn")
                     ) {
                         Text(
-                            text = if (micLoopback) "ECO: SÍ" else "ECO: NO",
+                            text = if (micLoopback) "OÍRME: SÍ" else "OÍRME: NO",
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1
                         )
@@ -1596,6 +1651,37 @@ fun SettingsOverlay(
                         )
                     }
                 }
+            }
+
+            // Guía de controles externos (auto-detectados)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(VhsColors.BgVoid.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                    .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "CONTROLES EXTERNOS (AUTO-DETECTADOS)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = VhsColors.MustardYellow
+                )
+                Text(
+                    text = "TECLADO: WASD/Flechas mover · Shift correr · Espacio saltar · C/Ctrl sigilo · E interactuar · Q desmontar · F linterna · 1–5 equipo · R radio/rotar · Z/X/G construir · I/Tab mochila · K fabricar · M mapa · V mic · T PTT · Esc pausa",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VhsColors.PhosphorWhite
+                )
+                Text(
+                    text = "MOUSE: Mover cámara (clic captura puntero, Esc libera) · Rueda cambiar equipo/rotar · Izq interactuar/desmontar · Der linterna/cancelar · Medio snap",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VhsColors.MutedText
+                )
+                Text(
+                    text = "GAMEPAD: L-Stick mover · R-Stick cámara · A saltar/colocar · B sigilo/cancelar · X interactuar · Y linterna · L1/R1 equipo/rotar · L2 desmontar · R2 PTT/colocar · L3 correr · R3 mic/snap · D-Pad inv/mapa/equipo · Select mapa · Start pausa",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VhsColors.MutedText
+                )
             }
 
             Row(
