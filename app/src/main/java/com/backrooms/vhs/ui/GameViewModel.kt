@@ -509,7 +509,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             multiplayer.uiState.collect { mp ->
                 renderer.radioTransmitting = mp.radioPttHeld && mp.localSpeaking
                 renderer.radioReceiving = mp.activeSpeakers.any { it.isRadio }
-                audioEngine.voiceDucking = mp.activeSpeakers.isNotEmpty() || mp.localSpeaking || mp.radioPttHeld
+                audioEngine.voiceDucking = mp.radioPttHeld || mp.activeSpeakers.any { it.isRadio }
                 _uiState.update { it.copy(multiplayer = mp) }
             }
         }
@@ -530,10 +530,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         }
 
         val initialRepo = updateChecker.getConfiguredRepo()
+        val repoFixed = updateChecker.isRepoFixedByBuildConfig()
         _uiState.update {
             it.copy(
                 updateState = it.updateState.copy(
                     repo = initialRepo,
+                    isRepoFixed = repoFixed,
                     status = if (initialRepo.isNotEmpty()) UpdateCheckStatus.IDLE else UpdateCheckStatus.UNCONFIGURED
                 )
             )
@@ -707,9 +709,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             exploredCount = mapManager.getTotalExploredCount(),
             creativeMode = renderer.isCreativeMode
         )
+        val (saveX, saveZ) = if (playerState.isHiddenInLocker || playerState.posture != com.backrooms.vhs.game.FurniturePosture.NONE) {
+            chunkManager.findSafePositionNear(playerState.x, playerState.z, playerState.radius, playerState.height)
+        } else {
+            playerState.x to playerState.z
+        }
         val playerSnap = PlayerSaveSnapshot(
-            x = playerState.x,
-            z = playerState.z,
+            x = saveX,
+            z = saveZ,
             yawRad = playerState.yawRad,
             pitchRad = playerState.pitchRad,
             health = playerState.health,
@@ -1572,8 +1579,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     private fun saveCloudPlayerState(showToastOnDone: Boolean, onComplete: (() -> Unit)? = null) {
         val lvl = chunkManager.currentLevel
-        val px = playerState.x
-        val pz = playerState.z
+        val (px, pz) = if (playerState.isHiddenInLocker || playerState.posture != com.backrooms.vhs.game.FurniturePosture.NONE) {
+            chunkManager.findSafePositionNear(playerState.x, playerState.z, playerState.radius, playerState.height)
+        } else {
+            playerState.x to playerState.z
+        }
         val rb = if (playerState.respawnX != null && playerState.respawnZ != null) {
             CloudRespawnBase(lvl.id.toString(), playerState.respawnX!!, playerState.respawnZ!!)
         } else null
@@ -2287,8 +2297,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             val cz = kotlin.math.floor(record.z / Chunk.CHUNK_WORLD_SIZE).toInt()
             cloudStructureCoords[record.id] = cx to cz
             if (record.type == PropType.COT_BED) {
-                playerState.respawnX = record.x
-                playerState.respawnZ = record.z
+                val (safeRx, safeRz) = chunkManager.findSafePositionNear(record.x, record.z, playerState.radius, playerState.height)
+                playerState.respawnX = safeRx
+                playerState.respawnZ = safeRz
                 saveCloudPlayerState(showToastOnDone = false)
             }
             viewModelScope.launch {
@@ -2408,6 +2419,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     // --- GitHub Releases update checker (zero extra permissions; browser download) ---
 
     fun saveUpdateRepoAndCheck(rawRepo: String) {
+        if (updateChecker.isRepoFixedByBuildConfig()) {
+            checkForAppUpdate(silent = false)
+            return
+        }
         val trimmed = rawRepo.trim()
         if (trimmed.isEmpty()) {
             updateChecker.saveRepo("")
@@ -2416,6 +2431,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     updateState = AppUpdateState(
                         status = UpdateCheckStatus.UNCONFIGURED,
                         repo = "",
+                        isRepoFixed = false,
                         errorMessage = "Configura usuario/repositorio de GitHub"
                     )
                 )
@@ -2438,13 +2454,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     }
 
     fun checkForAppUpdate(repoOverride: String? = null, silent: Boolean = false) {
-        val targetRepo = GitHubUpdateChecker.normalizeRepo(repoOverride ?: updateChecker.getConfiguredRepo()).orEmpty()
+        val repoFixed = updateChecker.isRepoFixedByBuildConfig()
+        val targetRepo = if (repoFixed) {
+            updateChecker.getBuildConfigRepo()
+        } else {
+            GitHubUpdateChecker.normalizeRepo(repoOverride ?: updateChecker.getConfiguredRepo()).orEmpty()
+        }
         if (targetRepo.isEmpty()) {
             _uiState.update {
                 it.copy(
                     updateState = AppUpdateState(
                         status = UpdateCheckStatus.UNCONFIGURED,
                         repo = "",
+                        isRepoFixed = false,
                         errorMessage = "Configura usuario/repositorio de GitHub"
                     )
                 )
@@ -2456,6 +2478,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 updateState = it.updateState.copy(
                     status = UpdateCheckStatus.CHECKING,
                     repo = targetRepo,
+                    isRepoFixed = repoFixed,
                     errorMessage = null
                 )
             )

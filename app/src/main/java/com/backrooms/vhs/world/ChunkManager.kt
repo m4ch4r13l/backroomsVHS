@@ -771,9 +771,174 @@ class ChunkManager(
         mm.addChalkMark(level, com.backrooms.vhs.game.ChalkMark(id, x, y, z, yawRad, onWall))
     }
 
+    private fun segmentIntersectsAabb2D(
+        ax: Float,
+        az: Float,
+        bx: Float,
+        bz: Float,
+        box: AABB
+    ): Boolean {
+        var tMin = 0f
+        var tMax = 1f
+        val dx = bx - ax
+        val dz = bz - az
+
+        if (kotlin.math.abs(dx) < 1e-6f) {
+            if (ax < box.minX || ax > box.maxX) return false
+        } else {
+            var t1 = (box.minX - ax) / dx
+            var t2 = (box.maxX - ax) / dx
+            if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
+            tMin = maxOf(tMin, t1)
+            tMax = minOf(tMax, t2)
+            if (tMin > tMax) return false
+        }
+
+        if (kotlin.math.abs(dz) < 1e-6f) {
+            if (az < box.minZ || az > box.maxZ) return false
+        } else {
+            var t1 = (box.minZ - az) / dz
+            var t2 = (box.maxZ - az) / dz
+            if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
+            tMin = maxOf(tMin, t1)
+            tMax = minOf(tMax, t2)
+            if (tMin > tMax) return false
+        }
+        return true
+    }
+
+    fun isPositionBlocked(
+        x: Float,
+        z: Float,
+        y: Float = 0f,
+        playerRadius: Float = 0.28f,
+        playerHeight: Float = 1.72f,
+        colliders: List<AABB>
+    ): Boolean {
+        val box = AABB(
+            minX = x - playerRadius,
+            minY = y + 0.05f,
+            minZ = z - playerRadius,
+            maxX = x + playerRadius,
+            maxY = y + playerHeight,
+            maxZ = z + playerRadius
+        )
+        for (i in colliders.indices) {
+            if (colliders[i].intersects(box)) return true
+        }
+        return false
+    }
+
+    /**
+     * Checks if (targetX, targetZ) overlaps any solid collider (bed, locker, prop, door, wall).
+     * If blocked, teleports/nudges cleanly to the closest unobstructed side spot without crossing walls.
+     */
+    fun findSafePositionNear(
+        targetX: Float,
+        targetZ: Float,
+        playerRadius: Float = 0.28f,
+        playerHeight: Float = 1.72f,
+        y: Float = 0f,
+        collidersHint: List<AABB>? = null
+    ): Pair<Float, Float> {
+        val colliders = collidersHint ?: ArrayList<AABB>(64).also {
+            getCollidersNear(targetX, targetZ, 4.2f, it)
+        }
+        if (colliders.isEmpty()) return Pair(targetX, targetZ)
+
+        if (!isPositionBlocked(targetX, targetZ, y, playerRadius, playerHeight, colliders)) {
+            return Pair(targetX, targetZ)
+        }
+
+        // Gather broader collider set if hint radius was tight, plus wall colliders to avoid crossing walls
+        val wideColliders = ArrayList<AABB>(96)
+        getCollidersNear(targetX, targetZ, 4.5f, wideColliders)
+        val checkColliders = if (wideColliders.isNotEmpty()) wideColliders else colliders
+        val wallColliders = ArrayList<AABB>(48)
+        getWallCollidersNear(targetX, targetZ, 4.5f, wallColliders)
+
+        val safePad = playerRadius + 0.06f
+
+        fun isClear(px: Float, pz: Float): Boolean {
+            return !isPositionBlocked(px, pz, y, safePad, playerHeight, checkColliders)
+        }
+
+        fun crossesWall(px: Float, pz: Float): Boolean {
+            if (isEdgeBlockedByDiagWall(targetX, targetZ, px, pz)) return true
+            for (i in wallColliders.indices) {
+                val w = wallColliders[i]
+                // Ignore a wall only if the origin itself is already embedded inside that wall
+                val originInWall = targetX >= w.minX - 0.02f && targetX <= w.maxX + 0.02f &&
+                    targetZ >= w.minZ - 0.02f && targetZ <= w.maxZ + 0.02f
+                if (!originInWall && segmentIntersectsAabb2D(targetX, targetZ, px, pz, w)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        var bestSameRoom: Pair<Float, Float>? = null
+        var bestSameRoomDistSq = Float.MAX_VALUE
+        var bestFallback: Pair<Float, Float>? = null
+        var bestFallbackDistSq = Float.MAX_VALUE
+
+        fun consider(px: Float, pz: Float) {
+            if (!isClear(px, pz)) return
+            val dx = px - targetX
+            val dz = pz - targetZ
+            val dSq = dx * dx + dz * dz
+            if (!crossesWall(px, pz)) {
+                if (dSq < bestSameRoomDistSq) {
+                    bestSameRoomDistSq = dSq
+                    bestSameRoom = Pair(px, pz)
+                }
+            } else if (dSq < bestFallbackDistSq) {
+                bestFallbackDistSq = dSq
+                bestFallback = Pair(px, pz)
+            }
+        }
+
+        // 1. Direct side offsets right outside any overlapping prop/structure (locker, bed, crate, etc.)
+        val originBox = AABB(
+            targetX - playerRadius, y + 0.05f, targetZ - playerRadius,
+            targetX + playerRadius, y + playerHeight, targetZ + playerRadius
+        )
+        val sideMargin = safePad + 0.14f
+        for (i in checkColliders.indices) {
+            val c = checkColliders[i]
+            if (!c.intersects(originBox)) continue
+            val cx = c.centerX
+            val cz = c.centerZ
+            consider(c.minX - sideMargin, cz)
+            consider(c.maxX + sideMargin, cz)
+            consider(cx, c.minZ - sideMargin)
+            consider(cx, c.maxZ + sideMargin)
+            consider(c.minX - sideMargin, c.minZ - sideMargin)
+            consider(c.maxX + sideMargin, c.minZ - sideMargin)
+            consider(c.minX - sideMargin, c.maxZ + sideMargin)
+            consider(c.maxX + sideMargin, c.maxZ + sideMargin)
+        }
+        bestSameRoom?.let { return it }
+
+        // 2. Concentric ring search around blocked coordinates
+        val radii = floatArrayOf(0.55f, 0.90f, 1.25f, 1.65f, 2.15f, 2.75f, 3.45f)
+        val angles = 12
+        for (rad in radii) {
+            for (k in 0 until angles) {
+                val theta = (k * (2.0 * Math.PI / angles)).toFloat()
+                val px = targetX + kotlin.math.cos(theta) * rad
+                val pz = targetZ + kotlin.math.sin(theta) * rad
+                consider(px, pz)
+            }
+            bestSameRoom?.let { return it }
+        }
+
+        return bestFallback ?: getRawSafeSpawnPoint()
+    }
+
     fun findNearestCotOrSpawn(x: Float, z: Float): Pair<Float, Float> {
         var bestDist = Float.MAX_VALUE
-        var best: Pair<Float, Float>? = null
+        var bestProp: WorldProp? = null
         for (chunk in chunks.values) {
             if (chunk.isPortalPreview) continue
             synchronized(chunk) {
@@ -784,13 +949,17 @@ class ChunkManager(
                         val d = dx * dx + dz * dz
                         if (d < bestDist) {
                             bestDist = d
-                            best = Pair(p.aabb.centerX + 0.9f, p.aabb.centerZ + 0.9f)
+                            bestProp = p
                         }
                     }
                 }
             }
         }
-        return best ?: getSafeSpawnPoint()
+        val chosen = bestProp
+        if (chosen != null) {
+            return findSafePositionNear(chosen.aabb.centerX, chosen.aabb.centerZ)
+        }
+        return getSafeSpawnPoint()
     }
 
     fun getChunkZoneAt(x: Float, z: Float): Level0Zone {
@@ -1042,12 +1211,17 @@ class ChunkManager(
         )
     }
 
-    fun getSafeSpawnPoint(): Pair<Float, Float> {
+    private fun getRawSafeSpawnPoint(): Pair<Float, Float> {
         return if (currentLevel == LevelType.LEVEL_0) {
             Pair(8.0f * Chunk.CELL_SIZE, 8.0f * Chunk.CELL_SIZE)
         } else {
             Pair(7.5f * Chunk.CELL_SIZE, 8.2f * Chunk.CELL_SIZE)
         }
+    }
+
+    fun getSafeSpawnPoint(): Pair<Float, Float> {
+        val (rx, rz) = getRawSafeSpawnPoint()
+        return findSafePositionNear(rx, rz)
     }
 
     fun shutdown() {

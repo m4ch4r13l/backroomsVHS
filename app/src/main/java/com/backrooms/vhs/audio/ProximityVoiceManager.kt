@@ -187,12 +187,8 @@ class ProximityVoiceManager(
     private var noiseSuppressor: NoiseSuppressor? = null
     private var echoCanceler: AcousticEchoCanceler? = null
 
-    private val audioModeLock = Any()
     private val audioManager: AudioManager? =
         context?.applicationContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    private var commModeApplied = false
-    private var savedAudioMode = AudioManager.MODE_NORMAL
-    private var savedSpeakerphoneOn = false
 
     private class DedupEntry(
         var seq: Int = -1,
@@ -324,66 +320,18 @@ class ProximityVoiceManager(
             audioRecord?.release()
         } catch (_: Throwable) {}
         audioRecord = null
-        updateCommunicationAudioMode(false)
     }
 
-    private fun hasExternalAudioOutput(am: AudioManager): Boolean {
-        return try {
-            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
-                when (dev.type) {
-                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
-                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                    AudioDeviceInfo.TYPE_USB_HEADSET,
-                    AudioDeviceInfo.TYPE_USB_DEVICE,
-                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> true
-                    else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                        (dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET || dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
-                }
-            }
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun updateCommunicationAudioMode(active: Boolean) {
+    private fun ensureNormalAudioMode() {
         val am = audioManager ?: return
-        synchronized(audioModeLock) {
-            if (active == commModeApplied) return
-            try {
-                if (active) {
-                    savedAudioMode = am.mode
-                    savedSpeakerphoneOn = am.isSpeakerphoneOn
-                    am.mode = AudioManager.MODE_IN_COMMUNICATION
-                    if (!hasExternalAudioOutput(am)) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            val speaker = am.availableCommunicationDevices.firstOrNull {
-                                it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                            }
-                            if (speaker != null) am.setCommunicationDevice(speaker)
-                        } else {
-                            am.isSpeakerphoneOn = true
-                        }
-                    }
-                    commModeApplied = true
-                } else {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        am.clearCommunicationDevice()
-                    } else {
-                        am.isSpeakerphoneOn = savedSpeakerphoneOn
-                    }
-                    am.mode = if (savedAudioMode == AudioManager.MODE_IN_COMMUNICATION) {
-                        AudioManager.MODE_NORMAL
-                    } else {
-                        savedAudioMode
-                    }
-                    commModeApplied = false
-                }
-            } catch (_: Throwable) {
-                commModeApplied = false
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
             }
-        }
+            if (am.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = AudioManager.MODE_NORMAL
+            }
+        } catch (_: Throwable) {}
     }
 
     @SuppressLint("MissingPermission")
@@ -641,7 +589,6 @@ class ProximityVoiceManager(
                     val pttActive = radioPttHeld && hasRadioItem && radioEnabled
                     val testing = micTestActive
                     val wantCapture = pttActive || micEnabled || testing
-                    updateCommunicationAudioMode(wantCapture && micEchoCancel)
                     if (!wantCapture) {
                         vadHangover = 0
                         lastInputLevel = 0f
@@ -698,7 +645,7 @@ class ProximityVoiceManager(
                         }
                     }
                     val effectiveThreshold = if (useVoiceFilter) {
-                        maxOf(baseThreshold, (noiseFloorRms * 2.3f).coerceAtMost(0.038f))
+                        maxOf(baseThreshold, (noiseFloorRms * 2.6f).coerceAtMost(0.038f))
                     } else {
                         baseThreshold
                     }
@@ -721,14 +668,20 @@ class ProximityVoiceManager(
                         else -> false
                     }
 
-                    // Smooth noise-gate envelope silences steady game bleed between words without clicks
+                    // Smooth noise-gate envelope + soft floor attenuation silences steady game bleed
+                    // between words and prevents saturation while speaking without switching to call mode.
                     val gateTarget = if (!useVoiceFilter || transmitting || pttActive || micAlwaysTransmit) 1f else 0f
+                    val softExpander = if (useVoiceFilter && noiseFloorRms > 0.001f) {
+                        ((postFilterRms - noiseFloorRms * 1.1f) / (postFilterRms + 0.0001f)).coerceIn(0.18f, 1.0f)
+                    } else {
+                        1f
+                    }
                     val boosted = ByteArray(read)
                     for (idx in 0 until sampleCount) {
                         val coeff = if (gateTarget > gateGain) 0.08f else 0.012f
                         gateGain += (gateTarget - gateGain) * coeff
-                        val driven = filtered[idx] * curGain * gateGain
-                        val limited = (driven / (1f + abs(driven) * 0.45f)).coerceIn(-0.98f, 0.98f)
+                        val driven = filtered[idx] * curGain * gateGain * softExpander
+                        val limited = (driven / (1f + abs(driven) * 0.52f)).coerceIn(-0.96f, 0.96f)
                         val s = (limited * 32767f).toInt().toShort().toInt()
                         val bi = idx * 2
                         boosted[bi] = (s and 0xFF).toByte()
@@ -765,7 +718,6 @@ class ProximityVoiceManager(
                 }
             } catch (_: Throwable) {
             } finally {
-                updateCommunicationAudioMode(false)
                 onLocalVoiceActivity(false, false)
             }
         }, "BackroomsVoiceRec").apply { isDaemon = true }
@@ -780,11 +732,14 @@ class ProximityVoiceManager(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(FRAME_BYTES * 4)
 
+        ensureNormalAudioMode()
         val track = try {
             AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        // Use USAGE_GAME so voice always routes through the main loudspeaker /
+                        // headphones at full media volume instead of the quiet call earpiece.
+                        .setUsage(AudioAttributes.USAGE_GAME)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )

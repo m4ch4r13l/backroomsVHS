@@ -842,6 +842,7 @@ class BackroomsRenderer(
             val (rx, rz) = chunkManager.findNearestCotOrSpawn(player.x, player.z)
             player.x = rx; player.z = rz; player.y = 0f; player.vy = 0f
             player.isHiddenInLocker = false; player.isHidden = false
+            player.posture = FurniturePosture.NONE; player.seatY = 0f; player.mountedPropId = -1L
             player.health = 85f
             player.sanity = (player.sanity - 15f).coerceAtLeast(35f)
             player.stamina = 100f
@@ -1052,7 +1053,37 @@ class BackroomsRenderer(
         chunkManager.updateDoorAnimations(dt)
         chunkManager.getCollidersNear(player.x, player.z, 2.5f, nearbyColliders)
         player.updatePostureAndJump(dt)
+        if (!player.isHiddenInLocker && player.posture == FurniturePosture.NONE &&
+            chunkManager.isPositionBlocked(player.x, player.z, player.y, player.radius, player.height, nearbyColliders)
+        ) {
+            val (ux, uz) = chunkManager.findSafePositionNear(
+                targetX = player.x,
+                targetZ = player.z,
+                playerRadius = player.radius,
+                playerHeight = player.height,
+                y = player.y,
+                collidersHint = nearbyColliders
+            )
+            player.x = ux
+            player.z = uz
+            chunkManager.getCollidersNear(player.x, player.z, 2.5f, nearbyColliders)
+        }
+        val wasMounted = player.posture != FurniturePosture.NONE
         val stepNoise = player.moveWithSliding(moveInputX, moveInputY, isHoldingSprint, isCreativeMode, dt, nearbyColliders)
+        if (wasMounted && player.posture == FurniturePosture.NONE && !player.isHiddenInLocker &&
+            chunkManager.isPositionBlocked(player.x, player.z, player.y, player.radius, player.height, nearbyColliders)
+        ) {
+            val (ux, uz) = chunkManager.findSafePositionNear(
+                targetX = player.x,
+                targetZ = player.z,
+                playerRadius = player.radius,
+                playerHeight = player.height,
+                y = player.y,
+                collidersHint = nearbyColliders
+            )
+            player.x = ux
+            player.z = uz
+        }
         audioEngine.isWalking = player.isMoving && player.isGrounded
 
         // Level 1: Automatic blackout cycle + walkable bidirectional stair ramp & portal transition
@@ -1224,6 +1255,7 @@ class BackroomsRenderer(
                     val (rx, rz) = chunkManager.findNearestCotOrSpawn(deathX, deathZ)
                     player.x = rx; player.z = rz; player.y = 0f; player.vy = 0f
                     player.isHiddenInLocker = false; player.isHidden = false
+                    player.posture = FurniturePosture.NONE; player.seatY = 0f; player.mountedPropId = -1L
                     player.health = 80f
                     player.sanity = (player.sanity - 22f).coerceAtLeast(25f)
                     entity.resetAround(rx, rz)
@@ -1304,12 +1336,17 @@ class BackroomsRenderer(
             requestInteractProp = false
             if (player.isHiddenInLocker) {
                 player.isHiddenInLocker = false
-                player.x = lockerReturnX; player.z = lockerReturnZ
+                val returnX = if (lockerReturnX != 0f || lockerReturnZ != 0f) lockerReturnX else player.x
+                val returnZ = if (lockerReturnX != 0f || lockerReturnZ != 0f) lockerReturnZ else player.z
+                val (sx, sz) = chunkManager.findSafePositionNear(returnX, returnZ, player.radius, player.height)
+                player.x = sx; player.z = sz
                 audioEngine.triggerDoorSound()
                 return
             }
             if (player.posture != FurniturePosture.NONE) {
                 player.unmountFurniture()
+                val (sx, sz) = chunkManager.findSafePositionNear(player.x, player.z, player.radius, player.height)
+                player.x = sx; player.z = sz
                 audioEngine.triggerDoorSound()
                 callbacks.onToast("De pie")
                 return
@@ -1601,6 +1638,7 @@ class BackroomsRenderer(
                 val (rx, rz) = chunkManager.findNearestCotOrSpawn(deathX, deathZ)
                 player.x = rx; player.z = rz; player.y = 0f; player.vy = 0f
                 player.isHiddenInLocker = false; player.isHidden = false
+                player.posture = FurniturePosture.NONE; player.seatY = 0f; player.mountedPropId = -1L
                 player.health = 80f
                 player.sanity = (player.sanity - 22f).coerceAtLeast(25f)
                 entityAnimator.triggerAttackSwing()

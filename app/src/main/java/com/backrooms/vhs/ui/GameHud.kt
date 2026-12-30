@@ -1710,62 +1710,93 @@ fun SettingsOverlay(
                     style = MaterialTheme.typography.labelSmall,
                     color = updStatusColor
                 )
-                OutlinedTextField(
-                    value = repoInput,
-                    onValueChange = { repoInput = it },
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            text = "usuario/repo",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VhsColors.MutedText
-                        )
-                    },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = VhsColors.MustardYellow,
-                        unfocusedBorderColor = VhsColors.BorderMuted,
-                        focusedTextColor = VhsColors.PhosphorWhite,
-                        unfocusedTextColor = VhsColors.PhosphorWhite,
-                        cursorColor = VhsColors.MustardYellow
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("update_repo_input")
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                if (upd.isRepoFixed) {
+                    Text(
+                        text = "Repositorio: ${upd.repo}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.PhosphorWhite
+                    )
                     OutlinedButton(
-                        onClick = { onSaveUpdateRepo(repoInput) },
+                        onClick = onCheckAppUpdate,
                         enabled = upd.status != UpdateCheckStatus.CHECKING,
                         shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .height(48.dp)
                             .testTag("update_check_btn")
                     ) {
+                        Icon(
+                            Icons.Filled.Replay,
+                            contentDescription = null,
+                            tint = VhsColors.MustardYellow,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (upd.status == UpdateCheckStatus.CHECKING) "BUSCANDO..." else "GUARDAR Y BUSCAR",
+                            text = if (upd.status == UpdateCheckStatus.CHECKING) "BUSCANDO..." else "BUSCAR ACTUALIZACIÓN",
                             style = MaterialTheme.typography.labelSmall,
                             color = VhsColors.PhosphorWhite,
                             maxLines = 1
                         )
                     }
-                    if (upd.repo.isNotEmpty() && upd.status != UpdateCheckStatus.CHECKING) {
+                } else {
+                    OutlinedTextField(
+                        value = repoInput,
+                        onValueChange = { repoInput = it },
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                text = "usuario/repo",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VhsColors.MutedText
+                            )
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = VhsColors.MustardYellow,
+                            unfocusedBorderColor = VhsColors.BorderMuted,
+                            focusedTextColor = VhsColors.PhosphorWhite,
+                            unfocusedTextColor = VhsColors.PhosphorWhite,
+                            cursorColor = VhsColors.MustardYellow
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("update_repo_input")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         OutlinedButton(
-                            onClick = onCheckAppUpdate,
+                            onClick = { onSaveUpdateRepo(repoInput) },
+                            enabled = upd.status != UpdateCheckStatus.CHECKING,
                             shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
+                                .weight(1f)
                                 .height(48.dp)
-                                .testTag("update_refresh_btn")
+                                .testTag("update_check_btn")
                         ) {
-                            Icon(
-                                Icons.Filled.Replay,
-                                contentDescription = "Volver a comprobar",
-                                tint = VhsColors.MustardYellow,
-                                modifier = Modifier.size(18.dp)
+                            Text(
+                                text = if (upd.status == UpdateCheckStatus.CHECKING) "BUSCANDO..." else "GUARDAR Y BUSCAR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VhsColors.PhosphorWhite,
+                                maxLines = 1
                             )
+                        }
+                        if (upd.repo.isNotEmpty() && upd.status != UpdateCheckStatus.CHECKING) {
+                            OutlinedButton(
+                                onClick = onCheckAppUpdate,
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("update_refresh_btn")
+                            ) {
+                                Icon(
+                                    Icons.Filled.Replay,
+                                    contentDescription = "Volver a comprobar",
+                                    tint = VhsColors.MustardYellow,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }

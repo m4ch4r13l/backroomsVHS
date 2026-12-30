@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.backroomsvhs.mkrvxq"
     minSdk = 24
     targetSdk = 37
-    versionCode = 22
-    versionName = "1.4.8"
+    versionCode = 25
+    versionName = "1.4.11"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
