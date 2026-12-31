@@ -110,7 +110,8 @@ fun MainMenuOverlay(
 ) {
     var showNewModal by remember { mutableStateOf(false) }
     val hasSaves = uiState.saveSlots.isNotEmpty()
-    val latestSlot = uiState.saveSlots.firstOrNull()
+    val latestSlot = uiState.saveSlots.firstOrNull { it.id == uiState.lastActiveSlotId }
+        ?: uiState.saveSlots.firstOrNull()
     val acct = uiState.account
     val profileChipLabel = if (acct.isLinked) {
         "CLOUD · ${acct.displayName}"
@@ -411,20 +412,20 @@ fun NewSaveDialog(
             .fillMaxSize()
             .background(VhsColors.BgVoid.copy(alpha = 0.82f))
             .safeDrawingPadding()
-            .padding(horizontal = 24.dp, vertical = 18.dp)
+            .padding(horizontal = 20.dp, vertical = 10.dp)
             .clickable(onClick = onDismiss),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
                 .background(VhsColors.PanelSolid, RoundedCornerShape(6.dp))
                 .border(1.5.dp, VhsColors.MustardYellow, RoundedCornerShape(6.dp))
                 .clickable(enabled = false) {}
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -488,7 +489,7 @@ fun NewSaveDialog(
                 }
             }
 
-            // Mode toggle with brief 1-line explanation under each mode
+            // Mode toggle with crisp non-truncating subtitle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -496,7 +497,7 @@ fun NewSaveDialog(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 54.dp)
+                        .heightIn(min = 50.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .background(if (!creative) VhsColors.MustardYellow.copy(alpha = 0.20f) else VhsColors.BgVoid.copy(alpha = 0.55f))
                         .border(
@@ -505,7 +506,7 @@ fun NewSaveDialog(
                             shape = RoundedCornerShape(4.dp)
                         )
                         .clickable { creative = false }
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                         .testTag("mode_survival_btn"),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
@@ -516,18 +517,17 @@ fun NewSaveDialog(
                         maxLines = 1
                     )
                     Text(
-                        text = "Explora con salud, cordura y botín real",
+                        text = "Salud, cordura y botín real",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = VhsColors.MutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2
                     )
                 }
 
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 54.dp)
+                        .heightIn(min = 50.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .background(if (creative) VhsColors.GlitchMint.copy(alpha = 0.20f) else VhsColors.BgVoid.copy(alpha = 0.55f))
                         .border(
@@ -536,7 +536,7 @@ fun NewSaveDialog(
                             shape = RoundedCornerShape(4.dp)
                         )
                         .clickable { creative = true }
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                         .testTag("mode_creative_btn"),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
@@ -547,11 +547,10 @@ fun NewSaveDialog(
                         maxLines = 1
                     )
                     Text(
-                        text = "Ítems ilimitados, sin daño y panel Dev",
+                        text = "Ítems infinitos y panel Debug",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = VhsColors.MutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2
                     )
                 }
             }
@@ -563,7 +562,7 @@ fun NewSaveDialog(
                     .background(VhsColors.BgVoid.copy(alpha = 0.52f), RoundedCornerShape(4.dp))
                     .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
                     .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -578,7 +577,11 @@ fun NewSaveDialog(
                     Text(
                         text = "$exitDistance chunks",
                         style = MaterialTheme.typography.labelSmall,
-                        color = VhsColors.MustardYellow
+                        color = VhsColors.MustardYellow,
+                        modifier = Modifier
+                            .background(VhsColors.MustardYellow.copy(alpha = 0.14f), RoundedCornerShape(3.dp))
+                            .border(1.dp, VhsColors.MustardYellow.copy(alpha = 0.55f), RoundedCornerShape(3.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
                 Row(
@@ -888,8 +891,16 @@ fun SaveSelectOverlay(
 @Composable
 fun PauseOverlay(
     slotLabel: String,
+    seed: Long = 199807L,
+    levelLabel: String = "N0",
+    floorLabel: String? = null,
+    creativeMode: Boolean = false,
+    isCloudOnlineMode: Boolean = false,
+    exitChunkDistance: Int = 100,
     hasUnsavedChanges: Boolean,
     saveStatusText: String?,
+    debugOpen: Boolean = false,
+    onToggleDebug: (() -> Unit)? = null,
     onResume: () -> Unit,
     onSave: () -> Unit,
     onSaveAndExit: () -> Unit,
@@ -905,121 +916,236 @@ fun PauseOverlay(
             .fillMaxSize()
             .background(VhsColors.BgVoid.copy(alpha = 0.78f))
             .safeDrawingPadding()
-            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .padding(horizontal = 20.dp, vertical = 12.dp)
             .clickable(onClick = onResume),
         contentAlignment = Alignment.Center
     ) {
-        Column(
+        Row(
             modifier = Modifier
-                .widthIn(max = 340.dp)
-                .fillMaxWidth(0.75f)
+                .widthIn(max = 620.dp)
+                .fillMaxWidth()
                 .background(BackroomsUiTheme.PanelSolid, BackroomsUiTheme.PanelShape)
                 .border(1.5.dp, BackroomsUiTheme.BorderBright, BackroomsUiTheme.PanelShape)
                 .clickable(enabled = false) {}
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("PAUSA", style = MaterialTheme.typography.displayLarge, color = BackroomsUiTheme.AccentMustard)
-            Text(
-                text = if (hasUnsavedChanges) "$slotLabel · Cambios sin guardar" else "$slotLabel · Guardado",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (hasUnsavedChanges) BackroomsUiTheme.AccentAmber else BackroomsUiTheme.AccentMint
-            )
-            if (saveStatusText != null) {
+            // Left Column: Session metadata, save state, multiplayer & Creative Debug shortcut
+            Column(
+                modifier = Modifier.weight(0.95f),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "PAUSA",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = BackroomsUiTheme.AccentMustard
+                    )
+                    val modeTag = when {
+                        isCloudOnlineMode -> "ONLINE"
+                        creativeMode -> "CREATIVO"
+                        else -> "SUPERVIV."
+                    }
+                    val modeColor = when {
+                        isCloudOnlineMode -> BackroomsUiTheme.AccentAmber
+                        creativeMode -> BackroomsUiTheme.AccentMint
+                        else -> BackroomsUiTheme.AccentMustard
+                    }
+                    Text(
+                        text = modeTag,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        color = modeColor,
+                        modifier = Modifier
+                            .background(modeColor.copy(alpha = 0.14f), BackroomsUiTheme.ChipShape)
+                            .border(1.dp, modeColor.copy(alpha = 0.65f), BackroomsUiTheme.ChipShape)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
                 Text(
-                    text = saveStatusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = BackroomsUiTheme.AccentMint,
-                    modifier = Modifier
-                        .background(BackroomsUiTheme.AccentMint.copy(alpha = 0.14f), BackroomsUiTheme.ChipShape)
-                        .border(1.dp, BackroomsUiTheme.AccentMint.copy(alpha = 0.6f), BackroomsUiTheme.ChipShape)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                    text = slotLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = BackroomsUiTheme.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-            }
 
-            Button(
-                onClick = onResume,
-                shape = BackroomsUiTheme.SlotShape,
-                colors = ButtonDefaults.buttonColors(containerColor = BackroomsUiTheme.AccentMustard, contentColor = BackroomsUiTheme.BgVoid),
-                modifier = Modifier.fillMaxWidth().height(BackroomsUiTheme.ButtonHeight).testTag("pause_resume_btn")
-            ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("REANUDAR", style = MaterialTheme.typography.titleMedium)
-            }
-
-            Button(
-                onClick = onSave,
-                shape = BackroomsUiTheme.SlotShape,
-                colors = ButtonDefaults.buttonColors(containerColor = BackroomsUiTheme.AccentMint, contentColor = BackroomsUiTheme.BgVoid),
-                modifier = Modifier.fillMaxWidth().height(BackroomsUiTheme.ButtonHeight).testTag("pause_save_btn")
-            ) {
-                Icon(Icons.Filled.Save, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("GUARDAR PARTIDA", style = MaterialTheme.typography.titleMedium)
-            }
-
-            OutlinedButton(
-                onClick = onSaveAndExit,
-                shape = BackroomsUiTheme.SlotShape,
-                modifier = Modifier.fillMaxWidth().height(BackroomsUiTheme.ButtonHeight).testTag("pause_save_exit_btn")
-            ) {
-                Icon(Icons.Filled.Home, contentDescription = null, tint = BackroomsUiTheme.TextPrimary)
-                Spacer(Modifier.width(6.dp))
-                Text("GUARDAR Y SALIR", style = MaterialTheme.typography.labelSmall, color = BackroomsUiTheme.TextPrimary)
-            }
-
-            OutlinedButton(
-                onClick = onOpenSettings,
-                shape = BackroomsUiTheme.SlotShape,
-                modifier = Modifier.fillMaxWidth().height(BackroomsUiTheme.ButtonHeight).testTag("pause_settings_btn")
-            ) {
-                Icon(Icons.Filled.Settings, contentDescription = null, tint = BackroomsUiTheme.AccentAmber)
-                Spacer(Modifier.width(6.dp))
-                Text("AJUSTES", style = MaterialTheme.typography.labelSmall, color = BackroomsUiTheme.TextPrimary)
-            }
-
-            if (multiplayerBadge != null && onLeaveMultiplayer != null) {
-                Text(
-                    text = multiplayerBadge,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = BackroomsUiTheme.AccentMint,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(BackroomsUiTheme.AccentMint.copy(alpha = 0.12f), BackroomsUiTheme.ChipShape)
-                        .border(1.dp, BackroomsUiTheme.AccentMint.copy(alpha = 0.55f), BackroomsUiTheme.ChipShape)
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
-                OutlinedButton(
-                    onClick = onLeaveMultiplayer,
-                    shape = BackroomsUiTheme.SlotShape,
-                    modifier = Modifier.fillMaxWidth().height(BackroomsUiTheme.ButtonHeight).testTag("pause_leave_mp_btn")
+                        .background(BackroomsUiTheme.SurfaceDark.copy(alpha = 0.85f), BackroomsUiTheme.SlotShape)
+                        .border(1.dp, BackroomsUiTheme.BorderMuted, BackroomsUiTheme.SlotShape)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("SALIR DE SALA", style = MaterialTheme.typography.labelSmall, color = BackroomsUiTheme.AccentRed)
+                    val zoneLine = if (floorLabel != null) "$levelLabel · $floorLabel" else levelLabel
+                    Text(
+                        text = "UBICACIÓN: $zoneLine",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BackroomsUiTheme.TextPrimary,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "SEMILLA #$seed · SALIDAS $exitChunkDistance ch",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = BackroomsUiTheme.TextMuted,
+                        maxLines = 1
+                    )
+                    val stateLabel = saveStatusText ?: if (hasUnsavedChanges) "Cambios sin guardar" else "Progreso guardado"
+                    val stateColor = when {
+                        saveStatusText != null -> BackroomsUiTheme.AccentMint
+                        hasUnsavedChanges -> BackroomsUiTheme.AccentAmber
+                        else -> BackroomsUiTheme.AccentMint
+                    }
+                    Text(
+                        text = stateLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = stateColor,
+                        maxLines = 1
+                    )
+                }
+
+                if (multiplayerBadge != null) {
+                    Text(
+                        text = multiplayerBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = BackroomsUiTheme.AccentMint,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(BackroomsUiTheme.AccentMint.copy(alpha = 0.12f), BackroomsUiTheme.ChipShape)
+                            .border(1.dp, BackroomsUiTheme.AccentMint.copy(alpha = 0.55f), BackroomsUiTheme.ChipShape)
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
+
+                if (onLeaveMultiplayer != null) {
+                    OutlinedButton(
+                        onClick = onLeaveMultiplayer,
+                        shape = BackroomsUiTheme.SlotShape,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("pause_leave_mp_btn")
+                    ) {
+                        Text("SALIR DE SALA", style = MaterialTheme.typography.labelSmall, color = BackroomsUiTheme.AccentRed)
+                    }
+                } else if (creativeMode && onToggleDebug != null) {
+                    OutlinedButton(
+                        onClick = onToggleDebug,
+                        shape = BackroomsUiTheme.SlotShape,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, BackroomsUiTheme.AccentMint.copy(alpha = 0.72f)),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("pause_debug_btn")
+                    ) {
+                        Text(
+                            text = if (debugOpen) "PANEL DEBUG (ACTIVO)" else "ABRIR PANEL DEBUG",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BackroomsUiTheme.AccentMint,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
 
-            OutlinedButton(
-                onClick = { if (hasUnsavedChanges) showUnsavedConfirm = true else onExitToMenuWithoutSave() },
-                shape = BackroomsUiTheme.SlotShape,
-                modifier = Modifier.fillMaxWidth().height(BackroomsUiTheme.ButtonHeight).testTag("pause_menu_btn")
+            // Vertical divider
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(232.dp)
+                    .background(BackroomsUiTheme.BorderMuted.copy(alpha = 0.6f))
+            )
+
+            // Right Column: Primary & secondary actions (all 48.dp touch targets, zero scroll)
+            Column(
+                modifier = Modifier.weight(1.05f),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Text("MENÚ PRINCIPAL", style = MaterialTheme.typography.labelSmall, color = BackroomsUiTheme.TextMuted)
+                Button(
+                    onClick = onResume,
+                    shape = BackroomsUiTheme.SlotShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BackroomsUiTheme.AccentMustard,
+                        contentColor = BackroomsUiTheme.BgVoid
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("pause_resume_btn")
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("REANUDAR", style = MaterialTheme.typography.titleMedium)
+                }
+
+                Button(
+                    onClick = onSave,
+                    shape = BackroomsUiTheme.SlotShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BackroomsUiTheme.AccentMint,
+                        contentColor = BackroomsUiTheme.BgVoid
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("pause_save_btn")
+                ) {
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("GUARDAR PARTIDA", style = MaterialTheme.typography.titleMedium)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenSettings,
+                        shape = BackroomsUiTheme.SlotShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("pause_settings_btn")
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = null, tint = BackroomsUiTheme.AccentAmber, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("AJUSTES", style = MaterialTheme.typography.labelSmall, color = BackroomsUiTheme.TextPrimary, maxLines = 1)
+                    }
+
+                    OutlinedButton(
+                        onClick = onSaveAndExit,
+                        shape = BackroomsUiTheme.SlotShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.weight(1.25f).height(48.dp).testTag("pause_save_exit_btn")
+                    ) {
+                        Icon(Icons.Filled.Home, contentDescription = null, tint = BackroomsUiTheme.TextPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("GUARDAR Y SALIR", style = MaterialTheme.typography.labelSmall, color = BackroomsUiTheme.TextPrimary, maxLines = 1)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { if (hasUnsavedChanges) showUnsavedConfirm = true else onExitToMenuWithoutSave() },
+                    shape = BackroomsUiTheme.SlotShape,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, BackroomsUiTheme.AccentRed.copy(alpha = 0.58f)),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("pause_menu_btn")
+                ) {
+                    Text(
+                        text = "SALIR SIN GUARDAR",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BackroomsUiTheme.AccentRed
+                    )
+                }
             }
         }
 
         if (showUnsavedConfirm) {
             Box(
-                modifier = Modifier.fillMaxSize().background(VhsColors.BgVoid.copy(alpha = 0.72f)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(VhsColors.BgVoid.copy(alpha = 0.72f))
+                    .clickable { showUnsavedConfirm = false },
                 contentAlignment = Alignment.Center
             ) {
                 Column(
                     modifier = Modifier
-                        .width(320.dp)
+                        .width(340.dp)
                         .background(VhsColors.PanelSolid, RoundedCornerShape(6.dp))
                         .border(1.5.dp, VhsColors.RecRed, RoundedCornerShape(6.dp))
+                        .clickable(enabled = false) {}
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {

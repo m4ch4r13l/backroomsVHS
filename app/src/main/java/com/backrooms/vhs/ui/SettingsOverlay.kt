@@ -156,51 +156,85 @@ fun SettingsOverlay(
             .fillMaxSize()
             .background(VhsColors.BgVoid.copy(alpha = 0.84f))
             .safeDrawingPadding()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 780.dp)
+                .widthIn(max = 820.dp)
                 .background(VhsColors.PanelSolid, RoundedCornerShape(6.dp))
                 .border(1.5.dp, VhsColors.BorderBright, RoundedCornerShape(6.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Header
+            // Compact Header with auto-save hint, LISTO primary button, and X close button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "AJUSTES",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = VhsColors.MustardYellow
-                )
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.size(48.dp).testTag("settings_close_x_btn")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Filled.Close, contentDescription = "Cerrar ajustes", tint = VhsColors.PhosphorWhite)
+                    Text(
+                        text = "AJUSTES",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = VhsColors.MustardYellow,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Cambios automáticos",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = VhsColors.MutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(
+                        onClick = onClose,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VhsColors.MustardYellow,
+                            contentColor = VhsColors.BgVoid
+                        ),
+                        shape = RoundedCornerShape(4.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .widthIn(min = 104.dp)
+                            .testTag("settings_close_btn")
+                    ) {
+                        Text("LISTO", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    }
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(48.dp).testTag("settings_close_x_btn")
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "Cerrar ajustes", tint = VhsColors.PhosphorWhite)
+                    }
                 }
             }
 
-            // 2-panel body: left 4-tab rail + right content pane
+            // 2-panel body: left 5-tab rail + right content pane
             Row(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Left sidebar with 5 tabs
+                // Left sidebar with 5 tabs (all 5 fit simultaneously at 48.dp height on landscape phones)
                 Column(
                     modifier = Modifier
-                        .width(164.dp)
+                        .width(156.dp)
                         .fillMaxHeight()
                         .background(VhsColors.BgVoid.copy(alpha = 0.60f), RoundedCornerShape(4.dp))
                         .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
                         .verticalScroll(rememberScrollState())
-                        .padding(6.dp),
+                        .padding(5.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     SettingsTab.entries.forEach { tab ->
@@ -227,16 +261,16 @@ fun SettingsOverlay(
                                     shape = RoundedCornerShape(4.dp)
                                 )
                                 .clickable { onSelectTab(tab) }
-                                .padding(horizontal = 10.dp)
+                                .padding(horizontal = 8.dp)
                                 .testTag("settings_tab_${tab.name.lowercase()}"),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
                             Icon(
                                 imageVector = icon,
                                 contentDescription = null,
                                 tint = if (selected) VhsColors.MustardYellow else VhsColors.MutedText,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                             Text(
                                 text = tab.label,
@@ -256,7 +290,7 @@ fun SettingsOverlay(
                         .fillMaxHeight()
                         .background(VhsColors.BgVoid.copy(alpha = 0.52f), RoundedCornerShape(4.dp))
                         .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     when (activeTab) {
                         SettingsTab.AUDIO -> AudioSettingsPane(
@@ -366,33 +400,6 @@ fun SettingsOverlay(
                             onOpenAppUpdate = onOpenAppUpdate
                         )
                     }
-                }
-            }
-
-            // Footer: subtle auto-save indicator + LISTO button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Cambios aplicados automáticamente",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.MutedText
-                )
-                Button(
-                    onClick = onClose,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = VhsColors.MustardYellow,
-                        contentColor = VhsColors.BgVoid
-                    ),
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .widthIn(min = 124.dp)
-                        .testTag("settings_close_btn")
-                ) {
-                    Text("LISTO", style = MaterialTheme.typography.titleMedium)
                 }
             }
         }
@@ -513,76 +520,119 @@ private fun VoiceSettingsPane(
 ) {
     val activeVad = VadPreset.fromThreshold(micVadThreshold)
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top
     ) {
-        // AEC / Noise filter toggle
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(VhsColors.PanelBg.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
-                .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        // Left column: Echo cancel + Gain slider + Live mic meter
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Cancelar eco y ruido del juego",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = VhsColors.PhosphorWhite
-                )
-                Text(
-                    text = if (micEchoCancel) "AEC por hardware + filtro de voz activo" else "Filtro de ruido desactivado",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = if (micEchoCancel) VhsColors.GlitchMint else VhsColors.MutedText
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(VhsColors.PanelBg.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                    .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                    Text(
+                        text = "Cancelar eco y ruido",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = VhsColors.PhosphorWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (micEchoCancel) "AEC + filtro activo" else "Filtro desactivado",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        color = if (micEchoCancel) VhsColors.GlitchMint else VhsColors.MutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Switch(
+                    checked = micEchoCancel,
+                    onCheckedChange = onEchoCancelChanged,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = VhsColors.BgVoid,
+                        checkedTrackColor = VhsColors.GlitchMint
+                    ),
+                    modifier = Modifier.testTag("settings_mic_aec_switch")
                 )
             }
-            Switch(
-                checked = micEchoCancel,
-                onCheckedChange = onEchoCancelChanged,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = VhsColors.BgVoid,
-                    checkedTrackColor = VhsColors.GlitchMint
-                ),
-                modifier = Modifier.testTag("settings_mic_aec_switch")
-            )
-        }
 
-        // Mic Gain slider
-        Column {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Ganancia de micrófono", style = MaterialTheme.typography.labelMedium, color = VhsColors.PhosphorWhite)
-                Text(
-                    text = String.format(Locale.US, "%.1fx", micGain),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.MustardYellow
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        text = "Ganancia de micrófono",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.PhosphorWhite,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.1fx", micGain),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.MustardYellow
+                    )
+                }
+                Slider(
+                    value = micGain,
+                    onValueChange = onMicGainChanged,
+                    valueRange = 1.0f..8.0f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = VhsColors.MustardYellow,
+                        activeTrackColor = VhsColors.MustardYellow,
+                        inactiveTrackColor = VhsColors.BorderMuted
+                    ),
+                    modifier = Modifier.height(32.dp).testTag("settings_mic_gain_slider")
                 )
             }
-            Slider(
-                value = micGain,
-                onValueChange = onMicGainChanged,
-                valueRange = 1.0f..8.0f,
-                colors = SliderDefaults.colors(
-                    thumbColor = VhsColors.MustardYellow,
-                    activeTrackColor = VhsColors.MustardYellow,
-                    inactiveTrackColor = VhsColors.BorderMuted
-                ),
-                modifier = Modifier.height(30.dp).testTag("settings_mic_gain_slider")
-            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(VhsColors.PanelBg.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+                    .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Nivel de micrófono", style = MaterialTheme.typography.labelSmall, color = VhsColors.MutedText)
+                    Text("${(micLevel * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = VhsColors.GlitchMint)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(VhsColors.BgVoid)
+                        .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(3.dp))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(micLevel.coerceIn(0f, 1f))
+                            .background(if (micLevel > 0.78f) VhsColors.AmberWarn else VhsColors.GlitchMint)
+                    )
+                }
+            }
         }
 
-        // VAD Sensitivity (Baja / Media / Alta ONLY — no decimal values) + Input mode selector
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        // Right column: VAD sensitivity + Input mode + Mic test / Loopback buttons
+        Column(
+            modifier = Modifier.weight(1.05f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Sensibilidad del micrófono (VAD)",
+                    text = "Sensibilidad (VAD)",
                     style = MaterialTheme.typography.labelSmall,
                     color = VhsColors.PhosphorWhite,
                     maxLines = 1
@@ -619,7 +669,7 @@ private fun VoiceSettingsPane(
                 }
             }
 
-            Column(modifier = Modifier.weight(1.15f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = "Modo de entrada",
                     style = MaterialTheme.typography.labelSmall,
@@ -681,60 +731,36 @@ private fun VoiceSettingsPane(
                     }
                 }
             }
-        }
 
-        // Live Mic Meter + PROBAR MIC + OÍRME
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Nivel de micrófono", style = MaterialTheme.typography.labelSmall, color = VhsColors.MutedText)
-                    Text("${(micLevel * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = VhsColors.GlitchMint)
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(VhsColors.PanelBg)
-                        .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(3.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onToggleMicTest,
+                    shape = RoundedCornerShape(4.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (micTesting) VhsColors.GlitchMint.copy(alpha = 0.22f) else Color.Transparent,
+                        contentColor = if (micTesting) VhsColors.GlitchMint else VhsColors.PhosphorWhite
+                    ),
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("settings_mic_test_btn")
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(micLevel.coerceIn(0f, 1f))
-                            .background(if (micLevel > 0.78f) VhsColors.AmberWarn else VhsColors.GlitchMint)
-                    )
+                    Text(if (micTesting) "DETENER" else "PROBAR MIC", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
-            }
 
-            OutlinedButton(
-                onClick = onToggleMicTest,
-                shape = RoundedCornerShape(4.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = if (micTesting) VhsColors.GlitchMint.copy(alpha = 0.22f) else Color.Transparent,
-                    contentColor = if (micTesting) VhsColors.GlitchMint else VhsColors.PhosphorWhite
-                ),
-                modifier = Modifier.height(48.dp).testTag("settings_mic_test_btn")
-            ) {
-                Text(if (micTesting) "DETENER" else "PROBAR MIC", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-            }
-
-            OutlinedButton(
-                onClick = onToggleLoopback,
-                shape = RoundedCornerShape(4.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = if (micLoopback) VhsColors.MustardYellow.copy(alpha = 0.22f) else Color.Transparent,
-                    contentColor = if (micLoopback) VhsColors.MustardYellow else VhsColors.MutedText
-                ),
-                modifier = Modifier.height(48.dp).testTag("settings_mic_loopback_btn")
-            ) {
-                Text("OÍRME", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                OutlinedButton(
+                    onClick = onToggleLoopback,
+                    shape = RoundedCornerShape(4.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (micLoopback) VhsColors.MustardYellow.copy(alpha = 0.22f) else Color.Transparent,
+                        contentColor = if (micLoopback) VhsColors.MustardYellow else VhsColors.MutedText
+                    ),
+                    modifier = Modifier.weight(0.85f).height(48.dp).testTag("settings_mic_loopback_btn")
+                ) {
+                    Text("OÍRME", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
             }
         }
     }
@@ -749,12 +775,12 @@ private fun ControlsSettingsPane(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         // Camera sensitivity
-        Column {
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Sensibilidad de cámara", style = MaterialTheme.typography.bodyMedium, color = VhsColors.PhosphorWhite)
+                Text("Sensibilidad de cámara", style = MaterialTheme.typography.labelMedium, color = VhsColors.PhosphorWhite)
                 Text(
                     text = String.format(Locale.US, "%.2fx", lookSensitivity),
                     style = MaterialTheme.typography.labelMedium,
@@ -770,7 +796,7 @@ private fun ControlsSettingsPane(
                     activeTrackColor = VhsColors.MustardYellow,
                     inactiveTrackColor = VhsColors.BorderMuted
                 ),
-                modifier = Modifier.height(30.dp).testTag("settings_sensitivity_slider")
+                modifier = Modifier.height(28.dp).testTag("settings_sensitivity_slider")
             )
         }
 
@@ -778,34 +804,30 @@ private fun ControlsSettingsPane(
 
         Text(
             text = "CONTROLES EXTERNOS (AUTO-DETECTADOS)",
-            style = MaterialTheme.typography.labelSmall,
-            color = VhsColors.MustardYellow
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = VhsColors.MustardYellow,
+            maxLines = 1
         )
 
-        // 3 clear columns: TECLADO | MOUSE | GAMEPAD
+        // 3 clear non-overlapping columns: TECLADO | MOUSE | GAMEPAD
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ControlsBindingColumn(
                 title = "TECLADO",
                 accent = VhsColors.MustardYellow,
                 bindings = listOf(
-                    "WASD/↑↓" to "Mover",
-                    "Shift" to "Correr",
-                    "Espacio" to "Saltar",
-                    "C/Ctrl" to "Sigilo",
-                    "E / Q" to "Usar / Desmontar",
-                    "F" to "Linterna",
-                    "1–5" to "Equipo",
-                    "R" to "Radio / Rotar",
-                    "Z/X/G" to "Construir",
-                    "I/Tab" to "Mochila",
-                    "K / M" to "Fabricar / Mapa",
-                    "V / T" to "Mic / PTT",
-                    "Esc" to "Pausa"
+                    "WASD" to "Mover",
+                    "Shift/Esp" to "Correr / Saltar",
+                    "C / Ctrl" to "Sigilo",
+                    "E / Q" to "Usar / Desm.",
+                    "F / 1–5" to "Linterna / Eq.",
+                    "R / ZXG" to "Rotar / Constr.",
+                    "I / K / M" to "Moch / Fab / Map",
+                    "V / T / Esc" to "Mic / PTT / Pau"
                 ),
-                modifier = Modifier.weight(1.15f)
+                modifier = Modifier.weight(1.12f)
             )
 
             ControlsBindingColumn(
@@ -813,13 +835,13 @@ private fun ControlsSettingsPane(
                 accent = VhsColors.GlitchMint,
                 bindings = listOf(
                     "Mover" to "Cámara",
-                    "Clic/Esc" to "Capturar / Liberar",
+                    "Clic/Esc" to "Capt. / Liberar",
                     "Rueda" to "Equipo / Rotar",
-                    "Izq" to "Usar / Desmontar",
-                    "Der" to "Linterna / Cancelar",
+                    "Izq" to "Usar / Desm.",
+                    "Der" to "Lint. / Cancel.",
                     "Medio" to "Snap"
                 ),
-                modifier = Modifier.weight(0.95f)
+                modifier = Modifier.weight(0.94f)
             )
 
             ControlsBindingColumn(
@@ -829,13 +851,13 @@ private fun ControlsSettingsPane(
                     "L / R" to "Mover / Cámara",
                     "A / B" to "Saltar / Sigilo",
                     "X / Y" to "Usar / Linterna",
-                    "L1/R1" to "Equipo / Rotar",
-                    "L2/R2" to "Desm. / PTT",
-                    "L3/R3" to "Correr / Mic",
-                    "D-Pad" to "Inv / Mapa / Eq.",
-                    "Sel/St" to "Mapa / Pausa"
+                    "L1 / R1" to "Equipo / Rotar",
+                    "L2 / R2" to "Desm. / PTT",
+                    "L3 / R3" to "Correr / Mic",
+                    "D-Pad" to "Inv / Mapa / Eq",
+                    "Sel / St" to "Mapa / Pausa"
                 ),
-                modifier = Modifier.weight(1.05f)
+                modifier = Modifier.weight(1.02f)
             )
         }
     }
@@ -852,18 +874,19 @@ private fun ControlsBindingColumn(
         modifier = modifier
             .background(VhsColors.PanelBg.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
             .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
-            .padding(horizontal = 7.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
             text = title,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            color = accent
+            color = accent,
+            maxLines = 1
         )
         bindings.forEach { (key, action) ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -881,7 +904,8 @@ private fun ControlsBindingColumn(
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                     color = VhsColors.MutedText,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
@@ -1108,10 +1132,10 @@ private fun GraphicsSettingsPane(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         // Row 1: Quick Quality Preset (BAJA / MEDIA / ALTA + PERSONALIZADO badge)
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1119,7 +1143,7 @@ private fun GraphicsSettingsPane(
             ) {
                 Text(
                     text = "PERFIL GRÁFICO",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     color = VhsColors.MustardYellow
                 )
                 if (activePreset == GraphicsPreset.CUSTOM) {
@@ -1130,7 +1154,7 @@ private fun GraphicsSettingsPane(
                         modifier = Modifier
                             .background(VhsColors.AmberWarn.copy(alpha = 0.16f), RoundedCornerShape(3.dp))
                             .border(1.dp, VhsColors.AmberWarn.copy(alpha = 0.7f), RoundedCornerShape(3.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
                     )
                 }
             }
@@ -1165,11 +1189,11 @@ private fun GraphicsSettingsPane(
         // Row 2: FPS Cap + Internal Render Scale side-by-side
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1178,12 +1202,13 @@ private fun GraphicsSettingsPane(
                 ) {
                     Text(
                         text = "LÍMITE DE FPS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = VhsColors.PhosphorWhite
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = VhsColors.PhosphorWhite,
+                        maxLines = 1
                     )
                     if (graphics.fpsCap == FpsCapMode.MAX) {
                         Text(
-                            text = "⚠ +Calor / batería",
+                            text = "⚠ +Calor",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                             color = VhsColors.AmberWarn,
                             maxLines = 1
@@ -1209,12 +1234,13 @@ private fun GraphicsSettingsPane(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = "RESOLUCIÓN INTERNA",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.PhosphorWhite
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = VhsColors.PhosphorWhite,
+                    maxLines = 1
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1238,16 +1264,17 @@ private fun GraphicsSettingsPane(
         // Row 3: Dynamic Lights + VHS Post-Process side-by-side
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = "LUCES DINÁMICAS MÁX.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.PhosphorWhite
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = VhsColors.PhosphorWhite,
+                    maxLines = 1
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1268,12 +1295,13 @@ private fun GraphicsSettingsPane(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = "EFECTOS VHS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VhsColors.PhosphorWhite
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = VhsColors.PhosphorWhite,
+                    maxLines = 1
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1293,24 +1321,25 @@ private fun GraphicsSettingsPane(
             }
         }
 
-        // Row 4: Main Menu Power Save Toggle
+        // Row 4: Main Menu Power Save Toggle (compact so all 4 rows fit without scroll)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(VhsColors.PanelBg.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
                 .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                 Text(
                     text = "Ahorro en menú principal",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = VhsColors.PhosphorWhite
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VhsColors.PhosphorWhite,
+                    maxLines = 1
                 )
                 Text(
-                    text = "Limita el fondo 3D del menú a 30 FPS y 0.70×",
+                    text = "Fondo 3D del menú a 30 FPS y 0.70×",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                     color = VhsColors.MutedText,
                     maxLines = 1,

@@ -757,6 +757,38 @@ fun ActiveGameHud(
                         }
                     }
                 }
+
+                // Collapsed Creative Debug chip docked cleanly under top-left status bars (hidden in global Online)
+                if (hud.creativeMode && !uiState.isCloudOnlineMode && !uiState.debugPanel.isOpen) {
+                    Spacer(Modifier.height(4.dp))
+                    DebugSidePanel(
+                        hud = hud,
+                        state = uiState.debugPanel,
+                        debugRemotePlayer = uiState.debugRemotePlayer,
+                        onToggleOpen = onToggleDebugPanel,
+                        onSpawnHowler = onToggleDebugHowler,
+                        onSpawnLevel1Entity = onSpawnDebugLevel1Entity,
+                        onSpawnDebugOutpost = onSpawnDebugOutpost,
+                        onToggleFreezeAi = onToggleDebugFreezeAi,
+                        onToggleGhostImmortal = onToggleDebugGhostImmortal,
+                        onBringEntity = onBringDebugEntity,
+                        onForceEntityState = onForceDebugEntityState,
+                        onRemoveEntity = onRemoveDebugEntity,
+                        onClearDebugEntities = onClearDebugEntities,
+                        onSelectTeleportGroup = onSelectDebugTeleportGroup,
+                        onSelectTeleportCategory = onSelectDebugTeleportCategory,
+                        onStepTeleportResult = onStepDebugTeleportResult,
+                        onTeleportToSelected = onTeleportToSelectedDebugTarget,
+                        onTeleportToManualCoords = onTeleportToManualCoords,
+                        onReturnPreviousPosition = onReturnPreviousDebugPosition,
+                        onSwitchLevelFloor = onSwitchLevelFloor,
+                        onForcePowerState = onForceLevel1PowerState,
+                        onRestockTraders = onRestockAllTraders,
+                        onDebugRemotePlayerChanged = onDebugRemotePlayerChanged,
+                        perfMonitorEnabled = uiState.perfMonitorEnabled,
+                        onTogglePerfMonitor = onTogglePerfMonitor
+                    )
+                }
             }
 
             // Top-right: Timer + Mochila + Pausa + MiniMapRadar
@@ -772,8 +804,12 @@ fun ActiveGameHud(
                     Text(
                         text = formatTime(hud.elapsedTimeSec),
                         style = MaterialTheme.typography.titleMedium,
-                        color = VhsColors.PhosphorWhite
+                        color = VhsColors.PhosphorWhite,
+                        modifier = Modifier
+                            .background(VhsColors.PanelBg.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                     )
+                    Spacer(Modifier.width(6.dp))
                     Button(
                         onClick = onOpenInventory,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
@@ -936,8 +972,8 @@ fun ActiveGameHud(
                 )
             }
 
-            // 3-tab Side Debug Drawer (Entidades / Teletransporte / Mundo) — strictly hidden in global Online
-            if (hud.creativeMode && !uiState.isCloudOnlineMode) {
+            // Open 3-tab Side Debug Drawer (Entidades / Teletransporte / Mundo) — strictly hidden in global Online
+            if (hud.creativeMode && !uiState.isCloudOnlineMode && uiState.debugPanel.isOpen) {
                 DebugSidePanel(
                     hud = hud,
                     state = uiState.debugPanel,
@@ -964,18 +1000,14 @@ fun ActiveGameHud(
                     onDebugRemotePlayerChanged = onDebugRemotePlayerChanged,
                     perfMonitorEnabled = uiState.perfMonitorEnabled,
                     onTogglePerfMonitor = onTogglePerfMonitor,
-                    modifier = if (uiState.debugPanel.isOpen) {
-                        Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(vertical = 8.dp)
-                    } else {
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = if (build.active || uiState.toastMessage != null) 44.dp else 4.dp)
-                    }
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(vertical = 6.dp)
                 )
             }
 
+            // Hide touch movement/hotbar/action controls while Debug panel is open so nothing overlaps
+            if (!uiState.debugPanel.isOpen) {
             // Bottom-left: Joystick + compact CORRER button with integrated stamina bar
             Row(
                 modifier = Modifier
@@ -1304,6 +1336,7 @@ fun ActiveGameHud(
                     }
                 }
             }
+            } // end if (!uiState.debugPanel.isOpen)
         }
 
         // Level 1 Trader Outpost 2-panel barter overlay

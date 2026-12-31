@@ -168,12 +168,12 @@ fun DebugSidePanel(
 
     Column(
         modifier = modifier
-            .widthIn(min = 310.dp, max = 368.dp)
-            .fillMaxHeight(0.88f)
-            .background(BackroomsUiTheme.PanelSolid.copy(alpha = 0.94f), BackroomsUiTheme.PanelShape)
+            .widthIn(min = 430.dp, max = 560.dp)
+            .fillMaxHeight(0.92f)
+            .background(BackroomsUiTheme.PanelSolid.copy(alpha = 0.95f), BackroomsUiTheme.PanelShape)
             .border(1.5.dp, BackroomsUiTheme.AccentMint.copy(alpha = 0.78f), BackroomsUiTheme.PanelShape)
             .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         // Drawer header
         Row(
@@ -313,185 +313,215 @@ private fun EntitiesDebugTab(
     onClearDebugEntities: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LazyColumn(
+    Row(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        item {
-            Text(
-                text = "INVOCAR DELANTE (6–8 m)",
-                style = MaterialTheme.typography.labelSmall,
-                color = BackroomsUiTheme.AccentMustard
-            )
-        }
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                DebugMiniButton(
-                    label = "Howler N0",
-                    onClick = onSpawnHowler,
-                    accent = BackroomsUiTheme.AccentRed,
-                    testTag = "dbg_spawn_howler",
-                    modifier = Modifier.weight(1f)
-                )
-                DebugMiniButton(
-                    label = "Faceling",
-                    onClick = { onSpawnLevel1Entity(Level1EntityKind.FACELING) },
-                    accent = BackroomsUiTheme.TextPrimary,
-                    testTag = "dbg_spawn_faceling",
-                    modifier = Modifier.weight(1f)
-                )
-                DebugMiniButton(
-                    label = "Skin-Stl.",
-                    onClick = { onSpawnLevel1Entity(Level1EntityKind.SKIN_STEALER) },
-                    accent = BackroomsUiTheme.AccentRed,
-                    testTag = "dbg_spawn_skinstealer",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                DebugMiniButton(
-                    label = "Hound",
-                    onClick = { onSpawnLevel1Entity(Level1EntityKind.HOUND) },
-                    accent = BackroomsUiTheme.AccentAmber,
-                    testTag = "dbg_spawn_hound",
-                    modifier = Modifier.weight(1f)
-                )
-                DebugMiniButton(
-                    label = "Smiler",
-                    onClick = { onSpawnLevel1Entity(Level1EntityKind.SMILER) },
-                    accent = BackroomsUiTheme.AccentBlue,
-                    testTag = "dbg_spawn_smiler",
-                    modifier = Modifier.weight(1f)
-                )
-                DebugMiniButton(
-                    label = "Puesto NPC",
-                    onClick = onSpawnDebugOutpost,
-                    accent = BackroomsUiTheme.AccentMint,
-                    testTag = "dbg_spawn_trader_outpost",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        // Inspection toggles
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                DebugToggleChip(
-                    label = if (state.freezeAi) "IA: CONGELADA" else "Congelar IA",
-                    active = state.freezeAi,
-                    onClick = onToggleFreezeAi,
-                    testTag = "dbg_toggle_freeze_ai",
-                    modifier = Modifier.weight(1f)
-                )
-                DebugToggleChip(
-                    label = if (state.ghostImmortal) "FANTASMA: ON" else "Ignorar jug.",
-                    active = state.ghostImmortal,
-                    onClick = onToggleGhostImmortal,
-                    testTag = "dbg_toggle_ghost",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        // Left column: entity spawners, AI/Ghost toggles, and Clear Debug action
+        LazyColumn(
+            modifier = Modifier
+                .weight(0.46f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            item {
                 Text(
-                    text = "ENTIDADES ACTIVAS (${state.entities.size})",
+                    text = "INVOCAR (6–8 m)",
                     style = MaterialTheme.typography.labelSmall,
-                    color = BackroomsUiTheme.AccentAmber
+                    color = BackroomsUiTheme.AccentMustard
                 )
+            }
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    DebugMiniButton(
+                        label = "Howler N0",
+                        onClick = onSpawnHowler,
+                        accent = BackroomsUiTheme.AccentRed,
+                        testTag = "dbg_spawn_howler",
+                        modifier = Modifier.weight(1f)
+                    )
+                    DebugMiniButton(
+                        label = "Faceling",
+                        onClick = { onSpawnLevel1Entity(Level1EntityKind.FACELING) },
+                        accent = BackroomsUiTheme.TextPrimary,
+                        testTag = "dbg_spawn_faceling",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    DebugMiniButton(
+                        label = "Skin-Stl.",
+                        onClick = { onSpawnLevel1Entity(Level1EntityKind.SKIN_STEALER) },
+                        accent = BackroomsUiTheme.AccentRed,
+                        testTag = "dbg_spawn_skinstealer",
+                        modifier = Modifier.weight(1f)
+                    )
+                    DebugMiniButton(
+                        label = "Hound",
+                        onClick = { onSpawnLevel1Entity(Level1EntityKind.HOUND) },
+                        accent = BackroomsUiTheme.AccentAmber,
+                        testTag = "dbg_spawn_hound",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    DebugMiniButton(
+                        label = "Smiler",
+                        onClick = { onSpawnLevel1Entity(Level1EntityKind.SMILER) },
+                        accent = BackroomsUiTheme.AccentBlue,
+                        testTag = "dbg_spawn_smiler",
+                        modifier = Modifier.weight(1f)
+                    )
+                    DebugMiniButton(
+                        label = "Puesto NPC",
+                        onClick = onSpawnDebugOutpost,
+                        accent = BackroomsUiTheme.AccentMint,
+                        testTag = "dbg_spawn_trader_outpost",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    DebugToggleChip(
+                        label = if (state.freezeAi) "IA: PAUSA" else "Congelar IA",
+                        active = state.freezeAi,
+                        onClick = onToggleFreezeAi,
+                        testTag = "dbg_toggle_freeze_ai",
+                        modifier = Modifier.weight(1f)
+                    )
+                    DebugToggleChip(
+                        label = if (state.ghostImmortal) "FANTASMA" else "Ignorar jug.",
+                        active = state.ghostImmortal,
+                        onClick = onToggleGhostImmortal,
+                        testTag = "dbg_toggle_ghost",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            item {
                 OutlinedButton(
                     onClick = onClearDebugEntities,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     shape = BackroomsUiTheme.ChipShape,
                     modifier = Modifier
+                        .fillMaxWidth()
                         .height(48.dp)
                         .testTag("dbg_clear_entities")
                 ) {
-                    Text("LIMPIAR DBG", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = BackroomsUiTheme.AccentRed)
+                    Text(
+                        "LIMPIAR DBG",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = BackroomsUiTheme.AccentRed
+                    )
                 }
             }
         }
 
-        if (state.entities.isEmpty()) {
-            item {
-                Text(
-                    text = "Sin entidades activas en este piso.",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp),
-                    color = BackroomsUiTheme.TextMuted
-                )
-            }
-        } else {
-            items(state.entities, key = { it.id }) { ent ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(BackroomsUiTheme.SurfaceDark, BackroomsUiTheme.SlotShape)
-                        .border(1.dp, BackroomsUiTheme.BorderMuted, BackroomsUiTheme.SlotShape)
-                        .padding(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+        // Right column: active entities inspector list
+        Column(
+            modifier = Modifier
+                .weight(0.54f)
+                .fillMaxHeight()
+                .background(BackroomsUiTheme.SurfaceDark.copy(alpha = 0.55f), BackroomsUiTheme.SlotShape)
+                .border(1.dp, BackroomsUiTheme.BorderMuted, BackroomsUiTheme.SlotShape)
+                .padding(7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "ACTIVAS (${state.entities.size})",
+                style = MaterialTheme.typography.labelSmall,
+                color = BackroomsUiTheme.AccentAmber
+            )
+            if (state.entities.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Sin entidades activas en este piso.",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp),
+                        color = BackroomsUiTheme.TextMuted
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${ent.label}${if (ent.isDebug) " [DBG]" else ""} · P${ent.floor}",
-                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 11.sp),
-                                color = BackroomsUiTheme.AccentMustard,
-                                maxLines = 1
-                            )
-                            val timerTxt = if (ent.statusTimerSec > 0.1f) " · Stun ${"%.1f".format(ent.statusTimerSec)}s" else ""
-                            Text(
-                                text = "${ent.stateName} · ${ent.distanceMeters.toInt()} m$timerTxt",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = BackroomsUiTheme.AccentMint
-                            )
-                        }
-                        IconButton(
-                            onClick = { onBringEntity(ent.id) },
-                            modifier = Modifier.testTag("dbg_bring_${ent.id}")
+                    items(state.entities, key = { it.id }) { ent ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(BackroomsUiTheme.PanelBg, BackroomsUiTheme.SlotShape)
+                                .border(1.dp, BackroomsUiTheme.BorderMuted, BackroomsUiTheme.SlotShape)
+                                .padding(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.MyLocation,
-                                contentDescription = "Traer entidad aquí",
-                                tint = BackroomsUiTheme.AccentAmber
-                            )
-                        }
-                        IconButton(
-                            onClick = { onRemoveEntity(ent.id) },
-                            modifier = Modifier.testTag("dbg_del_${ent.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Delete,
-                                contentDescription = "Eliminar entidad",
-                                tint = BackroomsUiTheme.AccentRed
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf("PATROL" to "Patrol", "INVESTIGATE" to "Invest.", "CHASE" to "Chase", "STUNNED" to "Stun").forEach { (cmd, lbl) ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .background(BackroomsUiTheme.PanelBg, BackroomsUiTheme.ChipShape)
-                                    .border(1.dp, BackroomsUiTheme.BorderMuted, BackroomsUiTheme.ChipShape)
-                                    .clickable { onForceEntityState(ent.id, cmd) },
-                                contentAlignment = Alignment.Center
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(lbl, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = BackroomsUiTheme.TextPrimary)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${ent.label}${if (ent.isDebug) " [DBG]" else ""} · P${ent.floor}",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 11.sp),
+                                        color = BackroomsUiTheme.AccentMustard,
+                                        maxLines = 1
+                                    )
+                                    val timerTxt = if (ent.statusTimerSec > 0.1f) " · Stun ${"%.1f".format(ent.statusTimerSec)}s" else ""
+                                    Text(
+                                        text = "${ent.stateName} · ${ent.distanceMeters.toInt()} m$timerTxt",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        color = BackroomsUiTheme.AccentMint,
+                                        maxLines = 1
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onBringEntity(ent.id) },
+                                    modifier = Modifier.testTag("dbg_bring_${ent.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MyLocation,
+                                        contentDescription = "Traer entidad aquí",
+                                        tint = BackroomsUiTheme.AccentAmber
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveEntity(ent.id) },
+                                    modifier = Modifier.testTag("dbg_del_${ent.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = "Eliminar entidad",
+                                        tint = BackroomsUiTheme.AccentRed
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf("PATROL" to "Patrol", "INVESTIGATE" to "Invest.", "CHASE" to "Chase", "STUNNED" to "Stun").forEach { (cmd, lbl) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .background(BackroomsUiTheme.SurfaceDark, BackroomsUiTheme.ChipShape)
+                                            .border(1.dp, BackroomsUiTheme.BorderMuted, BackroomsUiTheme.ChipShape)
+                                            .clickable { onForceEntityState(ent.id, cmd) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            lbl,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                            color = BackroomsUiTheme.TextPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

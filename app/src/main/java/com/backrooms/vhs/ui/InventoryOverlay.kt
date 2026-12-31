@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -176,7 +177,7 @@ fun InventoryOverlay(
                                 .testTag("creative_toggle_view_btn")
                         ) {
                             Text(
-                                text = if (creativeTabMode) "MOCHILA" else "CATÁLOGO (27)",
+                                text = if (creativeTabMode) "MOCHILA" else "CATÁLOGO (${ItemType.entries.size})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = BackroomsUiTheme.AccentMint,
                                 maxLines = 1
@@ -376,7 +377,7 @@ fun InventoryOverlay(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(56.dp)
+                                        .heightIn(min = 58.dp)
                                         .clip(BackroomsUiTheme.SlotShape)
                                         .background(BackroomsUiTheme.PanelBg)
                                         .border(1.dp, accent.copy(alpha = 0.65f), BackroomsUiTheme.SlotShape)
@@ -387,7 +388,7 @@ fun InventoryOverlay(
                                             onAddCreativeItem(item, dest)
                                             targetCreativeHotbarIdx = -1
                                         }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
                                         .testTag("creative_item_${item.id}"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -400,13 +401,13 @@ fun InventoryOverlay(
                                     )
                                     Column(
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         Text(
                                             text = item.displayName,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
                                             color = BackroomsUiTheme.TextPrimary,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
@@ -436,11 +437,11 @@ fun InventoryOverlay(
                                 } else {
                                     "BARRA 1–5 · TOCA UN SLOT PARA ELEGIR DESTINO"
                                 },
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 12.sp),
                                 color = if (targetCreativeHotbarIdx >= 0) BackroomsUiTheme.AccentMint else BackroomsUiTheme.TextMuted,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 for (i in 0 until HOTBAR_SLOT_COUNT) {
@@ -604,9 +605,9 @@ fun InventoryOverlay(
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
                                             text = selectedStack.type.displayName,
-                                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, lineHeight = 16.sp),
                                             color = BackroomsUiTheme.TextPrimary,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Row(
@@ -622,10 +623,11 @@ fun InventoryOverlay(
                                                     .border(1.dp, accent.copy(alpha = 0.65f), BackroomsUiTheme.ChipShape)
                                                     .padding(horizontal = 5.dp, vertical = 1.dp)
                                             )
+                                            val isInf = creativeMode && selectedStack.maxStack > 1
                                             Text(
-                                                text = if (creativeMode && selectedStack.maxStack > 1) "×∞" else "×${selectedStack.count} / ${selectedStack.maxStack}",
+                                                text = if (isInf) "INF" else "×${selectedStack.count} / ${selectedStack.maxStack}",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = BackroomsUiTheme.TextPrimary,
+                                                color = if (isInf) BackroomsUiTheme.AccentMint else BackroomsUiTheme.TextPrimary,
                                                 maxLines = 1
                                             )
                                         }
@@ -804,22 +806,16 @@ fun InventoryOverlay(
                                 }
                             }
 
-                            Button(
-                                onClick = onOpenCrafting,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = BackroomsUiTheme.AccentAmber,
-                                    contentColor = BackroomsUiTheme.BgVoid
-                                ),
-                                shape = BackroomsUiTheme.SlotShape,
+                            Text(
+                                text = "Toca una celda para ver detalles, usar, dividir o soltar el objeto.",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 14.sp),
+                                color = BackroomsUiTheme.TextMuted,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("inventory_bottom_craft_btn")
-                            ) {
-                                Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("IR A CRAFTEO", style = MaterialTheme.typography.labelSmall)
-                            }
+                                    .background(BackroomsUiTheme.PanelBg, BackroomsUiTheme.SlotShape)
+                                    .border(1.dp, BackroomsUiTheme.BorderMuted.copy(alpha = 0.5f), BackroomsUiTheme.SlotShape)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
                         }
                     }
                 }

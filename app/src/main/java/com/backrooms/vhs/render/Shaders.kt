@@ -80,7 +80,7 @@ void main() {
     float fogAmount = clamp(1.0 - exp(-fogExp), 0.0, 1.0);
     vec3 safeFog = clamp(uFogColor, 0.0, 1.0);
 
-    if (fogAmount >= 0.985 && uIsEmissive == 0) {
+    if (fogAmount >= 0.992 && uIsEmissive == 0) {
         fragColor = vec4(safeFog, 1.0);
         return;
     }
@@ -146,7 +146,8 @@ void main() {
         color = color / denom;
     }
 
-    color = mix(color, safeFog, fogAmount);
+    float appliedFog = (uIsEmissive == 1) ? (fogAmount * 0.68) : fogAmount;
+    color = mix(color, safeFog, appliedFog);
     fragColor = vec4(clamp(color, 0.0, 4.0), 1.0);
 }
 """

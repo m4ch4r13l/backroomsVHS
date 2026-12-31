@@ -281,13 +281,13 @@ private fun BackroomsAppRoot(
             }
             GameScreenMode.SAVE_SELECT -> viewModel.exitToMenuWithoutSave()
             GameScreenMode.MULTIPLAYER -> viewModel.closeMultiplayer()
+            GameScreenMode.SETTINGS -> viewModel.closeSettings()
             GameScreenMode.PAUSED,
             GameScreenMode.CRT,
             GameScreenMode.INVENTORY,
             GameScreenMode.CRAFTING,
             GameScreenMode.MAP,
-            GameScreenMode.STORAGE,
-            GameScreenMode.SETTINGS -> viewModel.closeOverlay()
+            GameScreenMode.STORAGE -> viewModel.resumeGameplay()
             else -> Unit
         }
     }
@@ -410,10 +410,35 @@ private fun BackroomsAppRoot(
             )
 
             GameScreenMode.PAUSED -> PauseOverlay(
-                slotLabel = uiState.activeSlot?.label ?: "Partida actual",
+                slotLabel = uiState.activeSlot?.label ?: if (uiState.isCloudOnlineMode) "Servidor Online" else "Partida actual",
+                seed = uiState.activeSlot?.seed ?: uiState.settings.seed,
+                levelLabel = "NIVEL ${uiState.hud.level.id}",
+                floorLabel = if (uiState.hud.level.id == 1) {
+                    when (uiState.hud.level1Floor) {
+                        1 -> "PISO +1"
+                        -1 -> "PISO -1"
+                        else -> "PISO 0"
+                    }
+                } else null,
+                creativeMode = uiState.settings.creativeMode && !uiState.isCloudOnlineMode,
+                isCloudOnlineMode = uiState.isCloudOnlineMode,
+                exitChunkDistance = if (uiState.isCloudOnlineMode) {
+                    com.backrooms.vhs.ui.GLOBAL_ONLINE_EXIT_CHUNK_DISTANCE
+                } else {
+                    uiState.activeSlot?.exitChunkDistance ?: uiState.settings.minExitDist
+                },
                 hasUnsavedChanges = uiState.hasUnsavedChanges,
                 saveStatusText = uiState.saveStatusText,
-                onResume = viewModel::closeOverlay,
+                debugOpen = uiState.debugPanel.isOpen,
+                onToggleDebug = if (uiState.settings.creativeMode && !uiState.isCloudOnlineMode) {
+                    {
+                        viewModel.resumeGameplay()
+                        if (!uiState.debugPanel.isOpen) {
+                            viewModel.toggleDebugPanel()
+                        }
+                    }
+                } else null,
+                onResume = viewModel::resumeGameplay,
                 onSave = { viewModel.saveCurrentGame() },
                 onSaveAndExit = viewModel::saveAndExitToMenu,
                 onOpenSettings = { viewModel.openSettings(SettingsTab.AUDIO) },
@@ -425,6 +450,8 @@ private fun BackroomsAppRoot(
                     } else {
                         "CONECTADO · ${mp.roomName} (${mp.peerCount}/${mp.maxPlayers})"
                     }
+                } else if (uiState.isCloudOnlineMode) {
+                    "ONLINE GLOBAL · ${uiState.cloudBackendLabel}"
                 } else null,
                 onLeaveMultiplayer = if (uiState.multiplayer.role != NetworkRole.NONE) {
                     { viewModel.leaveMultiplayerRoom() }
@@ -516,7 +543,7 @@ private fun BackroomsAppRoot(
                 onSignOutGoogle = { viewModel.signOutGoogle(localContext) },
                 onCheckAppUpdate = { viewModel.checkForAppUpdate() },
                 onOpenAppUpdate = { viewModel.openAppUpdateDownload(localContext) },
-                onClose = viewModel::closeOverlay
+                onClose = viewModel::closeSettings
             )
 
             GameScreenMode.MULTIPLAYER -> MultiplayerOverlay(

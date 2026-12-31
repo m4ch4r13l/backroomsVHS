@@ -72,7 +72,7 @@ fun ChalkStickerOverlay(
     var draftText by remember(chalk.customText) { mutableStateOf(chalk.customText) }
 
     val canPlace = chalk.previewValid && (isCreativeMode || chalk.chalkCount > 0)
-    val countBadge = if (isCreativeMode) "∞" else "×${chalk.chalkCount}"
+    val countBadge = if (isCreativeMode) "INF" else "×${chalk.chalkCount}"
 
     Surface(
         modifier = modifier

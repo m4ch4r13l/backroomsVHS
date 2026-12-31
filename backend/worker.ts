@@ -148,7 +148,7 @@ interface StorageBoxRow {
 const TOTAL_PLAYER_SLOTS = 20;
 const STORAGE_CRATE_SLOTS = 15;
 const REGION_CHUNKS = 4; // 4x4 chunks por Durable Object SectorRoom
-const SERVER_APP_VERSION = "1.8.2";
+const SERVER_APP_VERSION = "1.8.3";
 const GLOBAL_EXIT_CHUNK_DISTANCE = 100;
 
 type L1PowerState = "LIGHT_ON" | "FLICKER" | "BLACKOUT";

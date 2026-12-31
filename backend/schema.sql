@@ -1,4 +1,4 @@
--- Backrooms VHS v1.8.2 — Esquema Cloudflare D1 (multi-nivel y multi-piso)
+-- Backrooms VHS v1.8.3 — Esquema Cloudflare D1 (multi-nivel y multi-piso)
 -- Clave compuesta (level, floor, chunk_x, chunk_z) para aislar pisos -1, 0 y +1 en Nivel 1.
 
 CREATE TABLE IF NOT EXISTS users (
@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS users (
     respawn_base_json TEXT,
     inventory_json TEXT NOT NULL,
     inventory_version INTEGER NOT NULL DEFAULT 1,
-    app_version TEXT NOT NULL DEFAULT '1.8.2',
+    app_version TEXT NOT NULL DEFAULT '1.8.3',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );

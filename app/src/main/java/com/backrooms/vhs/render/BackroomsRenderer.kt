@@ -1065,9 +1065,9 @@ class BackroomsRenderer(
             else -> activeLevel.fogDensity
         }
         val desiredFarPlane = when {
-            blackoutFrame -> 24f
-            isL1Frame && chunkManager.currentFloor == -1 -> 34f
-            else -> (3.6f / fogDFrame.coerceAtLeast(0.06f) + 6f).coerceIn(28f, 48f)
+            blackoutFrame -> 30f
+            isL1Frame && chunkManager.currentFloor == -1 -> 44f
+            else -> (4.4f / fogDFrame.coerceAtLeast(0.055f) + 10f).coerceIn(36f, 62f)
         }
         ensureDynamicProjection(desiredFarPlane)
         updateCameraMatrices()
@@ -1082,8 +1082,11 @@ class BackroomsRenderer(
             activeFloor = chunkManager.currentFloor,
             powerState = chunkManager.powerState,
             requestedMaxLights = effectiveMaxLights(),
-            maxVisibleRange = currentFarPlane,
-            includePortalPreview = portalPreviewRenderedThisFrame
+            maxVisibleRange = currentFarPlane * 1.12f,
+            includePortalPreview = portalPreviewRenderedThisFrame,
+            camFwdX = lookDir[0],
+            camFwdZ = lookDir[2],
+            dt = dt
         )
 
         val clearFogR = when { blackoutFrame -> 0.008f; fpFrame != null -> fpFrame.fogR; else -> activeLevel.fogR }
@@ -3674,11 +3677,14 @@ class BackroomsRenderer(
         GLES30.glDisableVertexAttribArray(1); GLES30.glDisableVertexAttribArray(0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
 
-        // Subtle warm glow flare on held FLARE, STABLE_LAMP nozzle, or RADIO LED indicator
+        // Subtle warm glow flare on held FLASHLIGHT (when ON), FLARE, STABLE_LAMP nozzle, or RADIO LED indicator
         val equipped = localVisualState.equippedItem
-        if (playerModel.hasLocalTip && (equipped == ItemType.FLARE || equipped == ItemType.STABLE_LAMP || equipped == ItemType.WALKIE_RADIO)) {
+        val showFlashTipGlow = (localVisualState.showVirtualFlashlight || equipped == ItemType.FLASHLIGHT) &&
+            player.flashlightOn && player.battery > 0.5f
+        if (playerModel.hasLocalTip && (showFlashTipGlow || equipped == ItemType.FLARE || equipped == ItemType.STABLE_LAMP || equipped == ItemType.WALKIE_RADIO)) {
             val isFlare = equipped == ItemType.FLARE
             val isRadio = equipped == ItemType.WALKIE_RADIO
+            val isFlash = showFlashTipGlow && !isFlare && !isRadio && equipped != ItemType.STABLE_LAMP
             GLES30.glEnable(GLES30.GL_BLEND)
             GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
             GLES30.glDepthMask(false)
@@ -3697,6 +3703,11 @@ class BackroomsRenderer(
             GLES30.glEnableVertexAttribArray(1); GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 16, 8)
             GLES30.glUniform3f(uFlarePos, playerModel.lastLocalTipWorld[0], playerModel.lastLocalTipWorld[1], playerModel.lastLocalTipWorld[2])
             when {
+                isFlash -> {
+                    val batScale = (0.45f + 0.55f * (player.battery / 30f).coerceIn(0f, 1f))
+                    GLES30.glUniform1f(uFlareSize, 0.14f)
+                    GLES30.glUniform4f(uFlareColorAlpha, 0.98f, 0.95f, 0.84f, 0.34f * batScale)
+                }
                 isRadio -> {
                     val active = radioTransmitting || radioReceiving
                     GLES30.glUniform1f(uFlareSize, if (active) 0.14f else 0.08f)

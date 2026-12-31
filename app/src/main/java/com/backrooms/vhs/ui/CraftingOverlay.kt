@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -304,12 +305,12 @@ fun CraftingOverlay(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(58.dp)
+                                    .heightIn(min = 60.dp)
                                     .clip(BackroomsUiTheme.SlotShape)
                                     .background(bgCol)
                                     .border(if (isSelected) 2.dp else 1.dp, borderCol, BackroomsUiTheme.SlotShape)
                                     .clickable { selectedRecipeId = recipe.id }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
                                     .testTag("recipe_tile_${recipe.id}"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -326,9 +327,9 @@ fun CraftingOverlay(
                                 ) {
                                     Text(
                                         text = if (recipe.outputAmount > 1) "${recipe.title} ×${recipe.outputAmount}" else recipe.title,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
                                         color = if (craftable) BackroomsUiTheme.TextPrimary else BackroomsUiTheme.TextMuted,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     val statusText = when {
@@ -382,16 +383,16 @@ fun CraftingOverlay(
                                     } else {
                                         selectedRecipe.title
                                     },
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, lineHeight = 16.sp),
                                     color = BackroomsUiTheme.TextPrimary,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = selectedRecipe.description,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
                                     color = BackroomsUiTheme.TextMuted,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 FlowRow(
@@ -414,7 +415,7 @@ fun CraftingOverlay(
                                         val cellOk = creativeMode || cellHave >= 1
                                         val cellCol = if (cellOk) BackroomsUiTheme.AccentGreen else BackroomsUiTheme.AccentRed
                                         Text(
-                                            text = if (creativeMode) "Pila / Celda ∞/1" else "Pila / Celda $cellHave/1",
+                                            text = if (creativeMode) "Pila / Celda INF/1" else "Pila / Celda $cellHave/1",
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                             color = cellCol,
                                             modifier = Modifier
@@ -428,7 +429,7 @@ fun CraftingOverlay(
                                             val ok = creativeMode || have >= need
                                             val col = if (ok) BackroomsUiTheme.AccentGreen else BackroomsUiTheme.AccentRed
                                             Text(
-                                                text = if (creativeMode) "${item.displayName} ∞/$need" else "${item.displayName} $have/$need",
+                                                text = if (creativeMode) "${item.displayName} INF/$need" else "${item.displayName} $have/$need",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                                 color = col,
                                                 modifier = Modifier

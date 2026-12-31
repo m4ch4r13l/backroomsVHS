@@ -173,7 +173,19 @@ class SaveRepository(context: Context) {
 
     @Synchronized
     fun setLastActiveSlot(slotId: String) {
-        writeIndex(listSlots(), slotId)
+        markSlotAccessed(slotId)
+    }
+
+    @Synchronized
+    fun markSlotAccessed(slotId: String): SaveSlotMeta? {
+        val now = System.currentTimeMillis()
+        val current = listSlots()
+        val target = current.firstOrNull { it.id == slotId } ?: return null
+        val updated = target.copy(updatedAtMs = now)
+        val reordered = current.filter { it.id != slotId }.toMutableList()
+        reordered.add(0, updated)
+        writeIndex(reordered, slotId)
+        return updated
     }
 
     private fun purgeLegacySaves() {

@@ -94,6 +94,22 @@ enum class GameScreenMode {
     GAME_OVER
 }
 
+enum class SettingsReturnTarget {
+    MAIN_MENU,
+    PAUSE
+}
+
+sealed interface ActiveOverlay {
+    data object None : ActiveOverlay
+    data object Pause : ActiveOverlay
+    data class Settings(val returnTo: SettingsReturnTarget) : ActiveOverlay
+    data object Inventory : ActiveOverlay
+    data object Crafting : ActiveOverlay
+    data object Map : ActiveOverlay
+    data object Crt : ActiveOverlay
+    data object Storage : ActiveOverlay
+}
+
 val PLACEABLE_ITEMS: List<ItemType> = listOf(
     ItemType.WALL_MODULAR,
     ItemType.WALL_DOOR,
@@ -118,6 +134,7 @@ data class NpcDialogState(
 data class GameUiState(
     val mode: GameScreenMode = GameScreenMode.TITLE,
     val previousMode: GameScreenMode = GameScreenMode.TITLE,
+    val activeOverlay: ActiveOverlay = ActiveOverlay.None,
     val hud: HudSnapshot = HudSnapshot(),
     val inventory: InventoryState = InventoryState(),
     val settings: SavedSettings = SavedSettings(),
@@ -139,6 +156,7 @@ data class GameUiState(
     val activeCorpseExpiresAtMs: Long = 0L,
     val storageSlots: List<InventorySlot> = InventoryState.emptySlotList(STORAGE_CRATE_SLOTS),
     val saveSlots: List<SaveSlotMeta> = emptyList(),
+    val lastActiveSlotId: String? = null,
     val activeSlot: SaveSlotMeta? = null,
     val hasUnsavedChanges: Boolean = false,
     val saveStatusText: String? = null,
@@ -271,6 +289,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     _uiState.update {
                         it.copy(
                             mode = GameScreenMode.PLAYING,
+                            previousMode = GameScreenMode.PLAYING,
+                            activeOverlay = ActiveOverlay.None,
                             inventory = inv,
                             hasUnsavedChanges = false
                         )
@@ -315,7 +335,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     renderer.remotePlayers = emptyList()
                     renderer.isTitleMode = true
                     renderer.isPaused = false
-                    _uiState.update { it.copy(mode = GameScreenMode.TITLE, toastMessage = reason) }
+                    audioEngine.isPaused = false
+                    _uiState.update {
+                        it.copy(
+                            mode = GameScreenMode.TITLE,
+                            previousMode = GameScreenMode.TITLE,
+                            activeOverlay = ActiveOverlay.None,
+                            toastMessage = reason
+                        )
+                    }
                     clearToastAfterDelay()
                 }
             }
@@ -697,7 +725,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         // Load multi-slot save index off the main thread
         viewModelScope.launch(Dispatchers.IO) {
             val slots = saveRepo.listSlots()
-            _uiState.update { it.copy(saveSlots = slots) }
+            val lastId = saveRepo.getLastActiveSlotId() ?: slots.firstOrNull()?.id
+            _uiState.update { it.copy(saveSlots = slots, lastActiveSlotId = lastId) }
         }
 
         val initialRepo = updateChecker.getConfiguredRepo()
@@ -733,12 +762,20 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     fun openSaveSelect() {
         refreshSaveSlots()
-        _uiState.update { it.copy(mode = GameScreenMode.SAVE_SELECT, previousMode = GameScreenMode.TITLE) }
+        _uiState.update {
+            it.copy(
+                mode = GameScreenMode.SAVE_SELECT,
+                previousMode = GameScreenMode.TITLE,
+                activeOverlay = ActiveOverlay.None
+            )
+        }
     }
 
     fun continueLastGame() {
         val slots = saveRepo.listSlots()
-        val lastId = saveRepo.getLastActiveSlotId() ?: slots.firstOrNull()?.id
+        val lastId = saveRepo.getLastActiveSlotId()?.takeIf { id -> slots.any { it.id == id } }
+            ?: _uiState.value.lastActiveSlotId?.takeIf { id -> slots.any { it.id == id } }
+            ?: slots.firstOrNull()?.id
         if (lastId != null) {
             loadSlotAndPlay(lastId)
         } else {
@@ -771,9 +808,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             it.copy(
                 mode = GameScreenMode.PLAYING,
                 previousMode = GameScreenMode.PLAYING,
+                activeOverlay = ActiveOverlay.None,
                 inventory = startInv,
                 seedInput = seed.toString(),
                 activeSlot = meta,
+                lastActiveSlotId = meta.id,
                 saveSlots = saveRepo.listSlots(),
                 hasUnsavedChanges = true,
                 saveStatusText = null,
@@ -800,8 +839,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     fun loadSlotAndPlay(slotId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = saveRepo.loadSlot(slotId) ?: return@launch
-            val meta = loaded.meta
-            saveRepo.setLastActiveSlot(meta.id)
+            val meta = saveRepo.markSlotAccessed(loaded.meta.id) ?: loaded.meta
             val level = LevelType.entries.firstOrNull { it.id == meta.levelId } ?: LevelType.LEVEL_0
             val slotExitDist = meta.exitChunkDistance.coerceIn(1, 200)
 
@@ -838,8 +876,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 it.copy(
                     mode = GameScreenMode.PLAYING,
                     previousMode = GameScreenMode.PLAYING,
+                    activeOverlay = ActiveOverlay.None,
                     inventory = inv,
                     activeSlot = meta,
+                    lastActiveSlotId = meta.id,
                     seedInput = meta.seed.toString(),
                     saveSlots = saveRepo.listSlots(),
                     hasUnsavedChanges = false,
@@ -866,9 +906,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         viewModelScope.launch(Dispatchers.IO) {
             saveRepo.deleteSlot(slotId)
             val updated = saveRepo.listSlots()
+            val nextLastId = saveRepo.getLastActiveSlotId() ?: updated.firstOrNull()?.id
             _uiState.update { state ->
                 state.copy(
                     saveSlots = updated,
+                    lastActiveSlotId = nextLastId,
                     activeSlot = if (state.activeSlot?.id == slotId) null else state.activeSlot
                 )
             }
@@ -918,6 +960,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             _uiState.update {
                 it.copy(
                     activeSlot = updatedMeta,
+                    lastActiveSlotId = updatedMeta.id,
                     saveSlots = slots,
                     hasUnsavedChanges = false,
                     saveStatusText = "PARTIDA GUARDADA"
@@ -951,6 +994,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             it.copy(
                 mode = GameScreenMode.TITLE,
                 previousMode = GameScreenMode.TITLE,
+                activeOverlay = ActiveOverlay.None,
+                debugPanel = it.debugPanel.copy(isOpen = false),
                 isCloudOnlineMode = false,
                 hasUnsavedChanges = false,
                 saveStatusText = null
@@ -960,7 +1005,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     private fun refreshSaveSlots() {
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(saveSlots = saveRepo.listSlots()) }
+            val slots = saveRepo.listSlots()
+            val lastId = saveRepo.getLastActiveSlotId() ?: slots.firstOrNull()?.id
+            _uiState.update { it.copy(saveSlots = slots, lastActiveSlotId = lastId) }
         }
     }
 
@@ -992,7 +1039,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         buildMode.exit()
         pauseSimulation()
         audioEngine.isPaused = true
-        _uiState.update { it.copy(mode = GameScreenMode.PAUSED, previousMode = GameScreenMode.PLAYING, saveStatusText = null) }
+        _uiState.update {
+            it.copy(
+                mode = GameScreenMode.PAUSED,
+                previousMode = GameScreenMode.PLAYING,
+                activeOverlay = ActiveOverlay.Pause,
+                saveStatusText = null
+            )
+        }
     }
 
     fun openInventory() {
@@ -1001,7 +1055,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         buildMode.exit()
         pauseSimulation()
         audioEngine.isPaused = true
-        _uiState.update { it.copy(mode = GameScreenMode.INVENTORY, previousMode = GameScreenMode.PLAYING) }
+        _uiState.update {
+            it.copy(
+                mode = GameScreenMode.INVENTORY,
+                previousMode = GameScreenMode.PLAYING,
+                activeOverlay = ActiveOverlay.Inventory
+            )
+        }
     }
 
     fun openCrafting() {
@@ -1015,6 +1075,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             it.copy(
                 mode = GameScreenMode.CRAFTING,
                 previousMode = GameScreenMode.PLAYING,
+                activeOverlay = ActiveOverlay.Crafting,
                 nearCraftingTable = nearBench
             )
         }
@@ -1029,6 +1090,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             it.copy(
                 mode = GameScreenMode.MAP,
                 previousMode = GameScreenMode.PLAYING,
+                activeOverlay = ActiveOverlay.Map,
                 visitedCells = mapManager.getVisitedSnapshot(level),
                 mapMarkers = mapManager.getMarkers(level),
                 mapStickers = mapManager.getStickers(level),
@@ -1048,6 +1110,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             it.copy(
                 mode = GameScreenMode.CRT,
                 previousMode = GameScreenMode.PLAYING,
+                activeOverlay = ActiveOverlay.Crt,
                 visitedCells = mapManager.getVisitedSnapshot(level),
                 mapMarkers = mapManager.getMarkers(level),
                 mapStickers = mapManager.getStickers(level),
@@ -1082,17 +1145,35 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     }
 
     fun openSettings(initialTab: SettingsTab = SettingsTab.AUDIO) {
-        val cur = _uiState.value.mode
-        if (cur == GameScreenMode.SETTINGS) {
+        val state = _uiState.value
+        if (state.activeOverlay is ActiveOverlay.Settings || state.mode == GameScreenMode.SETTINGS) {
             _uiState.update { it.copy(activeSettingsTab = initialTab) }
             return
         }
+        val returnTo = when (state.mode) {
+            GameScreenMode.PAUSED,
+            GameScreenMode.PLAYING,
+            GameScreenMode.INVENTORY,
+            GameScreenMode.CRAFTING,
+            GameScreenMode.MAP,
+            GameScreenMode.CRT,
+            GameScreenMode.STORAGE -> SettingsReturnTarget.PAUSE
+            else -> SettingsReturnTarget.MAIN_MENU
+        }
         buildMode.exit()
-        pauseSimulation()
+        if (returnTo == SettingsReturnTarget.PAUSE) {
+            pauseSimulation()
+            audioEngine.isPaused = true
+        } else {
+            renderer.isTitleMode = true
+            renderer.isPaused = false
+            audioEngine.isPaused = false
+        }
         _uiState.update {
             it.copy(
                 mode = GameScreenMode.SETTINGS,
-                previousMode = cur,
+                previousMode = if (returnTo == SettingsReturnTarget.PAUSE) GameScreenMode.PAUSED else GameScreenMode.TITLE,
+                activeOverlay = ActiveOverlay.Settings(returnTo),
                 activeSettingsTab = initialTab
             )
         }
@@ -1102,22 +1183,75 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         _uiState.update { it.copy(activeSettingsTab = tab) }
     }
 
-    fun closeOverlay() {
-        val prev = _uiState.value.previousMode
-        val resumeMode = when (prev) {
-            GameScreenMode.TITLE, GameScreenMode.SAVE_SELECT, GameScreenMode.PAUSED -> prev
-            else -> GameScreenMode.PLAYING
+    fun closeSettings() {
+        val returnTo = (_uiState.value.activeOverlay as? ActiveOverlay.Settings)?.returnTo
+            ?: if (renderer.isTitleMode) SettingsReturnTarget.MAIN_MENU else SettingsReturnTarget.PAUSE
+        if (returnTo == SettingsReturnTarget.PAUSE) {
+            pauseSimulation()
+            audioEngine.isPaused = true
+            _uiState.update {
+                it.copy(
+                    mode = GameScreenMode.PAUSED,
+                    previousMode = GameScreenMode.PLAYING,
+                    activeOverlay = ActiveOverlay.Pause
+                )
+            }
+        } else {
+            renderer.isTitleMode = true
+            renderer.isPaused = false
+            audioEngine.isPaused = false
+            _uiState.update {
+                it.copy(
+                    mode = GameScreenMode.TITLE,
+                    previousMode = GameScreenMode.TITLE,
+                    activeOverlay = ActiveOverlay.None
+                )
+            }
         }
-        renderer.isPaused = (resumeMode != GameScreenMode.PLAYING)
-        audioEngine.isPaused = (resumeMode == GameScreenMode.PAUSED)
+    }
+
+    fun resumeGameplay() {
+        renderer.isTitleMode = false
+        renderer.isPaused = false
+        audioEngine.isPaused = false
         _uiState.update {
             it.copy(
-                mode = resumeMode,
-                activeStorageId = if (resumeMode == GameScreenMode.PLAYING) null else it.activeStorageId,
-                activeCorpseId = if (resumeMode == GameScreenMode.PLAYING) null else it.activeCorpseId,
-                activeWorldContainerId = if (resumeMode == GameScreenMode.PLAYING) null else it.activeWorldContainerId,
-                activeCorpseExpiresAtMs = if (resumeMode == GameScreenMode.PLAYING) 0L else it.activeCorpseExpiresAtMs
+                mode = GameScreenMode.PLAYING,
+                previousMode = GameScreenMode.PLAYING,
+                activeOverlay = ActiveOverlay.None,
+                saveStatusText = null,
+                activeStorageId = null,
+                activeCorpseId = null,
+                activeWorldContainerId = null,
+                activeCorpseExpiresAtMs = 0L
             )
+        }
+    }
+
+    fun closeOverlay() {
+        val state = _uiState.value
+        when (state.activeOverlay) {
+            is ActiveOverlay.Settings -> closeSettings()
+            ActiveOverlay.Pause,
+            ActiveOverlay.Inventory,
+            ActiveOverlay.Crafting,
+            ActiveOverlay.Map,
+            ActiveOverlay.Crt,
+            ActiveOverlay.Storage -> resumeGameplay()
+            ActiveOverlay.None -> {
+                when (state.mode) {
+                    GameScreenMode.SETTINGS -> closeSettings()
+                    GameScreenMode.PAUSED,
+                    GameScreenMode.INVENTORY,
+                    GameScreenMode.CRAFTING,
+                    GameScreenMode.MAP,
+                    GameScreenMode.CRT,
+                    GameScreenMode.STORAGE -> resumeGameplay()
+                    GameScreenMode.SAVE_SELECT -> exitToMenuWithoutSave()
+                    GameScreenMode.MULTIPLAYER -> closeMultiplayer()
+                    else -> Unit
+                }
+            }
         }
     }
 
@@ -2129,6 +2263,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     it.copy(
                         mode = GameScreenMode.TITLE,
                         previousMode = GameScreenMode.TITLE,
+                        activeOverlay = ActiveOverlay.None,
                         isCloudOnlineMode = false,
                         hasUnsavedChanges = false,
                         saveStatusText = null
@@ -2203,6 +2338,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 it.copy(
                     mode = GameScreenMode.PLAYING,
                     previousMode = GameScreenMode.PLAYING,
+                    activeOverlay = ActiveOverlay.None,
                     activeSlot = null, // Separado de los slots locales Offline
                     isCloudOnlineMode = true,
                     inventory = cloudState.inventory,
@@ -2402,8 +2538,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     fun onHostResume() {
         audioEngine.start()
-        val mode = _uiState.value.mode
-        audioEngine.isPaused = (mode == GameScreenMode.INVENTORY || mode == GameScreenMode.CRAFTING || mode == GameScreenMode.STORAGE || mode == GameScreenMode.PAUSED || mode == GameScreenMode.CRT)
+        val state = _uiState.value
+        audioEngine.isPaused = when (val ov = state.activeOverlay) {
+            ActiveOverlay.Pause,
+            ActiveOverlay.Inventory,
+            ActiveOverlay.Crafting,
+            ActiveOverlay.Storage,
+            ActiveOverlay.Crt -> true
+            is ActiveOverlay.Settings -> ov.returnTo == SettingsReturnTarget.PAUSE
+            ActiveOverlay.None, ActiveOverlay.Map -> false
+        }
         multiplayer.onAppForegrounded()
     }
 
@@ -2602,6 +2746,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             it.copy(
                 mode = GameScreenMode.STORAGE,
                 previousMode = GameScreenMode.PLAYING,
+                activeOverlay = ActiveOverlay.Storage,
                 activeStorageId = null,
                 activeCorpseId = null,
                 activeWorldContainerId = cid,
@@ -2690,6 +2835,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             it.copy(
                 mode = GameScreenMode.CRAFTING,
                 previousMode = GameScreenMode.PLAYING,
+                activeOverlay = ActiveOverlay.Crafting,
                 nearCraftingTable = true
             )
         }
@@ -2706,6 +2852,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             it.copy(
                 mode = GameScreenMode.STORAGE,
                 previousMode = GameScreenMode.PLAYING,
+                activeOverlay = ActiveOverlay.Storage,
                 activeStorageId = structureId,
                 activeCorpseId = null,
                 activeWorldContainerId = null,
@@ -2731,6 +2878,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 it.copy(
                     mode = GameScreenMode.STORAGE,
                     previousMode = GameScreenMode.PLAYING,
+                    activeOverlay = ActiveOverlay.Storage,
                     activeStorageId = null,
                     activeCorpseId = null,
                     activeWorldContainerId = corpseId,
@@ -2756,6 +2904,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             it.copy(
                 mode = GameScreenMode.STORAGE,
                 previousMode = GameScreenMode.PLAYING,
+                activeOverlay = ActiveOverlay.Storage,
                 activeStorageId = null,
                 activeCorpseId = corpseId,
                 activeWorldContainerId = null,

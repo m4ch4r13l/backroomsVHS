@@ -244,6 +244,7 @@ class PlayerModel {
                     forearmMat = rForearmMat,
                     item = state.equippedItem,
                     isFlashlight = state.showVirtualFlashlight,
+                    flashlightLit = state.flashlightOn,
                     uModel = uModel,
                     uIsEmissive = uIsEmissive,
                     strideBytes = strideBytes,
@@ -407,6 +408,7 @@ class PlayerModel {
             forearmMat = vmArmMat,
             item = state.equippedItem,
             isFlashlight = state.showVirtualFlashlight,
+            flashlightLit = state.flashlightOn,
             uModel = uModel,
             uIsEmissive = uIsEmissive,
             strideBytes = strideBytes,
@@ -419,6 +421,7 @@ class PlayerModel {
         forearmMat: FloatArray,
         item: ItemType?,
         isFlashlight: Boolean,
+        flashlightLit: Boolean,
         uModel: Int,
         uIsEmissive: Int,
         strideBytes: Int,
@@ -453,7 +456,16 @@ class PlayerModel {
             outTipWorld[2] = tipOut[2]
         }
 
-        drawParts(parts, itemMat, uModel, uIsEmissive, strideBytes, textures)
+        val suppressFlashLens = (isFlashlight || item == ItemType.FLASHLIGHT) && !flashlightLit
+        drawParts(
+            parts = parts,
+            matrix = itemMat,
+            uModel = uModel,
+            uIsEmissive = uIsEmissive,
+            strideBytes = strideBytes,
+            textures = textures,
+            suppressLensEmissive = suppressFlashLens
+        )
         return outTipWorld != null
     }
 
@@ -464,12 +476,18 @@ class PlayerModel {
         uIsEmissive: Int,
         strideBytes: Int,
         textures: ProceduralTextures,
-        suitOverride: MaterialId? = null
+        suitOverride: MaterialId? = null,
+        suppressLensEmissive: Boolean = false
     ) {
         GLES30.glUniformMatrix4fv(uModel, 1, false, matrix, 0)
         for (i in parts.indices) {
             val p = parts[i]
-            val resolvedMat = if (suitOverride != null && p.material == MaterialId.HAZMAT_SUIT) suitOverride else p.material
+            val baseMat = if (suitOverride != null && p.material == MaterialId.HAZMAT_SUIT) suitOverride else p.material
+            val resolvedMat = if (suppressLensEmissive && baseMat == MaterialId.LAMP_EMISSIVE) {
+                MaterialId.METAL
+            } else {
+                baseMat
+            }
             val emissive = resolvedMat == MaterialId.LAMP_EMISSIVE ||
                 resolvedMat == MaterialId.LAMP_AMBER ||
                 resolvedMat == MaterialId.LAMP_RED ||

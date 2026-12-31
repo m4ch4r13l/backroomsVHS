@@ -26,16 +26,16 @@ data class ItemHoldTransform(
 object HeldItemTransforms {
 
     val FLASHLIGHT = ItemHoldTransform(
-        scale = 0.35f,
-        offsetX = 0f,
-        offsetY = -0.02f,
-        offsetZ = 0.14f,
-        rotX = 0f,
-        rotY = 0f,
+        scale = 0.34f,
+        offsetX = 0.015f,
+        offsetY = 0.01f,
+        offsetZ = 0.165f,
+        rotX = -5f,
+        rotY = 8f,
         rotZ = 0f,
         tipLocalX = 0f,
         tipLocalY = 0f,
-        tipLocalZ = 0.25f
+        tipLocalZ = 0.23f
     )
 
     private val GENERIC_FALLBACK = ItemHoldTransform(

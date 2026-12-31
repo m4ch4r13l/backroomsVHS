@@ -196,7 +196,7 @@ fun NotePlacementOverlayBar(
     modifier: Modifier = Modifier
 ) {
     val canPlace = state.previewValid && (isCreativeMode || state.noteCount > 0)
-    val countBadge = if (isCreativeMode) "∞" else "×${state.noteCount}"
+    val countBadge = if (isCreativeMode) "INF" else "×${state.noteCount}"
 
     Surface(
         modifier = modifier

@@ -780,13 +780,84 @@ object MeshBuilder {
         fun buf(m: MaterialId) = bufs.getOrPut(m) { VertexBuffer(192) }
 
         if (isFlashlight || item == com.backrooms.vhs.game.ItemType.FLASHLIGHT) {
-            // Cylindrical-boxy tactical flashlight aligned along +Z (lens faces forward)
-            addBox(buf(MaterialId.HAZMAT_DARK), -0.055f, -0.055f, -0.22f, 0.055f, 0.055f, 0.08f, 1.4f, 0.92f)
-            // Wider reflector head collar
-            addBox(buf(MaterialId.METAL), -0.082f, -0.082f, 0.08f, 0.082f, 0.082f, 0.22f, 1.2f, 0.98f)
-            // Recessed glowing lens face (+Z)
-            addBox(buf(MaterialId.LAMP_EMISSIVE), -0.064f, -0.064f, 0.21f, 0.064f, 0.064f, 0.235f, 1.0f, 1.0f)
-            return bufs.values.filter { it.size > 0 }.map { it.toBatch(bufs.entries.first { e -> e.value === it }.key) }
+            fun addCylinderZ(
+                vb: VertexBuffer,
+                z0: Float,
+                z1: Float,
+                r0: Float,
+                r1: Float,
+                sides: Int = 10,
+                capBack: Boolean = false,
+                capFront: Boolean = false,
+                ao: Float = 0.94f
+            ) {
+                val twoPi = (kotlin.math.PI * 2.0).toFloat()
+                val dz = (z1 - z0).coerceAtLeast(0.0001f)
+                val slopeZ = (r0 - r1) / dz
+                val normLen = kotlin.math.sqrt(1f + slopeZ * slopeZ).coerceAtLeast(0.001f)
+                val nzSide = slopeZ / normLen
+                val nRad = 1f / normLen
+
+                for (i in 0 until sides) {
+                    val a0 = twoPi * i / sides
+                    val a1 = twoPi * (i + 1) / sides
+                    val aMid = (a0 + a1) * 0.5f
+                    val c0 = kotlin.math.cos(a0)
+                    val s0 = kotlin.math.sin(a0)
+                    val c1 = kotlin.math.cos(a1)
+                    val s1 = kotlin.math.sin(a1)
+                    val nx = kotlin.math.cos(aMid) * nRad
+                    val ny = kotlin.math.sin(aMid) * nRad
+                    val u0 = i.toFloat() / sides
+                    val u1 = (i + 1).toFloat() / sides
+
+                    vb.quad(
+                        c0 * r0, s0 * r0, z0, u0, 0f, ao,
+                        c1 * r0, s1 * r0, z0, u1, 0f, ao,
+                        c1 * r1, s1 * r1, z1, u1, 1f, ao,
+                        c0 * r1, s0 * r1, z1, u0, 1f, ao,
+                        nx, ny, nzSide
+                    )
+                    if (capFront && r1 > 0.001f) {
+                        vb.vertex(0f, 0f, z1, 0f, 0f, 1f, 0.5f, 0.5f, ao)
+                        vb.vertex(c0 * r1, s0 * r1, z1, 0f, 0f, 1f, 0.5f + c0 * 0.5f, 0.5f + s0 * 0.5f, ao)
+                        vb.vertex(c1 * r1, s1 * r1, z1, 0f, 0f, 1f, 0.5f + c1 * 0.5f, 0.5f + s1 * 0.5f, ao)
+                    }
+                    if (capBack && r0 > 0.001f) {
+                        vb.vertex(0f, 0f, z0, 0f, 0f, -1f, 0.5f, 0.5f, ao * 0.88f)
+                        vb.vertex(c1 * r0, s1 * r0, z0, 0f, 0f, -1f, 0.5f + c1 * 0.5f, 0.5f + s1 * 0.5f, ao * 0.88f)
+                        vb.vertex(c0 * r0, s0 * r0, z0, 0f, 0f, -1f, 0.5f + c0 * 0.5f, 0.5f + s0 * 0.5f, ao * 0.88f)
+                    }
+                }
+            }
+
+            val darkBuf = buf(MaterialId.HAZMAT_DARK)
+            val metalBuf = buf(MaterialId.METAL)
+            val lensBuf = buf(MaterialId.LAMP_EMISSIVE)
+
+            // Machined tail cap + lanyard ridge
+            addCylinderZ(metalBuf, -0.225f, -0.185f, 0.042f, 0.045f, capBack = true, ao = 0.90f)
+            // Matte black tactical barrel + two subtle metallic grip bands
+            addCylinderZ(darkBuf, -0.185f, 0.065f, 0.046f, 0.046f, ao = 0.92f)
+            addCylinderZ(metalBuf, -0.125f, -0.105f, 0.0485f, 0.0485f, ao = 0.96f)
+            addCylinderZ(metalBuf, -0.045f, -0.025f, 0.0485f, 0.0485f, ao = 0.96f)
+            // Top thumb switch housing + tactile button
+            addBox(darkBuf, -0.015f, 0.042f, -0.005f, 0.015f, 0.056f, 0.052f, 1.0f, 0.92f)
+            addBox(metalBuf, -0.010f, 0.055f, 0.008f, 0.010f, 0.062f, 0.036f, 1.0f, 0.98f)
+            // Tapered metallic reflector neck + flared bezel head
+            addCylinderZ(metalBuf, 0.065f, 0.122f, 0.047f, 0.068f, ao = 0.96f)
+            addCylinderZ(metalBuf, 0.122f, 0.212f, 0.068f, 0.072f, ao = 0.98f)
+            // Protective dark outer rim bezel (creates genuine recessed lip around the lens)
+            addCylinderZ(darkBuf, 0.205f, 0.224f, 0.073f, 0.071f, ao = 0.90f)
+            // Front bezel lip cap (ring thickness) + recessed lens disc
+            addCylinderZ(metalBuf, 0.200f, 0.210f, 0.064f, 0.064f, capFront = true, ao = 0.85f)
+            addCylinderZ(lensBuf, 0.209f, 0.214f, 0.057f, 0.057f, capFront = true, ao = 1.0f)
+
+            val outFlash = ArrayList<CpuMeshBatch>(bufs.size)
+            for ((mat, vb) in bufs) {
+                if (vb.size > 0) outFlash.add(vb.toBatch(mat))
+            }
+            return outFlash
         }
 
         val resolvedItem = item ?: return emptyList()
