@@ -174,6 +174,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     )
     val playerState = PlayerState()
     val entityAI = EntityAI()
+    val howlerAI = com.backrooms.vhs.game.HowlerAI()
     val audioEngine = ProceduralAudioEngine()
     val buildMode = BuildModeManager()
     val chalkMode = com.backrooms.vhs.game.ChalkStickerModeManager()
@@ -184,6 +185,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         mapManager = mapManager,
         player = playerState,
         entity = entityAI,
+        howler = howlerAI,
         audioEngine = audioEngine,
         buildMode = buildMode,
         chalkMode = chalkMode,
@@ -466,9 +468,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 }
             }
 
+            override fun onServerHowlerHit(level: LevelType, targetUserId: String, damage: Float, x: Float, z: Float) {
+                if (chunkManager.currentLevel == level && targetUserId == cloudOnlineSession.localUserId) {
+                    renderer.triggerServerHowlerHit(damage)
+                }
+            }
+
             override fun onServerEntityBlinded(level: LevelType, durationSec: Float) {
                 if (chunkManager.currentLevel == level) {
-                    showToast("Entidad cegada — ¡corre!")
+                    showToast("Howler cegado — ¡corre!")
                 }
             }
 
@@ -512,9 +520,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         chunkManager.requestChunksAround(sx, sz)
         audioEngine.isPaused = false
 
-        renderer.onLocalNoiseSync = { nx, nz, nr ->
+        renderer.onLocalNoiseSync = { type, nx, nz, nr, priority, ts ->
             if (_uiState.value.isCloudOnlineMode && cloudOnlineSession.isServerAuthoritative && !renderer.isCreativeMode) {
-                cloudOnlineSession.sendNoiseEvent(nx, nz, nr)
+                cloudOnlineSession.sendNoiseEvent(type, nx, nz, nr, priority, ts)
             }
         }
         renderer.onMultiplayerTick = { dt, localState, level, inAnomaly ->
@@ -548,6 +556,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     isSpeaking = mpSnap.localSpeaking,
                     isRadioTx = mpSnap.radioPttHeld && mpSnap.localSpeaking,
                     entityAI = entityAI,
+                    howlerAI = howlerAI,
                     floor = chunkManager.currentFloor,
                     isHidden = playerState.isHidden,
                     inDark = chunkManager.isInDarkZone(localState.x, localState.z),
@@ -1353,9 +1362,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             return
         }
         val updated = if (isCreative) {
-            inv.addItem(recipe.output, recipe.outputAmount, preferBackpack = true)
+            inv.addItem(recipe.output, recipe.outputAmount, preferBackpack = false)
         } else {
-            inv.consumeItems(recipe.cost).addItem(recipe.output, recipe.outputAmount, preferBackpack = true)
+            inv.consumeItems(recipe.cost).addItem(recipe.output, recipe.outputAmount, preferBackpack = false)
         }
         _uiState.update { it.copy(inventory = updated, hasUnsavedChanges = true) }
         syncLocalHeldItem()
@@ -1561,7 +1570,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 slots[targetHotbarIdx] = InventorySlot(targetHotbarIdx, ItemStack(itemType, qty, itemType.maxStack, bat))
                 state.inventory.copy(slots = slots, selectedHotbarIndex = targetHotbarIdx)
             } else {
-                state.inventory.addItem(itemType, qty, batteryPct = bat, preferBackpack = true)
+                state.inventory.addItem(itemType, qty, batteryPct = bat, preferBackpack = false)
             }
             state.copy(inventory = nextInv, hasUnsavedChanges = true)
         }
@@ -1828,6 +1837,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         if (_uiState.value.mode != GameScreenMode.TITLE) {
             showToast(if (enabled) "Jugador de prueba ACTIVADO" else "Jugador de prueba OCULTO")
         }
+    }
+
+    fun toggleDebugHowler() {
+        renderer.requestToggleDebugHowler = true
     }
 
     fun updateMicSettings(
@@ -2318,10 +2331,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         label: String
     ) {
         _uiState.update { state ->
-            var inv = state.inventory.addItem(primary, amount, preferBackpack = true)
+            var inv = state.inventory.addItem(primary, amount, preferBackpack = false)
             val msg = StringBuilder("+$amount ${primary.displayName}")
             if (secondary != null && secondaryAmount > 0) {
-                inv = inv.addItem(secondary, secondaryAmount, preferBackpack = true)
+                inv = inv.addItem(secondary, secondaryAmount, preferBackpack = false)
                 msg.append(" · +$secondaryAmount ${secondary.displayName}")
             }
             state.copy(inventory = inv, hasUnsavedChanges = true, toastMessage = "$label: $msg")
@@ -2572,7 +2585,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     type = item,
                     amount = count.coerceAtLeast(1),
                     batteryPct = batteryPct,
-                    preferBackpack = true
+                    preferBackpack = false
                 )
             }
             val qtyPrefix = if (count > 1) "+$count " else "+1 "
@@ -2704,7 +2717,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     override fun onNoClipRelicExamined() {
         _uiState.update { state ->
             state.copy(
-                inventory = state.inventory.addItem(ItemType.OLD_CELL, 2, preferBackpack = true),
+                inventory = state.inventory.addItem(ItemType.OLD_CELL, 2, preferBackpack = false),
                 hasUnsavedChanges = true,
                 toastMessage = "Anomalía examinada: +2 Celda vieja (estática VHS)"
             )
@@ -3002,6 +3015,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         }
         val p = org.json.JSONObject().put("dur", durationSec.toDouble())
         multiplayer.notifyWorldEvent("blind", lvl, p.toString())
+    }
+
+    override fun onHowlerBlindSync(entityId: String, x: Float, z: Float, dirX: Float, dirZ: Float) {
+        if (_uiState.value.isCloudOnlineMode) {
+            cloudOnlineSession.sendEntityBlind(entityId, x, z, dirX, dirZ)
+        }
     }
 
     private fun applyRemoteWorldEventJson(level: LevelType, kind: String, payloadJson: String) {

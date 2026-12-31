@@ -224,6 +224,61 @@ object HeldItemTransforms {
             tipLocalX = 0.037f,
             tipLocalY = 0.258f,
             tipLocalZ = 0f
+        ),
+        ItemType.WOOD_PLANK to ItemHoldTransform(
+            scale = 0.52f,
+            offsetX = 0f,
+            offsetY = 0.01f,
+            offsetZ = 0.11f,
+            rotX = 24f,
+            rotY = 16f
+        ),
+        ItemType.SCRAP_METAL to ItemHoldTransform(
+            scale = 0.60f,
+            offsetX = 0f,
+            offsetY = 0.01f,
+            offsetZ = 0.10f,
+            rotX = 26f,
+            rotY = 14f
+        ),
+        ItemType.DUCT_TAPE to ItemHoldTransform(
+            scale = 0.65f,
+            offsetX = 0f,
+            offsetY = 0.01f,
+            offsetZ = 0.09f,
+            rotX = 34f
+        ),
+        ItemType.OLD_CELL to ItemHoldTransform(
+            scale = 0.65f,
+            offsetX = 0f,
+            offsetY = -0.01f,
+            offsetZ = 0.09f,
+            rotX = 14f,
+            rotY = 18f
+        ),
+        ItemType.WIRE_PART to ItemHoldTransform(
+            scale = 0.62f,
+            offsetX = 0f,
+            offsetY = 0.01f,
+            offsetZ = 0.10f,
+            rotX = 28f,
+            rotY = 10f
+        ),
+        ItemType.RAG_CLEAN to ItemHoldTransform(
+            scale = 0.62f,
+            offsetX = 0f,
+            offsetY = 0.01f,
+            offsetZ = 0.10f,
+            rotX = 22f,
+            rotY = 12f
+        ),
+        ItemType.CHEM_TUBE to ItemHoldTransform(
+            scale = 0.72f,
+            offsetX = 0f,
+            offsetY = 0.01f,
+            offsetZ = 0.09f,
+            rotX = 18f,
+            rotY = 25f
         )
     )
 

@@ -11,13 +11,18 @@ import com.backrooms.vhs.game.ChalkStickerModeManager
 import com.backrooms.vhs.game.EntityAI
 import com.backrooms.vhs.game.EntityBehavior
 import com.backrooms.vhs.game.FurniturePosture
+import com.backrooms.vhs.game.HOWLER_CONFIG
+import com.backrooms.vhs.game.HowlerAI
+import com.backrooms.vhs.game.HowlerState
 import com.backrooms.vhs.game.ItemType
 import com.backrooms.vhs.game.NoiseEvent
+import com.backrooms.vhs.game.NoiseType
 import com.backrooms.vhs.game.NotePlacementHudSnapshot
 import com.backrooms.vhs.game.NotePlacementModeManager
 import com.backrooms.vhs.game.PlayerState
 import com.backrooms.vhs.game.PlayerVisualState
 import com.backrooms.vhs.game.ProceduralAudioEngine
+import com.backrooms.vhs.game.SanityHallucinationSystem
 import com.backrooms.vhs.game.SmokeCloud
 import com.backrooms.vhs.game.ThrownCan
 import com.backrooms.vhs.game.ThrownFlare
@@ -95,6 +100,9 @@ data class HudSnapshot(
     val equippedItem: ItemType? = null,
     val extinguisherChargePct: Float = 100f,
     val isSprayingExtinguisher: Boolean = false,
+    val howlerActive: Boolean = false,
+    val howlerState: HowlerState = HowlerState.PATROL,
+    val howlerDistance: Float = 999f,
     val build: BuildHudSnapshot = BuildHudSnapshot(),
     val chalk: ChalkHudSnapshot = ChalkHudSnapshot(),
     val notePlacement: NotePlacementHudSnapshot = NotePlacementHudSnapshot()
@@ -160,6 +168,7 @@ interface GameRenderCallbacks {
     fun onExtinguisherUsedSync(ox: Float, oy: Float, oz: Float, fx: Float, fz: Float, blindEntity: Boolean) {}
     fun onChalkPlacedSync(mark: ChalkMark) {}
     fun onEntityBlindedSync(durationSec: Float) {}
+    fun onHowlerBlindSync(entityId: String, x: Float, z: Float, dirX: Float, dirZ: Float) {}
     fun onInteractNpc(npc: com.backrooms.vhs.world.Level1Npc) {}
 }
 
@@ -168,6 +177,7 @@ class BackroomsRenderer(
     private val mapManager: ExplorationMapManager,
     private val player: PlayerState,
     private val entity: EntityAI,
+    private val howler: HowlerAI,
     private val audioEngine: ProceduralAudioEngine,
     private val buildMode: BuildModeManager,
     private val chalkMode: ChalkStickerModeManager,
@@ -243,7 +253,9 @@ class BackroomsRenderer(
     private var quadVbo = 0
     private var flareVbo = 0
     private var highlightVbo = 0
-    private val entityModel = EntityModel()
+    private val howlerModel = HowlerModel()
+    private val howlerAnimator = HowlerAnimator()
+    private val hallucinationSystem = SanityHallucinationSystem()
     private val level1EntityModels = Level1EntityModels()
     private val level1NpcModel = Level1NpcModel()
     private val entityAnimator = EntityAnimator()
@@ -252,6 +264,9 @@ class BackroomsRenderer(
     private val remotePlayerAnimators = HashMap<String, PlayerAnimator>()
     private val buildPreviewRenderer = BuildPreviewRenderer()
     private var lastAttackAnimCount = 0
+    private var lastHowlerAttackCount = 0
+    private var onlineHowlTimerSec = 7.5f
+    private var lastHowlerObservedState = HowlerState.PATROL
     private var woodDoorVbo = 0
     private var woodDoorVertexCount = 0
     private var metalDoorVbo = 0
@@ -286,6 +301,7 @@ class BackroomsRenderer(
     private val pendingRemoteSmokeClouds = ConcurrentLinkedQueue<SmokeCloud>()
     private val pendingServerDoorBangs = ConcurrentLinkedQueue<Pair<Float, Float>>()
     @Volatile private var pendingServerCaught: Boolean = false
+    @Volatile private var pendingServerHowlerHitDamage: Float = 0f
     @Volatile private var pendingRemoteBlindSec: Float = 0f
     private val noiseEvents = ArrayList<NoiseEvent>(16)
     private val flareLamps = ArrayList<LampNode>(8)
@@ -359,13 +375,34 @@ class BackroomsRenderer(
     @Volatile var radioTransmitting: Boolean = false
     @Volatile var radioReceiving: Boolean = false
     @Volatile var onMultiplayerTick: ((dt: Float, localState: PlayerVisualState, level: LevelType, inAnomaly: Boolean) -> List<PlayerVisualState>)? = null
-    @Volatile var onLocalNoiseSync: ((x: Float, z: Float, radius: Float) -> Unit)? = null
+    @Volatile var onLocalNoiseSync: ((type: NoiseType, x: Float, z: Float, radius: Float, priority: Int, ts: Long) -> Unit)? = null
 
-    fun emitNoiseEvent(x: Float, z: Float, radius: Float) {
+    fun emitNoiseEvent(x: Float, z: Float, radius: Float, type: NoiseType = NoiseType.WALK) {
+        val ev = NoiseEvent(
+            x = x,
+            z = z,
+            radius = radius,
+            ttl = 1.1f,
+            type = type,
+            priority = type.priority,
+            ts = System.currentTimeMillis()
+        )
         synchronized(noiseEvents) {
             if (noiseEvents.size < 24) {
-                noiseEvents.add(NoiseEvent(x, z, radius, ttl = 0.8f))
+                noiseEvents.add(ev)
             }
+        }
+    }
+
+    private fun pushUnifiedNoise(type: NoiseType, x: Float, z: Float, ttl: Float = 1.1f, syncOnline: Boolean = true) {
+        val ev = NoiseEvent.create(type = type, x = x, z = z, ttl = ttl)
+        synchronized(noiseEvents) {
+            if (noiseEvents.size < 24) {
+                noiseEvents.add(ev)
+            }
+        }
+        if (syncOnline) {
+            onLocalNoiseSync?.invoke(ev.type, ev.x, ev.z, ev.radius, ev.priority, ev.ts)
         }
     }
 
@@ -430,6 +467,10 @@ class BackroomsRenderer(
         pendingServerCaught = true
     }
 
+    fun triggerServerHowlerHit(damage: Float) {
+        pendingServerHowlerHitDamage = maxOf(pendingServerHowlerHitDamage, damage.coerceIn(10f, 100f))
+    }
+
     @Volatile var requestPlaceStructure: PropType? = null
     @Volatile var requestInteractProp = false
     @Volatile var requestResetSeed: Long? = null
@@ -448,6 +489,7 @@ class BackroomsRenderer(
     @Volatile var requestSwitchLevelFloor: Pair<LevelType, Int>? = null
     @Volatile var requestTeleportToNearestStair = false
     @Volatile var requestCyclePowerState = false
+    @Volatile var requestToggleDebugHowler = false
     private var powerCycleTimerSec = 0f
     private var stairCooldownSec = 0f
     private var stairFadeAlpha = 0f
@@ -495,7 +537,7 @@ class BackroomsRenderer(
         flareVbo = 0
         highlightVbo = 0
         throwArcVbo = 0
-        entityModel.markContextLost()
+        howlerModel.markContextLost()
         playerModel.markContextLost()
         buildPreviewRenderer.markContextLost()
         chalkDecalRenderer.onContextLost()
@@ -741,6 +783,18 @@ class BackroomsRenderer(
                     isContainer
                 ))
             val holdingFlashlight = localEquippedItem == ItemType.FLASHLIGHT
+            val isLvl0 = activeLevel == LevelType.LEVEL_0
+            val activeEntityDist = if (isLvl0) {
+                if (howler.active) howler.distanceTo(player.x, player.z) else 999f
+            } else {
+                if (isCreativeMode) 999f else entity.distanceTo(player.x, player.z)
+            }
+            val activeBlinded = if (isLvl0) howler.isBlindedNow() else (entity.behavior == EntityBehavior.STUNNED || entity.blindedTimer > 0f)
+            val activeChasing = if (isLvl0) {
+                howler.active && howler.state == HowlerState.CHASE
+            } else {
+                !isCreativeMode && (entity.behavior == EntityBehavior.CHASE || entity.behavior == EntityBehavior.BREAK_DOOR)
+            }
             callbacks.onHudSnapshot(
                 HudSnapshot(
                     level = activeLevel,
@@ -756,11 +810,11 @@ class BackroomsRenderer(
                     isSprinting = player.isSprinting,
                     isHidden = player.isHidden,
                     isHiddenInLocker = player.isHiddenInLocker,
-                    isEntityBlinded = entity.behavior == EntityBehavior.STUNNED || entity.blindedTimer > 0f,
-                    entityBehavior = if (isCreativeMode) EntityBehavior.PATROL else entity.behavior,
+                    isEntityBlinded = activeBlinded,
+                    entityBehavior = if (isCreativeMode || isLvl0) EntityBehavior.PATROL else entity.behavior,
                     elapsedTimeSec = player.elapsedTimeSec,
-                    entityDistance = if (isCreativeMode) 999f else entity.distanceTo(player.x, player.z),
-                    entityChasing = !isCreativeMode && (entity.behavior == EntityBehavior.CHASE || entity.behavior == EntityBehavior.BREAK_DOOR),
+                    entityDistance = activeEntityDist,
+                    entityChasing = activeChasing,
                     targetLabel = label,
                     targetType = if (targetDoor != null) null else targetProp?.type,
                     targetStructureId = if (targetDoor != null) null else targetProp?.structureId,
@@ -793,6 +847,9 @@ class BackroomsRenderer(
                     equippedItem = localEquippedItem,
                     extinguisherChargePct = localExtinguisherChargePct,
                     isSprayingExtinguisher = audioEngine.isSprayingExtinguisher,
+                    howlerActive = isLvl0 && howler.active,
+                    howlerState = howler.state,
+                    howlerDistance = if (isLvl0 && howler.active) howler.distanceTo(player.x, player.z) else 999f,
                     build = buildMode.toHudSnapshot(),
                     chalk = chalkMode.snapshot(callbacks.getChalkTapeCount()),
                     notePlacement = notePlacementMode.snapshot(callbacks.getNoteItemCount())
@@ -810,6 +867,8 @@ class BackroomsRenderer(
             val (sx, sz) = chunkManager.getSafeSpawnPoint()
             player.reset(sx, sz, LevelType.LEVEL_0)
             entity.resetAround(sx, sz)
+            howler.resetAll()
+            hallucinationSystem.reset()
             audioEngine.baseHumFreq = LevelType.LEVEL_0.baseHumFreq
             lastMapCellX = Int.MIN_VALUE; lastMapCellZ = Int.MIN_VALUE
             transitionTarget = null; transitionNoise = 0f; isGameOver = false
@@ -839,6 +898,8 @@ class BackroomsRenderer(
                 com.backrooms.vhs.world.Level1EntityKind.pickByPower(kotlin.random.Random.nextDouble(), chunkManager.powerState)
             } else null
             entity.resetAround(sx, sz)
+            howler.resetAll()
+            hallucinationSystem.reset()
             audioEngine.baseHumFreq = nextLvl.baseHumFreq
             powerCycleTimerSec = 0f
             stairCooldownSec = 1.2f
@@ -889,6 +950,28 @@ class BackroomsRenderer(
                 }
             } else {
                 callbacks.onToast("Disponible en Nivel 0 y Nivel 1")
+            }
+        }
+
+        if (requestToggleDebugHowler) {
+            requestToggleDebugHowler = false
+            if (chunkManager.currentLevel == LevelType.LEVEL_0 && chunkManager.currentFloor == 0) {
+                if (howler.active) {
+                    howler.despawn(startCooldown = false)
+                    callbacks.onToast("Howler retirado")
+                } else {
+                    chunkManager.getWallCollidersNear(player.x, player.z, 24f, nearbyWalls)
+                    nearbyLosBlockers.clear()
+                    nearbyLosBlockers.addAll(nearbyWalls)
+                    chunkManager.getClosedDoorAabbsNear(player.x, player.z, 24f, nearbyLosBlockers)
+                    if (howler.spawnForDebug(player, chunkManager, nearbyLosBlockers)) {
+                        val pan = computeStereoPan(howler.x, howler.z)
+                        audioEngine.triggerHowlerPatrolHowl(pan, 0.55f)
+                        callbacks.onToast("Howler spawneado · ${howler.state.name}")
+                    }
+                }
+            } else {
+                callbacks.onToast("El Howler solo existe en el Nivel 0")
             }
         }
 
@@ -944,12 +1027,16 @@ class BackroomsRenderer(
             player.stamina = 100f
             player.vhsSpike = 0.65f
             entity.resetAround(rx, rz)
+            howler.despawn(startCooldown = true)
+            hallucinationSystem.reset()
             isGameOver = false
         }
         if (pendingAlmondWaterHeal) {
             pendingAlmondWaterHeal = false
             player.sanity = (player.sanity + 45f).coerceAtMost(100f)
             player.health = (player.health + 15f).coerceAtMost(100f)
+            // Immediately stop any active sanity hallucination streak
+            hallucinationSystem.onAlmondWaterConsumed(audioEngine)
         }
         if (pendingBatteryRecharge) {
             pendingBatteryRecharge = false
@@ -1214,21 +1301,48 @@ class BackroomsRenderer(
                 )
             }
             // Check frontal cone for entity blinding & slowing
-            val edx = entity.x - player.x
-            val edz = entity.z - player.z
-            val eDist = kotlin.math.hypot(edx, edz)
             val horizLen = kotlin.math.hypot(fx, fz).coerceAtLeast(0.001f)
-            val forwardDot = (edx * (fx / horizLen) + edz * (fz / horizLen)) / eDist.coerceAtLeast(0.001f)
-            val inSprayCone = eDist < 2.2f || (eDist < 7.4f && forwardDot > 0.42f)
-            if (inSprayCone) {
-                if (isEntityAuthoritative) {
-                    entity.blind(3.8f)
-                } else {
-                    callbacks.onEntityBlindedSync(3.8f)
+            val dirX = fx / horizLen
+            val dirZ = fz / horizLen
+            if (chunkManager.currentLevel == LevelType.LEVEL_0) {
+                if (howler.active) {
+                    val edx = howler.x - player.x
+                    val edz = howler.z - player.z
+                    val eDist = kotlin.math.hypot(edx, edz)
+                    val forwardDot = (edx * dirX + edz * dirZ) / eDist.coerceAtLeast(0.001f)
+                    val inSprayCone = eDist < 1.85f || (eDist <= HOWLER_CONFIG.EXTINGUISHER_RANGE && forwardDot > HOWLER_CONFIG.EXTINGUISHER_FRONTAL_DOT)
+                    if (inSprayCone) {
+                        if (isEntityAuthoritative || howler.isDebugSpawned) {
+                            val wasBlinded = howler.isBlindedNow()
+                            howler.applyExtinguisherBlind(HOWLER_CONFIG.BLIND_DURATION_SEC)
+                            if (!wasBlinded) {
+                                audioEngine.triggerHowlerBlindedShriek(computeStereoPan(howler.x, howler.z), 0.78f)
+                            }
+                        } else {
+                            callbacks.onHowlerBlindSync(howler.id, player.x, player.z, dirX, dirZ)
+                        }
+                        if (extinguisherBlindToastCooldown <= 0f) {
+                            extinguisherBlindToastCooldown = 2.6f
+                            callbacks.onToast("Howler cegado por el humo — ¡corre!")
+                        }
+                    }
                 }
-                if (extinguisherBlindToastCooldown <= 0f) {
-                    extinguisherBlindToastCooldown = 2.6f
-                    callbacks.onToast("Entidad cegada por el humo — ¡corre!")
+            } else {
+                val edx = entity.x - player.x
+                val edz = entity.z - player.z
+                val eDist = kotlin.math.hypot(edx, edz)
+                val forwardDot = (edx * dirX + edz * dirZ) / eDist.coerceAtLeast(0.001f)
+                val inSprayCone = eDist < 2.2f || (eDist < 7.4f && forwardDot > 0.42f)
+                if (inSprayCone) {
+                    if (isEntityAuthoritative) {
+                        entity.blind(3.8f)
+                    } else {
+                        callbacks.onEntityBlindedSync(3.8f)
+                    }
+                    if (extinguisherBlindToastCooldown <= 0f) {
+                        extinguisherBlindToastCooldown = 2.6f
+                        callbacks.onToast("Entidad cegada por el humo — ¡corre!")
+                    }
                 }
             }
         }
@@ -1237,8 +1351,14 @@ class BackroomsRenderer(
         if (extinguisherSyncTimer <= 0f) {
             extinguisherSyncTimer = 0.45f
             val hLen = kotlin.math.hypot(fx, fz).coerceAtLeast(0.001f)
-            val exDist = entity.distanceTo(player.x + (fx / hLen) * 2.5f, player.z + (fz / hLen) * 2.5f)
-            callbacks.onExtinguisherUsedSync(originX, originY, originZ, fx / hLen, fz / hLen, exDist < 6.8f)
+            val dirX = fx / hLen
+            val dirZ = fz / hLen
+            val blindFlag = if (chunkManager.currentLevel == LevelType.LEVEL_0) {
+                howler.active && howler.distanceTo(player.x, player.z) <= HOWLER_CONFIG.EXTINGUISHER_RANGE + 0.5f
+            } else {
+                entity.distanceTo(player.x + dirX * 2.5f, player.z + dirZ * 2.5f) < 6.8f
+            }
+            callbacks.onExtinguisherUsedSync(originX, originY, originZ, dirX, dirZ, blindFlag)
         }
     }
 
@@ -1257,6 +1377,8 @@ class BackroomsRenderer(
                 val (sx, sz) = chunkManager.getSafeSpawnPoint()
                 player.moveToLevelSpawn(sx, sz, transLevel)
                 entity.resetAround(sx, sz)
+                howler.resetAll()
+                hallucinationSystem.reset()
                 audioEngine.baseHumFreq = transLevel.baseHumFreq
                 lastMapCellX = Int.MIN_VALUE; lastMapCellZ = Int.MIN_VALUE
                 callbacks.onLevelChanged(transLevel)
@@ -1373,10 +1495,18 @@ class BackroomsRenderer(
         }
 
         stepNoiseTimer -= dt
-        if (stepNoise > 2.5f && stepNoiseTimer <= 0f) {
-            stepNoiseTimer = if (player.isSprinting) 0.28f else 0.55f
-            noiseEvents.add(NoiseEvent(player.x, player.z, stepNoise, ttl = 0.8f))
-            onLocalNoiseSync?.invoke(player.x, player.z, stepNoise)
+        if (stepNoise > 0.5f && stepNoiseTimer <= 0f) {
+            val stepType = when {
+                player.isSprinting -> NoiseType.SPRINT
+                player.isCrouching -> NoiseType.STEALTH
+                else -> NoiseType.WALK
+            }
+            stepNoiseTimer = when (stepType) {
+                NoiseType.SPRINT -> 0.28f
+                NoiseType.WALK -> 0.52f
+                else -> 0.72f
+            }
+            pushUnifiedNoise(stepType, player.x, player.z, ttl = 0.85f, syncOnline = true)
         }
 
         // Update local & remote articulated player visual states and procedural animations
@@ -1405,7 +1535,185 @@ class BackroomsRenderer(
         player.isHidden = player.isHiddenInLocker || (nearCover && !player.flashlightOn)
 
         val inDark = chunkManager.isInDarkZone(player.x, player.z)
-        if (isCreativeMode) {
+        val isLevel0 = chunkManager.currentLevel == LevelType.LEVEL_0
+        val nearStableLamp = mapManager.isNearSafeLamp(chunkManager.currentLevel, player.x, player.z, 14.0f)
+
+        // Feed unified NoiseEvents to Level 0 Howler OR Level 1 EntityAI
+        synchronized(noiseEvents) {
+            var ni = noiseEvents.size - 1
+            while (ni >= 0) {
+                val ev = noiseEvents[ni]
+                if (isLevel0) {
+                    if (isEntityAuthoritative || howler.isDebugSpawned) {
+                        howler.hearNoise(ev)
+                    }
+                } else if (!isCreativeMode && isEntityAuthoritative) {
+                    entity.hearNoise(ev.x, ev.z, ev.radius)
+                }
+                ev.ttl -= dt
+                if (ev.ttl <= 0f) noiseEvents.removeAt(ni)
+                ni--
+            }
+        }
+
+        if (isLevel0) {
+            // Level 0: Howler (Bacteria) exclusively — legacy Level 0 entity is completely replaced
+            val runLocalHowler = isEntityAuthoritative || howler.isDebugSpawned
+            val nearMisdirectionForHowler = howler.active && isNearMisdirectionOrFakeExit(howler.x, howler.z)
+            if (runLocalHowler) {
+                if (howler.active) {
+                    chunkManager.getCollidersNear(howler.x, howler.z, 2.5f, nearbyColliders)
+                    chunkManager.getWallCollidersNear(howler.x, howler.z, 24f, nearbyWalls)
+                } else {
+                    chunkManager.getWallCollidersNear(player.x, player.z, 44f, nearbyWalls)
+                }
+                nearbyLosBlockers.clear()
+                nearbyLosBlockers.addAll(nearbyWalls)
+                chunkManager.getClosedDoorAabbsNear(
+                    if (howler.active) howler.x else player.x,
+                    if (howler.active) howler.z else player.z,
+                    26f,
+                    nearbyLosBlockers
+                )
+                howler.updateSolo(
+                    dt = dt,
+                    player = player,
+                    playerCreative = isCreativeMode,
+                    chunkManager = chunkManager,
+                    colliders = nearbyColliders,
+                    losBlockers = nearbyLosBlockers,
+                    nearMisdirectionMark = nearMisdirectionForHowler,
+                    onHitPlayer = { dmg ->
+                        player.health = (player.health - dmg).coerceAtLeast(0f)
+                        player.damageFlash = 1.0f
+                        player.vhsSpike = maxOf(player.vhsSpike, 0.75f)
+                        audioEngine.triggerDamageSound()
+                        audioEngine.triggerHowlerChaseScreech(computeStereoPan(howler.x, howler.z), 0.90f)
+                        if (player.health > 0f) {
+                            callbacks.onToast("¡Impacto del Howler! Huye o usa el extintor")
+                        }
+                    },
+                    onDrainSanity = { drain ->
+                        player.sanity = (player.sanity - drain).coerceAtLeast(0f)
+                    },
+                    onPatrolHowl = { wx, wz ->
+                        val dist = kotlin.math.hypot(wx - player.x, wz - player.z)
+                        val gain = ((46f - dist) / 46f).coerceIn(0.14f, 0.72f)
+                        audioEngine.triggerHowlerPatrolHowl(computeStereoPan(wx, wz), gain)
+                    },
+                    onInvestigateEcho = { wx, wz ->
+                        val dist = kotlin.math.hypot(wx - player.x, wz - player.z)
+                        val gain = ((32f - dist) / 32f).coerceIn(0.16f, 0.65f)
+                        audioEngine.triggerHowlerInvestigateEcho(computeStereoPan(wx, wz), gain)
+                    },
+                    onChaseAlert = { wx, wz ->
+                        val dist = kotlin.math.hypot(wx - player.x, wz - player.z)
+                        val gain = ((26f - dist) / 26f).coerceIn(0.28f, 0.92f)
+                        audioEngine.triggerHowlerChaseScreech(computeStereoPan(wx, wz), gain)
+                    }
+                )
+            } else if (howler.active) {
+                // Online mode: client-side positional vocalizations + close sanity drain from interpolated Howler
+                val hDist = howler.distanceTo(player.x, player.z)
+                if (!isCreativeMode && hDist <= HOWLER_CONFIG.SANITY_DRAIN_RADIUS && howler.state != HowlerState.BLINDED) {
+                    val intensity = ((HOWLER_CONFIG.SANITY_DRAIN_RADIUS - hDist) / HOWLER_CONFIG.SANITY_DRAIN_RADIUS)
+                        .coerceIn(0.25f, 1.0f)
+                    player.sanity = (player.sanity - HOWLER_CONFIG.SANITY_DRAIN_PER_SEC * intensity * dt).coerceAtLeast(0f)
+                }
+                if (howler.state != lastHowlerObservedState) {
+                    when (howler.state) {
+                        HowlerState.CHASE -> if (hDist < 28f) {
+                            audioEngine.triggerHowlerChaseScreech(computeStereoPan(howler.x, howler.z), ((28f - hDist) / 28f).coerceIn(0.25f, 0.90f))
+                        }
+                        HowlerState.BLINDED -> if (hDist < 18f) {
+                            audioEngine.triggerHowlerBlindedShriek(computeStereoPan(howler.x, howler.z), 0.72f)
+                        }
+                        else -> Unit
+                    }
+                    lastHowlerObservedState = howler.state
+                }
+                if (howler.state == HowlerState.PATROL && hDist < 46f) {
+                    onlineHowlTimerSec -= dt
+                    if (onlineHowlTimerSec <= 0f) {
+                        onlineHowlTimerSec = 10.5f + ((simTimeSec * 3.7f) % 6.0f)
+                        audioEngine.triggerHowlerPatrolHowl(computeStereoPan(howler.x, howler.z), ((46f - hDist) / 46f).coerceIn(0.14f, 0.70f))
+                    }
+                }
+            }
+
+            if (howler.attackSwingCount != lastHowlerAttackCount) {
+                lastHowlerAttackCount = howler.attackSwingCount
+                howlerAnimator.triggerAttackSwipe()
+            }
+            if (howler.active) {
+                howlerAnimator.update(
+                    dt = dt,
+                    state = howler.state,
+                    moveSpeed = howler.currentSpeed,
+                    headLookOffsetDeg = howler.headLookOffsetDeg
+                )
+            }
+
+            // Local 100% client-only Sanity Hallucinations
+            chunkManager.getWallCollidersNear(player.x, player.z, 22f, nearbyWalls)
+            nearbyLosBlockers.clear()
+            nearbyLosBlockers.addAll(nearbyWalls)
+            chunkManager.getClosedDoorAabbsNear(player.x, player.z, 22f, nearbyLosBlockers)
+            val nearMisdirectionForPlayer = isNearMisdirectionOrFakeExit(player.x, player.z)
+            hallucinationSystem.update(
+                dt = dt,
+                player = player,
+                creativeMode = isCreativeMode,
+                chunkManager = chunkManager,
+                losBlockers = nearbyLosBlockers,
+                thrownFlares = thrownFlares,
+                nearMisdirectionMark = nearMisdirectionForPlayer,
+                audioEngine = audioEngine
+            )
+
+            // Restore player-centered nearbyProps for interaction raycast below
+            chunkManager.getPropsNear(player.x, player.z, 4.5f, nearbyProps)
+
+            val howlerDist = if (howler.active) howler.distanceTo(player.x, player.z) else 999f
+            if (isCreativeMode) {
+                player.elapsedTimeSec += dt
+                player.health = 100f
+                player.sanity = 100f
+                player.battery = 100f
+                player.stamina = 100f
+                player.damageFlash = 0f
+                player.currentZone = chunkManager.getZoneAt(player.x, player.z, 999f)
+                val dbgProx = if (howler.active) ((14f - howlerDist) / 14f).coerceIn(0f, 1f) else 0f
+                audioEngine.entityProximity = dbgProx
+                audioEngine.entityPan = if (howler.active) computeStereoPan(howler.x, howler.z) else 0f
+                audioEngine.entityChasing = howler.active && howler.state == HowlerState.CHASE
+                audioEngine.staticIntensity = 0.03f + dbgProx * 0.25f
+            } else {
+                val zone = chunkManager.getZoneAt(player.x, player.z, howlerDist)
+                if (localEquippedItem != ItemType.FLASHLIGHT) {
+                    player.flashlightOn = false
+                }
+                val underStableFluorescent = nearStableLamp || (!inDark && zone == ZoneType.LIMINAL)
+                player.updateSurvival(dt, zone, inDark, howlerDist, chunkManager.currentLevel, nearStableLight = underStableFluorescent)
+                if (localEquippedItem == ItemType.FLASHLIGHT) {
+                    val delta = kotlin.math.abs(player.battery - lastReportedBatteryPct)
+                    if (delta >= 1.0f || (player.battery <= 0.01f && lastReportedBatteryPct > 0.01f)) {
+                        lastReportedBatteryPct = player.battery
+                        callbacks.onFlashlightBatteryChanged(player.battery)
+                    }
+                }
+                val proxRange = if (howler.state == HowlerState.CHASE) 16f else 13f
+                val prox = if (howler.active) ((proxRange - howlerDist) / proxRange).coerceIn(0f, 1f) else 0f
+                audioEngine.entityProximity = prox
+                audioEngine.entityPan = if (howler.active) computeStereoPan(howler.x, howler.z) else 0f
+                audioEngine.entityChasing = howler.active && howler.state == HowlerState.CHASE
+                audioEngine.staticIntensity = when (zone) {
+                    ZoneType.SAFE -> 0.03f + hallucinationSystem.vhsPulseStrength * 0.25f
+                    ZoneType.LIMINAL -> (if (inDark) 0.14f else 0.08f) + prox * 0.48f + hallucinationSystem.vhsPulseStrength * 0.35f
+                    ZoneType.ANOMALY -> (0.38f + prox * 0.62f + hallucinationSystem.vhsPulseStrength * 0.30f).coerceIn(0f, 1f)
+                }
+            }
+        } else if (isCreativeMode) {
             player.elapsedTimeSec += dt
             player.health = 100f
             player.sanity = 100f
@@ -1414,22 +1722,11 @@ class BackroomsRenderer(
             player.damageFlash = 0f
             player.currentZone = chunkManager.getZoneAt(player.x, player.z, 999f)
             audioEngine.entityProximity = 0f
+            audioEngine.entityPan = 0f
+            audioEngine.entityChasing = false
             audioEngine.staticIntensity = 0.03f
         } else {
-            // Feed noise events to entity AI (Host / Singleplayer only)
-            synchronized(noiseEvents) {
-                var ni = noiseEvents.size - 1
-                while (ni >= 0) {
-                    val ev = noiseEvents[ni]
-                    if (isEntityAuthoritative) {
-                        entity.hearNoise(ev.x, ev.z, ev.radius)
-                    }
-                    ev.ttl -= dt
-                    if (ev.ttl <= 0f) noiseEvents.removeAt(ni)
-                    ni--
-                }
-            }
-
+            // Level 1 intact: Faceling, Skin-Stealer, Hound, Smiler
             if (isEntityAuthoritative) {
                 chunkManager.getCollidersNear(entity.x, entity.z, 2.5f, nearbyColliders)
                 chunkManager.getWallCollidersNear(entity.x, entity.z, 22f, nearbyWalls)
@@ -1438,55 +1735,54 @@ class BackroomsRenderer(
                 chunkManager.getClosedDoorAabbsNear(entity.x, entity.z, 22f, nearbyLosBlockers)
                 chunkManager.getPropsNear(entity.x, entity.z, 4.5f, nearbyProps)
                 entity.update(
-                dt = dt,
-                player = player,
-                playerInDark = inDark,
-                chunkManager = chunkManager,
-                colliders = nearbyColliders,
-                losBlockers = nearbyLosBlockers,
-                nearbyProps = nearbyProps,
-                onBarricadeBreak = { bar ->
-                    chunkManager.removeProp(bar)
-                    audioEngine.triggerDamageSound()
-                    player.vhsSpike = maxOf(player.vhsSpike, 0.45f)
-                    callbacks.onToast("¡La entidad rompió una barricada!")
-                },
-                onDoorBang = { bx, bz ->
-                    val bd = kotlin.math.hypot(player.x - bx, player.z - bz)
-                    val bangProx = ((18f - bd) / 18f).coerceIn(0.15f, 1f)
-                    player.vhsSpike = maxOf(player.vhsSpike, 0.36f * bangProx)
-                    audioEngine.triggerDamageSound()
-                },
-                onDoorForcedOpen = { door ->
-                    chunkManager.forceOpenDoor(door)
-                    callbacks.onDoorToggledSync(door.id, chunkManager.currentLevel, true)
-                    audioEngine.triggerDoorSound()
-                    player.vhsSpike = maxOf(player.vhsSpike, 0.42f)
-                    callbacks.onToast("¡La entidad forzó una puerta!")
-                },
-                onPlayerCaught = {
-                    player.damageFlash = 1.0f
-                    player.vhsSpike = 0.78f
-                    audioEngine.triggerDamageSound()
-                    val deathX = player.x
-                    val deathY = player.y
-                    val deathZ = player.z
-                    val deathYaw = player.yawRad
-                    val deathLevel = chunkManager.currentLevel
-                    val deathFloor = chunkManager.currentFloor
-                    player.flashlightOn = false
-                    val (rx, rz) = chunkManager.findNearestCotOrSpawn(deathX, deathZ)
-                    player.x = rx; player.z = rz; player.y = 0f; player.vy = 0f
-                    player.isHiddenInLocker = false; player.isHidden = false
-                    player.posture = FurniturePosture.NONE; player.seatY = 0f; player.mountedPropId = -1L
-                    player.health = 80f
-                    player.sanity = (player.sanity - 22f).coerceAtLeast(25f)
-                    entity.resetAround(rx, rz)
-                    callbacks.onPlayerCaught(deathX, deathY, deathZ, deathYaw, deathLevel, deathFloor)
-                }
-            )
+                    dt = dt,
+                    player = player,
+                    playerInDark = inDark,
+                    chunkManager = chunkManager,
+                    colliders = nearbyColliders,
+                    losBlockers = nearbyLosBlockers,
+                    nearbyProps = nearbyProps,
+                    onBarricadeBreak = { bar ->
+                        chunkManager.removeProp(bar)
+                        audioEngine.triggerDamageSound()
+                        player.vhsSpike = maxOf(player.vhsSpike, 0.45f)
+                        callbacks.onToast("¡La entidad rompió una barricada!")
+                    },
+                    onDoorBang = { bx, bz ->
+                        val bd = kotlin.math.hypot(player.x - bx, player.z - bz)
+                        val bangProx = ((18f - bd) / 18f).coerceIn(0.15f, 1f)
+                        player.vhsSpike = maxOf(player.vhsSpike, 0.36f * bangProx)
+                        audioEngine.triggerDamageSound()
+                    },
+                    onDoorForcedOpen = { door ->
+                        chunkManager.forceOpenDoor(door)
+                        callbacks.onDoorToggledSync(door.id, chunkManager.currentLevel, true)
+                        audioEngine.triggerDoorSound()
+                        player.vhsSpike = maxOf(player.vhsSpike, 0.42f)
+                        callbacks.onToast("¡La entidad forzó una puerta!")
+                    },
+                    onPlayerCaught = {
+                        player.damageFlash = 1.0f
+                        player.vhsSpike = 0.78f
+                        audioEngine.triggerDamageSound()
+                        val deathX = player.x
+                        val deathY = player.y
+                        val deathZ = player.z
+                        val deathYaw = player.yawRad
+                        val deathLevel = chunkManager.currentLevel
+                        val deathFloor = chunkManager.currentFloor
+                        player.flashlightOn = false
+                        val (rx, rz) = chunkManager.findNearestCotOrSpawn(deathX, deathZ)
+                        player.x = rx; player.z = rz; player.y = 0f; player.vy = 0f
+                        player.isHiddenInLocker = false; player.isHidden = false
+                        player.posture = FurniturePosture.NONE; player.seatY = 0f; player.mountedPropId = -1L
+                        player.health = 80f
+                        player.sanity = (player.sanity - 22f).coerceAtLeast(25f)
+                        entity.resetAround(rx, rz)
+                        callbacks.onPlayerCaught(deathX, deathY, deathZ, deathYaw, deathLevel, deathFloor)
+                    }
+                )
             }
-            // Restore player-centered nearbyProps for interaction raycast below
             chunkManager.getPropsNear(player.x, player.z, 4.5f, nearbyProps)
 
             if (entity.attackAnimTriggerCount != lastAttackAnimCount) {
@@ -1506,7 +1802,7 @@ class BackroomsRenderer(
             if (localEquippedItem != ItemType.FLASHLIGHT) {
                 player.flashlightOn = false
             }
-            player.updateSurvival(dt, zone, inDark, entityDist, chunkManager.currentLevel)
+            player.updateSurvival(dt, zone, inDark, entityDist, chunkManager.currentLevel, nearStableLight = nearStableLamp)
             if (localEquippedItem == ItemType.FLASHLIGHT) {
                 val delta = kotlin.math.abs(player.battery - lastReportedBatteryPct)
                 if (delta >= 1.0f || (player.battery <= 0.01f && lastReportedBatteryPct > 0.01f)) {
@@ -1515,9 +1811,10 @@ class BackroomsRenderer(
                 }
             }
 
-            // Audio static scales subtly in LIMINAL, intensely in ANOMALY / entity proximity
             val prox = ((15f - entityDist) / 15f).coerceIn(0f, 1f)
             audioEngine.entityProximity = prox
+            audioEngine.entityPan = computeStereoPan(entity.x, entity.z)
+            audioEngine.entityChasing = entity.behavior == EntityBehavior.CHASE || entity.behavior == EntityBehavior.BREAK_DOOR
             audioEngine.staticIntensity = when (zone) {
                 ZoneType.SAFE -> 0.03f
                 ZoneType.LIMINAL -> (if (inDark) 0.14f else 0.08f) + prox * 0.45f
@@ -1849,9 +2146,8 @@ class BackroomsRenderer(
                 if (chunkManager.removeProp(target)) {
                     audioEngine.triggerDismantleSound()
                     if (chunkManager.currentLevel == LevelType.LEVEL_0 && !target.isPlayerStructure) {
-                        // Level 0 dismantling is slow, noisy, and rarely yields usable salvage
-                        noiseEvents.add(NoiseEvent(player.x, player.z, 18.5f, ttl = 1.6f))
-                        onLocalNoiseSync?.invoke(player.x, player.z, 18.5f)
+                        // Level 0 dismantling is slow, noisy (22 m, priority 4), and rarely yields salvage
+                        pushUnifiedNoise(NoiseType.DISMANTLE, player.x, player.z, ttl = 1.6f, syncOnline = true)
                         val rng = kotlin.random.Random(target.id xor chunkManager.currentSeed)
                         if (rng.nextFloat() < 0.18f && primaryItem != null) {
                             val salvage = if (primaryItem == ItemType.WOOD_PLANK) ItemType.WOOD_PLANK else ItemType.SCRAP_METAL
@@ -1866,7 +2162,7 @@ class BackroomsRenderer(
                             callbacks.onToast("Mueble roto sin botín útil · ¡Mucho ruido!")
                         }
                     } else if (primaryItem != null) {
-                        noiseEvents.add(NoiseEvent(player.x, player.z, 12f, ttl = 0.8f))
+                        pushUnifiedNoise(NoiseType.DISMANTLE, player.x, player.z, ttl = 1.1f, syncOnline = true)
                         callbacks.onResourcesCollected(
                             primary = primaryItem,
                             amount = target.dismantleAmount,
@@ -2030,10 +2326,29 @@ class BackroomsRenderer(
                 callbacks.onPlayerCaught(deathX, deathY, deathZ, deathYaw, deathLevel, deathFloor)
             }
         }
+        val srvHitDmg = pendingServerHowlerHitDamage
+        if (srvHitDmg > 0f) {
+            pendingServerHowlerHitDamage = 0f
+            if (!isCreativeMode) {
+                player.health = (player.health - srvHitDmg).coerceAtLeast(0f)
+                player.damageFlash = 1.0f
+                player.vhsSpike = maxOf(player.vhsSpike, 0.78f)
+                audioEngine.triggerDamageSound()
+                audioEngine.triggerHowlerChaseScreech(computeStereoPan(howler.x, howler.z), 0.92f)
+                howlerAnimator.triggerAttackSwipe()
+                if (player.health > 0f) {
+                    callbacks.onToast("¡Impacto del Howler! Huye o usa el extintor")
+                }
+            }
+        }
         val rb = pendingRemoteBlindSec
         if (rb > 0f) {
             pendingRemoteBlindSec = 0f
-            if (isEntityAuthoritative) {
+            if (chunkManager.currentLevel == LevelType.LEVEL_0) {
+                if (isEntityAuthoritative || howler.isDebugSpawned) {
+                    howler.applyExtinguisherBlind(rb)
+                }
+            } else if (isEntityAuthoritative) {
                 entity.blind(rb)
             }
         }
@@ -2076,7 +2391,7 @@ class BackroomsRenderer(
                     c.bounced = true
                     c.y = ny.coerceAtLeast(0.08f)
                     c.vx = 0f; c.vy = 0f; c.vz = 0f
-                    noiseEvents.add(NoiseEvent(c.x, c.z, 26f, ttl = 2.6f))
+                    pushUnifiedNoise(NoiseType.EMPTY_CAN, c.x, c.z, ttl = 2.6f, syncOnline = true)
                     audioEngine.triggerCanClatter()
                 } else {
                     c.x = nx; c.y = ny; c.z = nz
@@ -2091,12 +2406,39 @@ class BackroomsRenderer(
             val s = smokeClouds[si]
             s.lifeLeft -= dt
             s.radius = (s.radius + dt * 1.4f).coerceAtMost(s.maxRadius)
-            if (isEntityAuthoritative && entity.distanceTo(s.x, s.z) < s.radius + 0.6f) {
+            if (chunkManager.currentLevel == LevelType.LEVEL_0) {
+                if ((isEntityAuthoritative || howler.isDebugSpawned) && howler.active && howler.distanceTo(s.x, s.z) < s.radius + 0.6f) {
+                    howler.applyExtinguisherBlind(HOWLER_CONFIG.BLIND_DURATION_SEC)
+                }
+            } else if (isEntityAuthoritative && entity.distanceTo(s.x, s.z) < s.radius + 0.6f) {
                 entity.blind(2.0f)
             }
             if (s.lifeLeft <= 0f) smokeClouds.removeAt(si)
             si--
         }
+    }
+
+    private fun computeStereoPan(wx: Float, wz: Float): Float {
+        val dx = wx - player.x
+        val dz = wz - player.z
+        val dist = kotlin.math.hypot(dx, dz).coerceAtLeast(0.01f)
+        val rx = cos(player.yawRad)
+        val rz = sin(player.yawRad)
+        return ((dx * rx + dz * rz) / dist).coerceIn(-1f, 1f)
+    }
+
+    private fun isNearMisdirectionOrFakeExit(wx: Float, wz: Float): Boolean {
+        val marks = chunkManager.getAllVisibleChalkMarks()
+        for (i in marks.indices) {
+            val m = marks[i]
+            if (!m.isProcedural) continue
+            if (m.stickerId == "exit" || m.stickerId == "arrow" || m.text.contains("EXIT", ignoreCase = true)) {
+                val dx = m.x - wx
+                val dz = m.z - wz
+                if (dx * dx + dz * dz <= 9.5f * 9.5f) return true
+            }
+        }
+        return false
     }
 
     private fun startLevelTransition(next: LevelType) {
@@ -2249,35 +2591,54 @@ class BackroomsRenderer(
             }
         }
 
-        // Entity rendering: Level 1 uses 4 distinct silhouettes (Faceling/Skin-Stealer/Hound/Smiler)
-        if (!isTitleMode && !isCreativeMode) {
-            val l1Kind = if (level == LevelType.LEVEL_1) entity.level1Kind ?: com.backrooms.vhs.world.Level1EntityKind.SKIN_STEALER else null
-            if (l1Kind != null) {
-                level1EntityModels.draw(
-                    kind = l1Kind,
-                    worldX = entity.x,
-                    worldZ = entity.z,
-                    yawRad = entity.yawRad,
-                    timeSec = simTimeSec,
-                    moveSpeed = entity.currentSpeed,
-                    uModel = uModel,
-                    uIsEmissive = uIsEmissive,
-                    uIsGlitch = uIsGlitch,
-                    strideBytes = stride,
-                    textures = textures
-                )
+        // Entity rendering: Level 0 renders ONLY the Howler (Bacteria) + local sanity silhouette;
+        // Level 1 keeps its 4 distinct silhouettes (Faceling/Skin-Stealer/Hound/Smiler) intact.
+        if (!isTitleMode) {
+            if (level == LevelType.LEVEL_1) {
+                if (!isCreativeMode) {
+                    val l1Kind = entity.level1Kind ?: com.backrooms.vhs.world.Level1EntityKind.SKIN_STEALER
+                    level1EntityModels.draw(
+                        kind = l1Kind,
+                        worldX = entity.x,
+                        worldZ = entity.z,
+                        yawRad = entity.yawRad,
+                        timeSec = simTimeSec,
+                        moveSpeed = entity.currentSpeed,
+                        uModel = uModel,
+                        uIsEmissive = uIsEmissive,
+                        uIsGlitch = uIsGlitch,
+                        strideBytes = stride,
+                        textures = textures
+                    )
+                }
             } else {
-                GLES30.glUniform1i(uIsEmissive, 0)
-                GLES30.glUniform1i(uIsGlitch, 0)
-                entityModel.draw(
-                    worldX = entity.x,
-                    worldZ = entity.z,
-                    yawRad = entity.yawRad,
-                    pose = entityAnimator.pose,
-                    uModel = uModel,
-                    strideBytes = stride,
-                    textureId = textures.getTextureId(MaterialId.ENTITY_BODY)
-                )
+                if (howler.active) {
+                    GLES30.glUniform1i(uIsEmissive, 0)
+                    GLES30.glUniform1i(uIsGlitch, 0)
+                    howlerModel.draw(
+                        worldX = howler.x,
+                        worldZ = howler.z,
+                        yawRad = howler.yawRad,
+                        pose = howlerAnimator.pose,
+                        uModel = uModel,
+                        strideBytes = stride,
+                        textureId = textures.getTextureId(MaterialId.ENTITY_BODY)
+                    )
+                }
+                val hallSil = hallucinationSystem.activeSilhouette
+                if (hallSil != null && !isCreativeMode) {
+                    GLES30.glUniform1i(uIsEmissive, 0)
+                    GLES30.glUniform1i(uIsGlitch, 0)
+                    howlerModel.drawHallucinationSilhouette(
+                        worldX = hallSil.x,
+                        worldZ = hallSil.z,
+                        yawRad = hallSil.yawRad,
+                        visibility = hallSil.visibility,
+                        uModel = uModel,
+                        strideBytes = stride,
+                        textureId = textures.getTextureId(MaterialId.ENTITY_BODY)
+                    )
+                }
             }
         }
 
@@ -2359,7 +2720,24 @@ class BackroomsRenderer(
                 uModel = uModel,
                 uIsEmissive = uIsEmissive,
                 strideBytes = stride,
-                textures = textures
+                textures = textures,
+                isWornNpc = false
+            )
+        }
+        // Procedural fallen NPC explorer corpses (worn & torn yellow hazmat suit beside explorer backpack)
+        val npcCorpses = chunkManager.getAllVisibleNpcCorpses()
+        for (i in npcCorpses.indices) {
+            val c = npcCorpses[i]
+            playerModel.drawCorpse(
+                x = c.x,
+                y = c.y,
+                z = c.z,
+                yawRad = c.yawRad,
+                uModel = uModel,
+                uIsEmissive = uIsEmissive,
+                strideBytes = stride,
+                textures = textures,
+                isWornNpc = true
             )
         }
 
@@ -2665,13 +3043,24 @@ class BackroomsRenderer(
     private fun renderVhsPostProcess(dt: Float, wrappedTime: Float) {
         val level0Zone = chunkManager.getChunkZoneAt(player.x, player.z)
         val nearStableLamp = mapManager.isNearSafeLamp(chunkManager.currentLevel, player.x, player.z, 16.0f)
-        val entityDist = if (isTitleMode || isCreativeMode) 999f else entity.distanceTo(player.x, player.z)
-        val isChasing = !isTitleMode && !isCreativeMode &&
-            (entity.behavior == EntityBehavior.CHASE || entity.behavior == EntityBehavior.BREAK_DOOR)
-        val prox = if (isTitleMode || isCreativeMode) 0f else ((15f - entityDist) / 15f).coerceIn(0f, 1f)
-        val chaseBoost = if (isChasing) 0.34f else 0f
+        val isLevel0Now = chunkManager.currentLevel == LevelType.LEVEL_0
+        val entityDist = when {
+            isTitleMode -> 999f
+            isLevel0Now -> if (howler.active) howler.distanceTo(player.x, player.z) else 999f
+            isCreativeMode -> 999f
+            else -> entity.distanceTo(player.x, player.z)
+        }
+        val isChasing = !isTitleMode && if (isLevel0Now) {
+            howler.active && howler.state == HowlerState.CHASE
+        } else {
+            !isCreativeMode && (entity.behavior == EntityBehavior.CHASE || entity.behavior == EntityBehavior.BREAK_DOOR)
+        }
+        val proxRange = if (isLevel0Now && isChasing) HOWLER_CONFIG.CHASE_VHS_RADIUS else 15f
+        val prox = if (isTitleMode) 0f else ((proxRange - entityDist) / proxRange).coerceIn(0f, 1f)
+        val chaseBoost = if (isChasing && entityDist < HOWLER_CONFIG.CHASE_VHS_RADIUS) 0.38f else if (isChasing) 0.16f else 0f
         val sanityDread = if (isTitleMode || isCreativeMode) 0f else ((100f - player.sanity) / 100f).coerceIn(0f, 1f)
-        val dangerLevel = (prox * 0.65f + chaseBoost + player.vhsSpike).coerceIn(0f, 1f)
+        val hallPulse = if (isTitleMode || isCreativeMode) 0f else hallucinationSystem.vhsPulseStrength
+        val dangerLevel = (prox * 0.65f + chaseBoost + player.vhsSpike + hallPulse).coerceIn(0f, 1f)
 
         val isCalmRefuge = isTitleMode || isCreativeMode ||
             nearStableLamp ||
@@ -2912,7 +3301,7 @@ class BackroomsRenderer(
     }
 
     private fun createEntityMesh() {
-        entityModel.uploadToGpu()
+        howlerModel.uploadToGpu()
         playerModel.uploadToGpu()
     }
 

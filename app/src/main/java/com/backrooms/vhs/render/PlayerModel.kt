@@ -39,6 +39,8 @@ class PlayerModel {
     private var forearmParts: List<GpuPart> = emptyList()
     private var thighParts: List<GpuPart> = emptyList()
     private var shinParts: List<GpuPart> = emptyList()
+    private var wornRipTorsoParts: List<GpuPart> = emptyList()
+    private var wornVisorCrackParts: List<GpuPart> = emptyList()
 
     // Cached GPU batches for held items (directly reusing MeshBuilder.buildHeldItemBatches)
     private val itemMeshCache = HashMap<ItemType, List<GpuPart>>()
@@ -75,6 +77,8 @@ class PlayerModel {
         forearmParts = uploadPartList(buildForearmParts())
         thighParts = uploadPartList(buildThighParts())
         shinParts = uploadPartList(buildShinParts())
+        wornRipTorsoParts = uploadPartList(buildWornRipTorsoParts())
+        wornVisorCrackParts = uploadPartList(buildWornVisorCrackParts())
         flashlightParts = uploadPartList(MeshBuilder.buildHeldItemBatches(item = null, isFlashlight = true))
         isUploaded = true
     }
@@ -86,6 +90,8 @@ class PlayerModel {
         forearmParts = emptyList()
         thighParts = emptyList()
         shinParts = emptyList()
+        wornRipTorsoParts = emptyList()
+        wornVisorCrackParts = emptyList()
         flashlightParts = emptyList()
         itemMeshCache.clear()
         isUploaded = false
@@ -100,6 +106,8 @@ class PlayerModel {
         all.addAll(forearmParts)
         all.addAll(thighParts)
         all.addAll(shinParts)
+        all.addAll(wornRipTorsoParts)
+        all.addAll(wornVisorCrackParts)
         all.addAll(flashlightParts)
         itemMeshCache.values.forEach { all.addAll(it) }
         for (p in all) {
@@ -259,7 +267,8 @@ class PlayerModel {
         uModel: Int,
         uIsEmissive: Int,
         strideBytes: Int,
-        textures: ProceduralTextures
+        textures: ProceduralTextures,
+        isWornNpc: Boolean = false
     ) {
         if (!isUploaded) return
         val modelYawDeg = 180f - Math.toDegrees(yawRad.toDouble()).toFloat()
@@ -276,29 +285,29 @@ class PlayerModel {
         // Torso
         System.arraycopy(rootMat, 0, torsoMat, 0, 16)
         Matrix.translateM(torsoMat, 0, 0f, STANDING_HIP_Y, 0f)
-        Matrix.rotateM(torsoMat, 0, 6f, 0f, 0f, 1f)
+        Matrix.rotateM(torsoMat, 0, if (isWornNpc) 11f else 6f, 0f, 0f, 1f)
 
         // Head slightly slumped to one side
         System.arraycopy(torsoMat, 0, headMat, 0, 16)
         Matrix.translateM(headMat, 0, 0f, TORSO_TO_NECK_Y, 0f)
-        Matrix.rotateM(headMat, 0, 22f, 0f, 1f, 0f)
-        Matrix.rotateM(headMat, 0, 10f, 1f, 0f, 0f)
+        Matrix.rotateM(headMat, 0, if (isWornNpc) -28f else 22f, 0f, 1f, 0f)
+        Matrix.rotateM(headMat, 0, if (isWornNpc) 16f else 10f, 1f, 0f, 0f)
 
         // Left arm splayed outward on floor
         System.arraycopy(torsoMat, 0, lUpperArmMat, 0, 16)
         Matrix.translateM(lUpperArmMat, 0, SHOULDER_OFFSET_X, SHOULDER_OFFSET_Y, 0f)
         Matrix.rotateM(lUpperArmMat, 0, 14f, 1f, 0f, 0f)
-        Matrix.rotateM(lUpperArmMat, 0, 38f, 0f, 0f, 1f)
+        Matrix.rotateM(lUpperArmMat, 0, if (isWornNpc) 52f else 38f, 0f, 0f, 1f)
 
         System.arraycopy(lUpperArmMat, 0, lForearmMat, 0, 16)
         Matrix.translateM(lForearmMat, 0, 0f, -UPPER_ARM_LEN, 0f)
-        Matrix.rotateM(lForearmMat, 0, -18f, 1f, 0f, 0f)
+        Matrix.rotateM(lForearmMat, 0, if (isWornNpc) -32f else -18f, 1f, 0f, 0f)
 
         // Right arm splayed slightly differently
         System.arraycopy(torsoMat, 0, rUpperArmMat, 0, 16)
         Matrix.translateM(rUpperArmMat, 0, -SHOULDER_OFFSET_X, SHOULDER_OFFSET_Y, 0f)
         Matrix.rotateM(rUpperArmMat, 0, 8f, 1f, 0f, 0f)
-        Matrix.rotateM(rUpperArmMat, 0, -28f, 0f, 0f, 1f)
+        Matrix.rotateM(rUpperArmMat, 0, if (isWornNpc) -44f else -28f, 0f, 0f, 1f)
 
         System.arraycopy(rUpperArmMat, 0, rForearmMat, 0, 16)
         Matrix.translateM(rForearmMat, 0, 0f, -UPPER_ARM_LEN, 0f)
@@ -307,12 +316,12 @@ class PlayerModel {
         // Left leg slightly bent
         System.arraycopy(rootMat, 0, lThighMat, 0, 16)
         Matrix.translateM(lThighMat, 0, HIP_OFFSET_X, STANDING_HIP_Y, 0f)
-        Matrix.rotateM(lThighMat, 0, -8f, 1f, 0f, 0f)
-        Matrix.rotateM(lThighMat, 0, 9f, 0f, 0f, 1f)
+        Matrix.rotateM(lThighMat, 0, if (isWornNpc) -16f else -8f, 1f, 0f, 0f)
+        Matrix.rotateM(lThighMat, 0, if (isWornNpc) 15f else 9f, 0f, 0f, 1f)
 
         System.arraycopy(lThighMat, 0, lShinMat, 0, 16)
         Matrix.translateM(lShinMat, 0, 0f, -THIGH_LEN, 0f)
-        Matrix.rotateM(lShinMat, 0, 14f, 1f, 0f, 0f)
+        Matrix.rotateM(lShinMat, 0, if (isWornNpc) 26f else 14f, 1f, 0f, 0f)
 
         // Right leg relaxed
         System.arraycopy(rootMat, 0, rThighMat, 0, 16)
@@ -330,16 +339,21 @@ class PlayerModel {
         GLES30.glEnableVertexAttribArray(3)
         GLES30.glUniform1i(uIsEmissive, 0)
 
-        drawParts(torsoParts, torsoMat, uModel, uIsEmissive, strideBytes, textures)
-        drawParts(headParts, headMat, uModel, uIsEmissive, strideBytes, textures)
-        drawParts(upperArmParts, lUpperArmMat, uModel, uIsEmissive, strideBytes, textures)
-        drawParts(forearmParts, lForearmMat, uModel, uIsEmissive, strideBytes, textures)
-        drawParts(upperArmParts, rUpperArmMat, uModel, uIsEmissive, strideBytes, textures)
-        drawParts(forearmParts, rForearmMat, uModel, uIsEmissive, strideBytes, textures)
-        drawParts(thighParts, lThighMat, uModel, uIsEmissive, strideBytes, textures)
-        drawParts(shinParts, lShinMat, uModel, uIsEmissive, strideBytes, textures)
-        drawParts(thighParts, rThighMat, uModel, uIsEmissive, strideBytes, textures)
-        drawParts(shinParts, rShinMat, uModel, uIsEmissive, strideBytes, textures)
+        val suitOverride = if (isWornNpc) MaterialId.HAZMAT_WORN else null
+        drawParts(torsoParts, torsoMat, uModel, uIsEmissive, strideBytes, textures, suitOverride)
+        drawParts(headParts, headMat, uModel, uIsEmissive, strideBytes, textures, suitOverride)
+        if (isWornNpc) {
+            drawParts(wornRipTorsoParts, torsoMat, uModel, uIsEmissive, strideBytes, textures)
+            drawParts(wornVisorCrackParts, headMat, uModel, uIsEmissive, strideBytes, textures)
+        }
+        drawParts(upperArmParts, lUpperArmMat, uModel, uIsEmissive, strideBytes, textures, suitOverride)
+        drawParts(forearmParts, lForearmMat, uModel, uIsEmissive, strideBytes, textures, suitOverride)
+        drawParts(upperArmParts, rUpperArmMat, uModel, uIsEmissive, strideBytes, textures, suitOverride)
+        drawParts(forearmParts, rForearmMat, uModel, uIsEmissive, strideBytes, textures, suitOverride)
+        drawParts(thighParts, lThighMat, uModel, uIsEmissive, strideBytes, textures, suitOverride)
+        drawParts(shinParts, lShinMat, uModel, uIsEmissive, strideBytes, textures, suitOverride)
+        drawParts(thighParts, rThighMat, uModel, uIsEmissive, strideBytes, textures, suitOverride)
+        drawParts(shinParts, rShinMat, uModel, uIsEmissive, strideBytes, textures, suitOverride)
     }
 
     /**
@@ -449,18 +463,20 @@ class PlayerModel {
         uModel: Int,
         uIsEmissive: Int,
         strideBytes: Int,
-        textures: ProceduralTextures
+        textures: ProceduralTextures,
+        suitOverride: MaterialId? = null
     ) {
         GLES30.glUniformMatrix4fv(uModel, 1, false, matrix, 0)
         for (i in parts.indices) {
             val p = parts[i]
-            val emissive = p.material == MaterialId.LAMP_EMISSIVE ||
-                p.material == MaterialId.LAMP_AMBER ||
-                p.material == MaterialId.LAMP_RED ||
-                p.material == MaterialId.LAMP_STABLE ||
-                p.material == MaterialId.BEACON_GLOW
+            val resolvedMat = if (suitOverride != null && p.material == MaterialId.HAZMAT_SUIT) suitOverride else p.material
+            val emissive = resolvedMat == MaterialId.LAMP_EMISSIVE ||
+                resolvedMat == MaterialId.LAMP_AMBER ||
+                resolvedMat == MaterialId.LAMP_RED ||
+                resolvedMat == MaterialId.LAMP_STABLE ||
+                resolvedMat == MaterialId.BEACON_GLOW
             GLES30.glUniform1i(uIsEmissive, if (emissive) 1 else 0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.getTextureId(p.material))
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.getTextureId(resolvedMat))
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, p.vboId)
             GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, strideBytes, 0)
             GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, strideBytes, 12)
@@ -561,6 +577,29 @@ class PlayerModel {
         // Flat boot toe ending precisely at y = -SHIN_LEN (0.0m in world when grounded!)
         dark.box(-0.068f, -SHIN_LEN, 0.04f, 0.068f, -SHIN_LEN + 0.095f, 0.165f, 0.86f, 0.62f)
         return listOf(suit.toBatch(MaterialId.HAZMAT_SUIT), dark.toBatch(MaterialId.HAZMAT_DARK))
+    }
+
+    /** Torn dark under-suit gashes & grime patches layered on fallen NPC explorer torsos. */
+    private fun buildWornRipTorsoParts(): List<CpuMeshBatch> {
+        val dark = BoxBuf(96)
+        val rust = BoxBuf(60)
+        // Diagonal chest tear exposing dark lining
+        dark.box(-0.11f, 0.24f, 0.103f, 0.04f, 0.31f, 0.119f, 0.72f, 0.56f)
+        dark.box(-0.02f, 0.19f, 0.103f, 0.12f, 0.25f, 0.118f, 0.72f, 0.56f)
+        // Left shoulder rip & torn hip patch
+        dark.box(-0.174f, 0.40f, -0.05f, -0.156f, 0.51f, 0.06f, 0.68f, 0.52f)
+        dark.box(0.06f, 0.01f, 0.092f, 0.156f, 0.09f, 0.108f, 0.68f, 0.54f)
+        // Dried stain & tape repair strip across chest
+        rust.box(-0.14f, 0.44f, 0.104f, -0.04f, 0.49f, 0.120f, 0.78f, 0.62f)
+        return listOf(dark.toBatch(MaterialId.HAZMAT_DARK), rust.toBatch(MaterialId.BASEBOARD))
+    }
+
+    /** Cracked visor scar & weathered hood scuff for fallen NPC explorer helmets. */
+    private fun buildWornVisorCrackParts(): List<CpuMeshBatch> {
+        val crack = BoxBuf(48)
+        crack.box(-0.065f, 0.21f, 0.141f, 0.035f, 0.228f, 0.148f, 0.92f, 0.85f)
+        crack.box(0.01f, 0.225f, 0.141f, 0.028f, 0.285f, 0.148f, 0.92f, 0.85f)
+        return listOf(crack.toBatch(MaterialId.METAL))
     }
 
     private class BoxBuf(initialVerts: Int) {

@@ -329,6 +329,7 @@ fun ActiveGameHud(
     onTeleportToNearestStair: () -> Unit = {},
     onCyclePowerState: () -> Unit = {},
     onDebugRemotePlayerChanged: (Boolean) -> Unit = {},
+    onToggleDebugHowler: () -> Unit = {},
     onClaimNpcSupplies: () -> Unit = {},
     onDismissNpcDialog: () -> Unit = {},
     onMouseCaptureRequest: () -> Unit = {}
@@ -913,6 +914,7 @@ fun ActiveGameHud(
                     onTeleportToNearestStair = onTeleportToNearestStair,
                     onCyclePowerState = onCyclePowerState,
                     onDebugRemotePlayerChanged = onDebugRemotePlayerChanged,
+                    onToggleDebugHowler = onToggleDebugHowler,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = if (build.active || uiState.toastMessage != null) 44.dp else 4.dp)

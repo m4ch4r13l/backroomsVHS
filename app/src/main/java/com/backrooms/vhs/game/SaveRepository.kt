@@ -271,7 +271,7 @@ class SaveRepository(context: Context) {
         }
         // Migrate legacy hasCrowbar flag into an actual CROWBAR item slot if missing
         if (o.optBoolean("crowbar", false) && slots.none { it.item?.type == ItemType.CROWBAR }) {
-            slots = SlotOps.insertStackFirst(slots, ItemType.CROWBAR, 1, preferBackpack = true).toMutableList()
+            slots = SlotOps.insertStackFirst(slots, ItemType.CROWBAR, 1, preferBackpack = false).toMutableList()
         }
         val found = mutableSetOf<Int>()
         o.optJSONArray("vhsFound")?.let { arr ->

@@ -198,6 +198,8 @@ class ChunkManager(
                         c.proceduralChalkMarks.addAll(rebuilt.proceduralChalkMarks)
                         c.proceduralLoreNotes.clear()
                         c.proceduralLoreNotes.addAll(rebuilt.proceduralLoreNotes)
+                        c.proceduralNpcCorpses.clear()
+                        c.proceduralNpcCorpses.addAll(rebuilt.proceduralNpcCorpses)
                         c.stairPortal = rebuilt.stairPortal
                         c.level1Npc = rebuilt.level1Npc
                         c.level1EntitySpawn = rebuilt.level1EntitySpawn
@@ -1089,7 +1091,36 @@ class ChunkManager(
         var addedSolidProp = false
         out.npcCorpse?.let { spec ->
             mm?.getOrInitWorldContainerSlots(chunk.level, spec.corpseId, spec.loot)
-            val box = AABB.fromCenter(spec.x, 0f, spec.z, 0.50f, 0.44f, 0.46f)
+            // Record the fallen NPC explorer body pose so BackroomsRenderer draws the worn/torn hazmat corpse
+            chunk.proceduralNpcCorpses.add(
+                NpcCorpseRenderPose(
+                    corpseId = spec.corpseId,
+                    x = spec.x,
+                    y = 0f,
+                    z = spec.z,
+                    yawRad = spec.yawRad,
+                    floor = chunk.floor
+                )
+            )
+            // Place the lootable explorer backpack ~0.58m beside the fallen body (verified wall-free)
+            val sideX = kotlin.math.cos(spec.yawRad.toDouble()).toFloat()
+            val sideZ = kotlin.math.sin(spec.yawRad.toDouble()).toFloat()
+            val candA = Pair(spec.x + sideX * 0.58f, spec.z + sideZ * 0.58f)
+            val candB = Pair(spec.x - sideX * 0.58f, spec.z - sideZ * 0.58f)
+            fun isClearOfWalls(px: Float, pz: Float): Boolean {
+                val pad = 0.28f
+                for (w in chunk.wallColliders) {
+                    if (w.maxY - w.minY < 0.8f) continue
+                    if (px + pad > w.minX && px - pad < w.maxX && pz + pad > w.minZ && pz - pad < w.maxZ) return false
+                }
+                return true
+            }
+            val (bpX, bpZ) = when {
+                isClearOfWalls(candA.first, candA.second) -> candA
+                isClearOfWalls(candB.first, candB.second) -> candB
+                else -> Pair(spec.x + 0.30f, spec.z + 0.24f)
+            }
+            val box = AABB.fromCenter(bpX, 0f, bpZ, 0.50f, 0.44f, 0.46f)
             chunk.props.add(
                 WorldProp(
                     id = placedIdGen.getAndIncrement(),
@@ -1187,6 +1218,19 @@ class ChunkManager(
             synchronized(c) {
                 if (c.proceduralLoreNotes.isNotEmpty()) {
                     out.addAll(c.proceduralLoreNotes)
+                }
+            }
+        }
+        return out
+    }
+
+    fun getAllVisibleNpcCorpses(): List<NpcCorpseRenderPose> {
+        val out = ArrayList<NpcCorpseRenderPose>(8)
+        for (c in chunks.values) {
+            if (c.isPortalPreview || c.level != currentLevel || c.floor != currentFloor) continue
+            synchronized(c) {
+                if (c.proceduralNpcCorpses.isNotEmpty()) {
+                    out.addAll(c.proceduralNpcCorpses)
                 }
             }
         }

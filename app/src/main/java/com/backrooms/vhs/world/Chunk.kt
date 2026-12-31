@@ -39,8 +39,21 @@ enum class MaterialId(val id: Int) {
     STAIR_SIGN_DOWN(32),
     NPC_SUIT(33),
     NPC_SKIN(34),
-    STAIR_PIT(35)
+    STAIR_PIT(35),
+    HAZMAT_WORN(36),
+    PAPER_MATTE(37),
+    CLOTH_MATTE(38),
+    CHEM_GREEN(39)
 }
+
+data class NpcCorpseRenderPose(
+    val corpseId: String,
+    val x: Float,
+    val y: Float,
+    val z: Float,
+    val yawRad: Float,
+    val floor: Int
+)
 
 data class LampNode(
     val x: Float,
@@ -221,9 +234,10 @@ class Chunk(
     val level1Decos: MutableList<Level1DecoItem> = ArrayList(64)
     var level1EntitySpawn: Level1EntityKind? = null
 
-    // Post-chunk deterministic TrailEvent marks & lore notes (unloaded automatically with chunk)
+    // Post-chunk deterministic TrailEvent marks, lore notes & fallen NPC explorer bodies
     val proceduralChalkMarks: MutableList<ChalkMark> = ArrayList(8)
     val proceduralLoreNotes: MutableList<WorldNote> = ArrayList(4)
+    val proceduralNpcCorpses: MutableList<NpcCorpseRenderPose> = ArrayList(2)
 
     @Volatile
     var dirtyMesh: Boolean = true

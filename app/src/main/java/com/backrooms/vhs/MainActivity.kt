@@ -324,6 +324,7 @@ private fun BackroomsAppRoot(
                 onTeleportToNearestStair = viewModel::teleportToNearestStair,
                 onCyclePowerState = viewModel::cycleLevel1PowerState,
                 onDebugRemotePlayerChanged = viewModel::updateDebugRemotePlayer,
+                onToggleDebugHowler = viewModel::toggleDebugHowler,
                 onClaimNpcSupplies = viewModel::claimNpcSupplies,
                 onDismissNpcDialog = viewModel::dismissNpcDialog,
                 onMouseCaptureRequest = onMouseCaptureRequest

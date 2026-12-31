@@ -53,6 +53,7 @@ interface CloudOnlineCallbacks {
     fun onRemoteEntityBlind(level: LevelType, durationSec: Float) {}
     fun onServerDoorBang(level: LevelType, x: Float, z: Float) {}
     fun onServerPlayerCaught(level: LevelType, targetUserId: String, x: Float, z: Float) {}
+    fun onServerHowlerHit(level: LevelType, targetUserId: String, damage: Float, x: Float, z: Float) {}
     fun onServerEntityBlinded(level: LevelType, durationSec: Float) {}
     fun onNavGridUploadNeeded(level: LevelType) {}
     fun onEntityAuthorityChanged(isAuthoritative: Boolean) {}
@@ -145,6 +146,17 @@ class CloudOnlineSession(
     @Volatile private var remoteEntityBehavior: EntityBehavior = EntityBehavior.PATROL
     @Volatile private var remoteEntityBlinded: Boolean = false
     @Volatile private var remoteEntityL1Kind: Level1EntityKind? = null
+
+    // Authoritative Level 0 Howler state received from SectorRoom
+    @Volatile private var remoteHowlerActive: Boolean = false
+    @Volatile private var remoteHowlerId: String = "howler_l0"
+    @Volatile private var remoteHowlerState: String = "PATROL"
+    @Volatile private var remoteHowlerX: Float = 0f
+    @Volatile private var remoteHowlerZ: Float = 0f
+    @Volatile private var remoteHowlerYaw: Float = 0f
+    @Volatile private var remoteHowlerTargetX: Float = 0f
+    @Volatile private var remoteHowlerTargetZ: Float = 0f
+    @Volatile private var remoteHowlerBlindedUntil: Long = 0L
 
     val isActive: Boolean get() = active
     val isConnected: Boolean get() = connected
@@ -251,6 +263,22 @@ class CloudOnlineSession(
         remoteEntityInitialized = true
     }
 
+    private fun applyHowlerJson(obj: JSONObject) {
+        if (localLevelId != LevelType.LEVEL_0.id) return
+        val activeNow = obj.optBoolean("active", true)
+        remoteHowlerActive = activeNow
+        if (!activeNow) return
+        val id = obj.optString("id")
+        if (id.isNotBlank()) remoteHowlerId = id
+        remoteHowlerState = obj.optString("state", "PATROL")
+        remoteHowlerX = obj.optDouble("x", remoteHowlerX.toDouble()).toFloat()
+        remoteHowlerZ = obj.optDouble("z", remoteHowlerZ.toDouble()).toFloat()
+        remoteHowlerYaw = obj.optDouble("yaw", remoteHowlerYaw.toDouble()).toFloat()
+        remoteHowlerTargetX = obj.optDouble("targetX", remoteHowlerX.toDouble()).toFloat()
+        remoteHowlerTargetZ = obj.optDouble("targetZ", remoteHowlerZ.toDouble()).toFloat()
+        remoteHowlerBlindedUntil = obj.optLong("blindedUntil", 0L)
+    }
+
     private fun sendPoseNow() {
         if (!active || !connected) return
         val st = lastLocalState ?: return
@@ -312,16 +340,41 @@ class CloudOnlineSession(
         syncClient.sendSectorMessage(obj.toString())
     }
 
-    fun sendNoiseEvent(x: Float, z: Float, radius: Float) {
+    fun sendNoiseEvent(
+        type: com.backrooms.vhs.game.NoiseType,
+        x: Float,
+        z: Float,
+        radius: Float,
+        priority: Int,
+        ts: Long = System.currentTimeMillis()
+    ) {
         if (!active || !connected || !isServerAuthoritative) return
         val now = System.currentTimeMillis()
-        if (now - lastClientNoiseSendMs < 260L) return
+        // High-priority impacts (empty_can, dismantle) bypass low-priority footstep throttle
+        val minInterval = if (priority >= 4) 120L else 260L
+        if (now - lastClientNoiseSendMs < minInterval) return
         lastClientNoiseSendMs = now
         val obj = JSONObject()
-            .put("type", "noise")
+            .put("type", "noise_event")
+            .put("noiseType", type.wireId)
             .put("x", x.toDouble())
             .put("z", z.toDouble())
             .put("radius", radius.toDouble())
+            .put("priority", priority)
+            .put("ts", ts)
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun sendEntityBlind(entityId: String, x: Float, z: Float, dirX: Float, dirZ: Float) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "entity_blind")
+            .put("entityId", entityId)
+            .put("source", "extinguisher")
+            .put("x", x.toDouble())
+            .put("z", z.toDouble())
+            .put("dirX", dirX.toDouble())
+            .put("dirZ", dirZ.toDouble())
         syncClient.sendSectorMessage(obj.toString())
     }
 
@@ -333,6 +386,7 @@ class CloudOnlineSession(
         isSpeaking: Boolean,
         isRadioTx: Boolean,
         entityAI: EntityAI? = null,
+        howlerAI: com.backrooms.vhs.game.HowlerAI? = null,
         floor: Int = 0,
         isHidden: Boolean = false,
         inDark: Boolean = false,
@@ -358,9 +412,22 @@ class CloudOnlineSession(
             sendPoseNow()
         }
 
-        // Sync EntityAI: server-authoritative when Worker supports it, else deterministic leader fallback
+        // Sync Level 0 Howler (server-authoritative SectorRoom) OR Level 1 EntityAI
         refreshEntityAuthority()
-        if (entityAI != null && connected) {
+        if (localLevel == LevelType.LEVEL_0 && howlerAI != null && connected && isServerAuthoritative) {
+            howlerAI.applyNetworkSnapshot(
+                id = remoteHowlerId,
+                activeOnServer = remoteHowlerActive,
+                wireState = remoteHowlerState,
+                nx = remoteHowlerX,
+                nz = remoteHowlerZ,
+                nyaw = remoteHowlerYaw,
+                tX = remoteHowlerTargetX,
+                tZ = remoteHowlerTargetZ,
+                blindedUntil = remoteHowlerBlindedUntil,
+                dt = dt
+            )
+        } else if (localLevel == LevelType.LEVEL_1 && entityAI != null && connected) {
             if (!isServerAuthoritative && isEntityLeader && now - lastEntitySendMs >= 80L) {
                 lastEntitySendMs = now
                 val eObj = JSONObject()
@@ -681,6 +748,7 @@ class CloudOnlineSession(
                         }
                     }
                     obj.optJSONObject("entity")?.let { applyEntityJson(it) }
+                    obj.optJSONObject("howler")?.let { applyHowlerJson(it) }
                     obj.optJSONArray("chalkMarks")?.let { arr ->
                         for (i in 0 until arr.length()) {
                             val cm = arr.optJSONObject(i) ?: continue
@@ -784,8 +852,18 @@ class CloudOnlineSession(
                     applyPoseToPeer(peer, obj)
                     refreshEntityAuthority()
                 }
+                "howler_state" -> {
+                    if (obj.optBoolean("serverAuth", true) && !isServerAuthoritative) {
+                        isServerAuthoritative = true
+                        refreshEntityAuthority()
+                        LevelType.entries.firstOrNull { it.id == localLevelId }?.let { callbacks.onNavGridUploadNeeded(it) }
+                    }
+                    applyHowlerJson(obj)
+                }
                 "entity_state" -> {
-                    if (obj.optBoolean("serverAuth", false)) {
+                    if (obj.optString("kind") == "howler") {
+                        applyHowlerJson(obj)
+                    } else if (obj.optBoolean("serverAuth", false)) {
                         if (!isServerAuthoritative) {
                             isServerAuthoritative = true
                             refreshEntityAuthority()
@@ -811,7 +889,14 @@ class CloudOnlineSession(
                         )
                         "blinded" -> callbacks.onServerEntityBlinded(
                             lvl,
-                            obj.optDouble("durationSec", 5.5).toFloat()
+                            obj.optDouble("durationSec", 5.0).toFloat()
+                        )
+                        "howler_hit" -> callbacks.onServerHowlerHit(
+                            lvl,
+                            obj.optString("targetUserId"),
+                            obj.optDouble("damage", 55.0).toFloat(),
+                            obj.optDouble("x", 0.0).toFloat(),
+                            obj.optDouble("z", 0.0).toFloat()
                         )
                         "player_caught" -> callbacks.onServerPlayerCaught(
                             lvl,

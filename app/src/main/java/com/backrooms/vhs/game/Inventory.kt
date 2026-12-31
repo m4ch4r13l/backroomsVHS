@@ -330,7 +330,7 @@ data class InventoryState(
         type: ItemType,
         amount: Int = 1,
         batteryPct: Float? = null,
-        preferBackpack: Boolean = true
+        preferBackpack: Boolean = false
     ): InventoryState {
         if (amount <= 0) return this
         val next = SlotOps.insertStackFirst(
@@ -368,7 +368,7 @@ data class InventoryState(
     fun refundItems(cost: Map<ItemType, Int>): InventoryState {
         var cur = slots
         for ((item, amount) in cost) {
-            if (amount > 0) cur = SlotOps.insertStackFirst(cur, item, amount, preferBackpack = true)
+            if (amount > 0) cur = SlotOps.insertStackFirst(cur, item, amount, preferBackpack = false)
         }
         return copy(slots = cur)
     }
@@ -429,7 +429,7 @@ data class InventoryState(
     fun addVhsTape(tapeId: Int): InventoryState {
         val updatedSet = vhsTapesFound + tapeId
         val nextSlots = if (!vhsTapesFound.contains(tapeId)) {
-            SlotOps.insertStackFirst(slots, ItemType.VHS_TAPE, 1, preferBackpack = true)
+            SlotOps.insertStackFirst(slots, ItemType.VHS_TAPE, 1, preferBackpack = false)
         } else slots
         return copy(slots = nextSlots, vhsTapesFound = updatedSet)
     }
@@ -497,7 +497,8 @@ data class InventoryState(
 /**
  * Pure slot manipulation operations shared by player inventory (20 slots),
  * storage crates (15 slots), and corpse backpacks (20 slots).
- * Never auto-refills empty hotbar slots (0..4) unless backpack (5..19) is full or explicitly moved.
+ * Insertion stacks into existing partial stacks first, then fills empty quickbar slots (0..4)
+ * before spilling into main backpack slots (5..19).
  */
 object SlotOps {
     private fun insertionOrder(size: Int, preferBackpack: Boolean): List<Int> {
@@ -510,7 +511,7 @@ object SlotOps {
         type: ItemType,
         amount: Int,
         batteryPct: Float? = null,
-        preferBackpack: Boolean = true
+        preferBackpack: Boolean = false
     ): List<InventorySlot> {
         if (amount <= 0) return slots
         val out = slots.toMutableList()
@@ -530,8 +531,10 @@ object SlotOps {
                 }
             }
         }
-        // Pass 2: place remainder into empty slots (backpack first so empty hotbar 1–5 never auto-refills)
-        val effBattery = if (type == ItemType.FLASHLIGHT) (batteryPct ?: 100f).coerceIn(0f, 100f) else null
+        // Pass 2: place remainder into empty slots (quickbar 1–5 first by default, then backpack 6–20)
+        val effBattery = if (type == ItemType.FLASHLIGHT || type == ItemType.EXTINGUISHER) {
+            (batteryPct ?: 100f).coerceIn(0f, 100f)
+        } else null
         for (i in order) {
             if (remain <= 0) break
             if (out[i].item == null) {
@@ -597,14 +600,15 @@ object SlotOps {
 
     /**
      * Transfers one slot stack from [from] into [to].
-     * Preserves batteryPct for FLASHLIGHT and prefers backpack slots when transferring into player inventory.
+     * Preserves batteryPct for FLASHLIGHT/EXTINGUISHER, stacks into existing stacks first,
+     * and fills empty quickbar slots (1–5) before spilling into backpack slots (6–20).
      */
     fun transferSlot(
         from: List<InventorySlot>,
         to: List<InventorySlot>,
         fromIdx: Int,
         preferredToIdx: Int? = null,
-        preferToBackpack: Boolean = (to.size == TOTAL_PLAYER_SLOTS)
+        preferToBackpack: Boolean = false
     ): Pair<List<InventorySlot>, List<InventorySlot>> {
         if (fromIdx !in from.indices) return from to to
         val src = from[fromIdx].item ?: return from to to
@@ -736,7 +740,7 @@ fun InventoryState.Companion.fromCloudJson(obj: JSONObject?): InventoryState {
     // Legacy migration: if old save had hasCrowbar=true flag without CROWBAR stack in slots, restore it once
     val legacyCrowbar = obj.optBoolean("hasCrowbar", false)
     if (legacyCrowbar && slots.none { it.item?.type == ItemType.CROWBAR }) {
-        slots = SlotOps.insertStackFirst(slots, ItemType.CROWBAR, 1, preferBackpack = true)
+        slots = SlotOps.insertStackFirst(slots, ItemType.CROWBAR, 1, preferBackpack = false)
     }
     val found = mutableSetOf<Int>()
     val foundArr = obj.optJSONArray("vhsTapesFound")

@@ -62,6 +62,7 @@ fun CreativeDebugPanel(
     onTeleportToNearestStair: () -> Unit,
     onCyclePowerState: () -> Unit,
     onDebugRemotePlayerChanged: (Boolean) -> Unit,
+    onToggleDebugHowler: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -247,13 +248,52 @@ fun CreativeDebugPanel(
                     )
                 }
 
+                // Level 0 Howler (Bacteria) spawn/despawn & live FSM state inspection (Creative DEV only)
+                if (hud.level == LevelType.LEVEL_0) {
+                    val howlerColor = when {
+                        !hud.howlerActive -> VhsColors.PhosphorWhite
+                        hud.howlerState == com.backrooms.vhs.game.HowlerState.CHASE -> BackroomsUiTheme.AccentRed
+                        hud.howlerState == com.backrooms.vhs.game.HowlerState.BLINDED -> BackroomsUiTheme.AccentAmber
+                        hud.howlerState == com.backrooms.vhs.game.HowlerState.INVESTIGATE_NOISE -> VhsColors.MustardYellow
+                        else -> VhsColors.GlitchMint
+                    }
+                    OutlinedButton(
+                        onClick = onToggleDebugHowler,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        shape = RoundedCornerShape(4.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (hud.howlerActive) howlerColor.copy(alpha = 0.20f) else VhsColors.PanelBg,
+                            contentColor = howlerColor
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("creative_btn_toggle_howler")
+                    ) {
+                        val btnLabel = if (hud.howlerActive) {
+                            "QUITAR HOWLER · ${hud.howlerState.name} (${hud.howlerDistance.toInt()}m)"
+                        } else {
+                            "SPAWNEAR HOWLER (NIVEL 0)"
+                        }
+                        Text(
+                            text = btnLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            maxLines = 1
+                        )
+                    }
+                }
+
                 // Compact live telemetry readout
                 val zonePart = if (hud.level == LevelType.LEVEL_1 && hud.level1ZoneName.isNotEmpty()) {
                     " · ${hud.level1ZoneName}"
                 } else ""
-                val entityPart = if (hud.level == LevelType.LEVEL_1 && hud.level1EntityName.isNotEmpty() && !hud.creativeMode) {
-                    " · ${hud.level1EntityName}"
-                } else ""
+                val entityPart = when {
+                    hud.level == LevelType.LEVEL_0 && hud.howlerActive ->
+                        " · Howler: ${hud.howlerState.name}"
+                    hud.level == LevelType.LEVEL_1 && hud.level1EntityName.isNotEmpty() && !hud.creativeMode ->
+                        " · ${hud.level1EntityName}"
+                    else -> ""
+                }
                 Text(
                     text = "$floorBadge$zonePart · Act: ${hud.activeChunksCount} | Prev: ${hud.portalPreviewCount}$entityPart",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 12.sp),

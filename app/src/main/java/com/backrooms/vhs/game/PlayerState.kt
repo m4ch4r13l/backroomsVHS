@@ -306,11 +306,11 @@ class PlayerState {
             else -> 6.8f + mag * 2.5f
         }
 
-        // Return footstep noise radius emitted this tick
+        // Return unified footstep noise radius emitted this tick (stealth 2.5 m, walk 8 m, sprint 18 m)
         return when {
-            isCrouching -> 1.8f
-            isSprinting -> 15.5f
-            else -> 5.8f
+            isCrouching -> NoiseType.STEALTH.defaultRadius
+            isSprinting -> NoiseType.SPRINT.defaultRadius
+            else -> NoiseType.WALK.defaultRadius
         }
     }
 
@@ -326,7 +326,8 @@ class PlayerState {
         zone: ZoneType,
         isDarkZone: Boolean,
         entityDistance: Float,
-        level: com.backrooms.vhs.world.LevelType = com.backrooms.vhs.world.LevelType.LEVEL_0
+        level: com.backrooms.vhs.world.LevelType = com.backrooms.vhs.world.LevelType.LEVEL_0,
+        nearStableLight: Boolean = false
     ) {
         elapsedTimeSec += dt
         currentZone = zone
@@ -337,6 +338,9 @@ class PlayerState {
             if (battery <= 0.01f) flashlightOn = false
         }
 
+        // Stable fluorescent lights noticeably slow sanity loss
+        val stableLightDrainFactor = if (nearStableLight) 0.45f else 1.0f
+
         when (zone) {
             ZoneType.SAFE -> {
                 sanity = (sanity + dt * 3.8f).coerceAtMost(100f)
@@ -345,18 +349,18 @@ class PlayerState {
             ZoneType.LIMINAL -> {
                 if (isDarkZone && !flashlightOn) {
                     val darkRate = if (level == com.backrooms.vhs.world.LevelType.LEVEL_0) 0.55f else 0.65f
-                    sanity = (sanity - dt * darkRate).coerceAtLeast(0f)
+                    sanity = (sanity - dt * darkRate * stableLightDrainFactor).coerceAtLeast(0f)
                 } else if (level == com.backrooms.vhs.world.LevelType.LEVEL_0 && posture == FurniturePosture.NONE) {
-                    // Subtle atmospheric wear under humming Level 0 fluorescents — floored at 15% so scarce almond water never softlocks
+                    // Subtle atmospheric wear under humming Level 0 fluorescents — slowed by stable lights
                     if (sanity > 15f) {
-                        sanity = (sanity - dt * 0.14f).coerceAtLeast(15f)
+                        sanity = (sanity - dt * 0.14f * stableLightDrainFactor).coerceAtLeast(15f)
                     }
                 }
             }
 
             ZoneType.ANOMALY -> {
                 val dread = if (entityDistance < 12f) ((12f - entityDistance) / 12f) * 5.2f else 2.2f
-                sanity = (sanity - dread * dt).coerceAtLeast(0f)
+                sanity = (sanity - dread * stableLightDrainFactor * dt).coerceAtLeast(0f)
             }
         }
 

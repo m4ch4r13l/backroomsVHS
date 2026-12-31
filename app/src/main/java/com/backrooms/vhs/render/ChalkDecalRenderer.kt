@@ -11,6 +11,7 @@ import android.graphics.Typeface
 import android.opengl.GLES30
 import android.opengl.GLUtils
 import android.opengl.Matrix
+import android.util.Log
 import com.backrooms.vhs.game.ChalkColorKind
 import com.backrooms.vhs.game.ChalkMark
 import com.backrooms.vhs.game.ChalkStickerKind
@@ -61,12 +62,27 @@ class ChalkDecalRenderer {
     fun init() {
         val vs = compileShader(GLES30.GL_VERTEX_SHADER, VERTEX_SHADER)
         val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
+        if (vs == 0 || fs == 0) {
+            if (vs != 0) GLES30.glDeleteShader(vs)
+            if (fs != 0) GLES30.glDeleteShader(fs)
+            program = 0
+            return
+        }
         program = GLES30.glCreateProgram()
         GLES30.glAttachShader(program, vs)
         GLES30.glAttachShader(program, fs)
         GLES30.glLinkProgram(program)
         GLES30.glDeleteShader(vs)
         GLES30.glDeleteShader(fs)
+
+        val linkStatus = IntArray(1)
+        GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, linkStatus, 0)
+        if (linkStatus[0] == 0) {
+            Log.e("ChalkDecalRenderer", "Program link failed: ${GLES30.glGetProgramInfoLog(program)}")
+            GLES30.glDeleteProgram(program)
+            program = 0
+            return
+        }
 
         uViewProj = GLES30.glGetUniformLocation(program, "uViewProj")
         uModel = GLES30.glGetUniformLocation(program, "uModel")
@@ -173,7 +189,7 @@ class ChalkDecalRenderer {
             if (dx * dx + dz * dz > maxDistSq) continue
 
             val texId = getOrCreateNoteTexture(isLore = n.isLore, isPreview = false)
-            buildSurfaceMatrix(n.x, n.y, n.z, n.nx, n.ny, n.nz, n.rotDeg, 0.34f, 0.44f)
+            buildSurfaceMatrix(n.x, n.y, n.z, n.nx, n.ny, n.nz, n.rotDeg, 0.38f, 0.48f)
             drawQuad(texId, alpha = 0.98f, tintR = 1f, tintG = 1f, tintB = 1f)
         }
         endPass()
@@ -190,7 +206,7 @@ class ChalkDecalRenderer {
         buildSurfaceMatrix(
             mode.previewX, mode.previewY, mode.previewZ,
             mode.previewNx, mode.previewNy, mode.previewNz,
-            mode.rotDeg, 0.34f, 0.44f
+            mode.rotDeg, 0.38f, 0.48f
         )
         val pulse = 0.62f + 0.16f * sin(timeSec * 5.0f)
         drawQuad(texId, alpha = pulse, tintR = 0.72f, tintG = 1.0f, tintB = 0.85f)
@@ -275,6 +291,9 @@ class ChalkDecalRenderer {
         GLES30.glUseProgram(program)
         GLES30.glUniformMatrix4fv(uViewProj, 1, false, viewProj, 0)
         GLES30.glUniform1i(uTex, 0)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
+        GLES30.glPolygonOffset(-2.0f, -2.0f)
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         GLES30.glDepthMask(false)
@@ -299,6 +318,7 @@ class ChalkDecalRenderer {
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glDisableVertexAttribArray(1)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glDisable(GLES30.GL_POLYGON_OFFSET_FILL)
         GLES30.glDepthMask(true)
         GLES30.glDisable(GLES30.GL_BLEND)
         GLES30.glEnable(GLES30.GL_CULL_FACE)
@@ -341,11 +361,12 @@ class ChalkDecalRenderer {
             vx = 0f; vy = 1f; vz = 0f
         }
 
-        // Column-major basis matrix [U, V, N, P]
+        // Column-major basis matrix [U, V, N, P] with small anti-z-fighting normal lift
+        val lift = 0.008f
         basisMat[0] = ux;  basisMat[1] = uy;  basisMat[2] = uz;  basisMat[3] = 0f
         basisMat[4] = vx;  basisMat[5] = vy;  basisMat[6] = vz;  basisMat[7] = 0f
         basisMat[8] = nx;  basisMat[9] = ny;  basisMat[10] = nz; basisMat[11] = 0f
-        basisMat[12] = px; basisMat[13] = py; basisMat[14] = pz; basisMat[15] = 1f
+        basisMat[12] = px + nx * lift; basisMat[13] = py + ny * lift; basisMat[14] = pz + nz * lift; basisMat[15] = 1f
 
         val rad = Math.toRadians(rotDeg.toDouble())
         val c = cos(rad).toFloat()
@@ -577,38 +598,44 @@ class ChalkDecalRenderer {
         val id = GLES30.glCreateShader(type)
         GLES30.glShaderSource(id, src)
         GLES30.glCompileShader(id)
+        val status = IntArray(1)
+        GLES30.glGetShaderiv(id, GLES30.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            Log.e("ChalkDecalRenderer", "Shader compile failed ($type): ${GLES30.glGetShaderInfoLog(id)}")
+            GLES30.glDeleteShader(id)
+            return 0
+        }
         return id
     }
 
     companion object {
         private const val MAX_CACHED_TEXTURES = 48
 
-        private const val VERTEX_SHADER = """
-            #version 300 es
-            layout(location = 0) in vec3 aPos;
-            layout(location = 1) in vec2 aUv;
-            uniform mat4 uViewProj;
-            uniform mat4 uModel;
-            out vec2 vUv;
-            void main() {
-                vUv = aUv;
-                gl_Position = uViewProj * uModel * vec4(aPos, 1.0);
-            }
-        """
+        // #version 300 es MUST start at byte 0 with zero leading newline or spaces on OpenGL ES 3.0!
+        private const val VERTEX_SHADER = """#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aUv;
+uniform mat4 uViewProj;
+uniform mat4 uModel;
+out vec2 vUv;
+void main() {
+    vUv = aUv;
+    gl_Position = uViewProj * uModel * vec4(aPos, 1.0);
+}
+"""
 
-        private const val FRAGMENT_SHADER = """
-            #version 300 es
-            precision mediump float;
-            in vec2 vUv;
-            uniform sampler2D uTex;
-            uniform float uAlpha;
-            uniform vec3 uTint;
-            out vec4 fragColor;
-            void main() {
-                vec4 c = texture(uTex, vUv);
-                if (c.a < 0.04) discard;
-                fragColor = vec4(c.rgb * uTint, c.a * uAlpha);
-            }
-        """
+        private const val FRAGMENT_SHADER = """#version 300 es
+precision mediump float;
+in vec2 vUv;
+uniform sampler2D uTex;
+uniform float uAlpha;
+uniform vec3 uTint;
+out vec4 fragColor;
+void main() {
+    vec4 c = texture(uTex, vUv);
+    if (c.a < 0.04) discard;
+    fragColor = vec4(c.rgb * uTint, c.a * uAlpha);
+}
+"""
     }
 }

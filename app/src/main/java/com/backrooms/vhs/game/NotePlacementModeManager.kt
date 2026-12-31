@@ -269,6 +269,6 @@ class NotePlacementModeManager {
     }
 
     companion object {
-        const val SURFACE_OFFSET = 0.015f
+        const val SURFACE_OFFSET = 0.022f
     }
 }

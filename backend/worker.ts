@@ -437,7 +437,7 @@ function insertStackFirst(
   type: string,
   amount: number,
   batteryPct?: number,
-  preferBackpack = true
+  preferBackpack = false
 ): InventorySlot[] {
   if (amount <= 0) return slots;
   const maxS = MAX_STACK[type] ?? 16;
@@ -512,7 +512,7 @@ function refundCost(slots: InventorySlot[], cost: Record<string, number>): Inven
   let out = slots;
   for (const [rawType, amount] of Object.entries(cost)) {
     const type = normalizeItemType(rawType);
-    if (type && amount > 0) out = insertStackFirst(out, type, amount, undefined, true);
+    if (type && amount > 0) out = insertStackFirst(out, type, amount, undefined, false);
   }
   return out;
 }
@@ -549,7 +549,7 @@ function transferSlot(
     return { from: outFrom, to: outTo, ok: true };
   }
 
-  const order = insertionOrder(outTo.length, outTo.length === TOTAL_PLAYER_SLOTS);
+  const order = insertionOrder(outTo.length, false);
   let remain = src.count;
   if (src.maxStack > 1) {
     for (const i of order) {
@@ -1116,7 +1116,7 @@ async function handleInventoryAction(
     const rewards = rollServerLoot(env.GLOBAL_SEED ?? "199807", level, chunkX, chunkZ, propId);
     let nextSlots = inv.slots;
     for (const r of rewards) {
-      nextSlots = insertStackFirst(nextSlots, r.type, r.amount, r.batteryPct, true);
+      nextSlots = insertStackFirst(nextSlots, r.type, r.amount, r.batteryPct, false);
     }
     const nextInv: InventoryState = {
       ...inv,
@@ -1201,7 +1201,7 @@ async function handleInventoryAction(
         );
       }
       const afterCost = consumeCost(inv.slots, recipe.cost);
-      const finalSlots = insertStackFirst(afterCost, recipe.output, recipe.outputAmount, undefined, true);
+      const finalSlots = insertStackFirst(afterCost, recipe.output, recipe.outputAmount, undefined, false);
       nextInv = {
         ...inv,
         slots: finalSlots,
@@ -1636,6 +1636,105 @@ interface ServerEntityState {
   pathGoalGz: number;
 }
 
+const HOWLER_CONFIG = {
+  PATROL_SPEED: 1.8,
+  INVESTIGATE_SPEED: 3.0,
+  CHASE_SPEED: 4.6,
+  BLINDED_SPEED: 0.6,
+  LOS_LIT_RANGE: 11.0,
+  LOS_STEALTH_RANGE: 5.5,
+  PATROL_PAUSE_MIN: 1.0,
+  PATROL_PAUSE_MAX: 2.0,
+  SCAN_DURATION_SEC: 4.0,
+  CHASE_HOLD_SEC: 5.0,
+  CAN_DISTRACT_RADIUS: 29.0,
+  BLIND_DURATION_SEC: 5.0,
+  BLIND_RECOVERY_SEC: 1.5,
+  EXTINGUISHER_MAX_DIST: 5.5,
+  EXTINGUISHER_FRONTAL_DOT: 0.45,
+  SAFE_RING_CHUNKS: 4,
+  SECTOR_CHUNKS: 4,
+  SPAWN_EVAL_INTERVAL_SEC: 50.0,
+  SPAWN_PROBABILITY: 0.24,
+  DESPAWN_COOLDOWN_SEC: 240.0,
+  SPAWN_DIST_MIN: 24.0,
+  SPAWN_DIST_MAX: 42.0,
+  DESPAWN_DIST: 64.0,
+  DESPAWN_TIMEOUT_SEC: 30.0,
+  ATTACK_RANGE: 1.55,
+  ATTACK_DAMAGE: 55,
+  ATTACK_COOLDOWN_SEC: 1.45,
+} as const;
+
+const HOWLER_NOISE_SPEC: Record<string, { radius: number; priority: number; minIntervalMs: number }> = {
+  stealth: { radius: 2.5, priority: 1, minIntervalMs: 300 },
+  walk: { radius: 8.0, priority: 2, minIntervalMs: 240 },
+  sprint: { radius: 18.0, priority: 3, minIntervalMs: 200 },
+  dismantle: { radius: 22.0, priority: 4, minIntervalMs: 120 },
+  empty_can: { radius: 29.0, priority: 5, minIntervalMs: 90 },
+};
+
+type HowlerStateName = "PATROL" | "INVESTIGATE_NOISE" | "CHASE" | "BLINDED";
+
+interface ServerHowlerNoise {
+  type: string;
+  x: number;
+  z: number;
+  radius: number;
+  priority: number;
+  ts: number;
+}
+
+interface ServerHowlerState {
+  id: string;
+  kind: "howler";
+  sectorKey: string;
+  sx: number;
+  sz: number;
+  levelId: 0;
+  floor: 0;
+  state: HowlerStateName;
+  x: number;
+  z: number;
+  yaw: number;
+  targetX: number;
+  targetZ: number;
+  patrolX: number;
+  patrolZ: number;
+  patrolPauseSec: number;
+  investigateX: number;
+  investigateZ: number;
+  investigatePriority: number;
+  scanTimerSec: number;
+  scanning: boolean;
+  chaseNoLosSec: number;
+  hasLastKnown: boolean;
+  lastKnownX: number;
+  lastKnownZ: number;
+  targetUserId: string | null;
+  blindedUntil: number;
+  blindRecoverySec: number;
+  erraticYawOffset: number;
+  erraticTimerSec: number;
+  attackCooldownSec: number;
+  farTimerSec: number;
+  repathTimerSec: number;
+  stuckTimerSec: number;
+  lastCheckX: number;
+  lastCheckZ: number;
+  path: GridPt[];
+  pathGoalGx: number;
+  pathGoalGz: number;
+  lastSentSig: string;
+  lastSentMs: number;
+}
+
+interface SectorSpawnTracker {
+  evalTimerSec: number;
+  cooldownSec: number;
+}
+
+
 function normalizeOpenMhz(raw: number): number {
   const clamped = Math.min(OPEN_MAX_MHZ, Math.max(OPEN_MIN_MHZ, raw));
   const steps = Math.round((clamped - OPEN_MIN_MHZ) / OPEN_STEP_MHZ);
@@ -1700,6 +1799,12 @@ export class SectorRoom {
   private noiseEvents: ServerNoise[] = [];
   private chalkMarks: ChalkMarkRecord[] = [];
   private worldNotes: WorldNoteRecord[] = [];
+  // Nivel 0: Howler (Bacteria) autoritativo por sector 4x4 (máx. 1 por sector; sin alucinaciones en servidor)
+  private howlersBySector = new Map<string, ServerHowlerState>();
+  private sectorSpawnTrackers = new Map<string, SectorSpawnTracker>();
+  private peerHighNoiseMs = new Map<string, number>();
+  private peerLastHowlerActive = new WeakMap<WebSocket, boolean>();
+  // Nivel 1: entidad autoritativa existente (intacta)
   private entity: ServerEntityState = {
     levelId: 0,
     floor: 0,
@@ -1771,10 +1876,17 @@ export class SectorRoom {
     this.roomLevelId = levelId;
     this.entity.levelId = levelId;
     this.hydratePromise = (async () => {
-      // 1. Restaurar estado de la entidad desde storage del DO si existe
+      // 1. Restaurar estado de entidad (Nivel 1) o limpiar estados heredados de entidad previa en Nivel 0
       try {
-        const savedEnt = await this.state.storage.get<Partial<ServerEntityState>>("entity_snap");
-        if (savedEnt && Number.isFinite(Number(savedEnt.x)) && Number.isFinite(Number(savedEnt.z))) {
+        const savedEnt = await this.state.storage.get<Record<string, unknown>>("entity_snap");
+        if (levelId === 0) {
+          // Reemplazo obligatorio en Nivel 0: purgar cualquier snapshot heredado de la entidad anterior
+          if (savedEnt && savedEnt.kind !== "howler") {
+            await this.state.storage.delete("entity_snap");
+          }
+          this.howlersBySector.clear();
+          this.sectorSpawnTrackers.clear();
+        } else if (savedEnt && Number.isFinite(Number(savedEnt.x)) && Number.isFinite(Number(savedEnt.z))) {
           this.entity.x = Number(savedEnt.x);
           this.entity.z = Number(savedEnt.z);
           this.entity.yaw = Number(savedEnt.yaw ?? 0);
@@ -1992,6 +2104,15 @@ export class SectorRoom {
       clearInterval(this.tickHandle);
       this.tickHandle = null;
     }
+    if (this.roomLevelId === 0) {
+      // Nivel 0 no persiste entidad heredada ni alucinaciones; limpia snapshot si quedó obsoleto
+      this.state.waitUntil(
+        this.state.storage
+          .put("entity_snap", { kind: "howler", updatedAt: Date.now() })
+          .catch(() => {})
+      );
+      return;
+    }
     this.state.waitUntil(
       this.state.storage
         .put("entity_snap", {
@@ -2038,14 +2159,18 @@ export class SectorRoom {
     return grid[lz * CHUNK_SIZE + lx];
   }
 
-  private isSafeCell(x: number, z: number): boolean {
-    const mask = this.getCellMask(this.entity.levelId, this.entity.floor, worldToCell(x), worldToCell(z));
+  private isSafeCellFor(levelId: number, floor: number, x: number, z: number): boolean {
+    const mask = this.getCellMask(levelId, floor, worldToCell(x), worldToCell(z));
     return mask !== null && (mask & NAV_SAFE) !== 0;
   }
 
-  private isEdgeBlockedByWall(gx: number, gz: number, dx: number, dz: number): boolean {
-    const mA = this.getCellMask(this.entity.levelId, this.entity.floor, gx, gz);
-    const mB = this.getCellMask(this.entity.levelId, this.entity.floor, gx + dx, gz + dz);
+  private isSafeCell(x: number, z: number): boolean {
+    return this.isSafeCellFor(this.entity.levelId, this.entity.floor, x, z);
+  }
+
+  private isEdgeBlockedByWallFor(levelId: number, floor: number, gx: number, gz: number, dx: number, dz: number): boolean {
+    const mA = this.getCellMask(levelId, floor, gx, gz);
+    const mB = this.getCellMask(levelId, floor, gx + dx, gz + dz);
     if (mA === null || mB === null) return false; // sin navGrid aún: no trabar permanentemente
     if (dz === -1) return (mA & NAV_BLOCK_N) !== 0 || (mB & NAV_BLOCK_S) !== 0;
     if (dz === 1) return (mA & NAV_BLOCK_S) !== 0 || (mB & NAV_BLOCK_N) !== 0;
@@ -2054,12 +2179,16 @@ export class SectorRoom {
     return false;
   }
 
-  private getClosedDoorAtMid(mx: number, mz: number, maxDist = 1.08): ServerDoor | null {
+  private isEdgeBlockedByWall(gx: number, gz: number, dx: number, dz: number): boolean {
+    return this.isEdgeBlockedByWallFor(this.entity.levelId, this.entity.floor, gx, gz, dx, dz);
+  }
+
+  private getClosedDoorAtMidFor(levelId: number, floor: number, mx: number, mz: number, maxDist = 1.08): ServerDoor | null {
     const rSq = maxDist * maxDist;
     let best: ServerDoor | null = null;
     let bestDSq = rSq;
     for (const d of this.doors.values()) {
-      if (d.open || d.levelId !== this.entity.levelId || d.floor !== this.entity.floor) continue;
+      if (d.open || d.levelId !== levelId || d.floor !== floor) continue;
       const dx = d.mx - mx;
       const dz = d.mz - mz;
       const dSq = dx * dx + dz * dz;
@@ -2071,7 +2200,11 @@ export class SectorRoom {
     return best;
   }
 
-  private hasGridLineOfSight(ax: number, az: number, bx: number, bz: number): boolean {
+  private getClosedDoorAtMid(mx: number, mz: number, maxDist = 1.08): ServerDoor | null {
+    return this.getClosedDoorAtMidFor(this.entity.levelId, this.entity.floor, mx, mz, maxDist);
+  }
+
+  private hasGridLineOfSightFor(levelId: number, floor: number, ax: number, az: number, bx: number, bz: number): boolean {
     const dist = Math.hypot(bx - ax, bz - az);
     const steps = Math.max(1, Math.ceil(dist / 0.65));
     let prevGx = worldToCell(ax);
@@ -2086,14 +2219,18 @@ export class SectorRoom {
         const ddx = gx - prevGx;
         const ddz = gz - prevGz;
         if (Math.abs(ddx) + Math.abs(ddz) === 1) {
-          if (this.isEdgeBlockedByWall(prevGx, prevGz, ddx, ddz)) return false;
+          if (this.isEdgeBlockedByWallFor(levelId, floor, prevGx, prevGz, ddx, ddz)) return false;
           const midX = ((prevGx + gx + 1) * 0.5) * CELL_SIZE;
           const midZ = ((prevGz + gz + 1) * 0.5) * CELL_SIZE;
-          if (this.getClosedDoorAtMid(midX, midZ, 1.05)) return false;
+          if (this.getClosedDoorAtMidFor(levelId, floor, midX, midZ, 1.05)) return false;
         } else {
           // Paso diagonal: comprobar ambos caminos cardinales
-          const b1 = this.isEdgeBlockedByWall(prevGx, prevGz, ddx, 0) || this.isEdgeBlockedByWall(prevGx + ddx, prevGz, 0, ddz);
-          const b2 = this.isEdgeBlockedByWall(prevGx, prevGz, 0, ddz) || this.isEdgeBlockedByWall(prevGx, prevGz + ddz, ddx, 0);
+          const b1 =
+            this.isEdgeBlockedByWallFor(levelId, floor, prevGx, prevGz, ddx, 0) ||
+            this.isEdgeBlockedByWallFor(levelId, floor, prevGx + ddx, prevGz, 0, ddz);
+          const b2 =
+            this.isEdgeBlockedByWallFor(levelId, floor, prevGx, prevGz, 0, ddz) ||
+            this.isEdgeBlockedByWallFor(levelId, floor, prevGx, prevGz + ddz, ddx, 0);
           if (b1 && b2) return false;
         }
         prevGx = gx;
@@ -2103,28 +2240,41 @@ export class SectorRoom {
     return true;
   }
 
-  private canEntityMoveTo(nx: number, nz: number): boolean {
-    const curGx = worldToCell(this.entity.x);
-    const curGz = worldToCell(this.entity.z);
+  private hasGridLineOfSight(ax: number, az: number, bx: number, bz: number): boolean {
+    return this.hasGridLineOfSightFor(this.entity.levelId, this.entity.floor, ax, az, bx, bz);
+  }
+
+  private canPointMoveToFor(levelId: number, floor: number, fromX: number, fromZ: number, nx: number, nz: number): boolean {
+    const curGx = worldToCell(fromX);
+    const curGz = worldToCell(fromZ);
     const nextGx = worldToCell(nx);
     const nextGz = worldToCell(nz);
     if (curGx === nextGx && curGz === nextGz) return true;
     const dx = nextGx - curGx;
     const dz = nextGz - curGz;
     if (Math.abs(dx) === 1 && Math.abs(dz) === 0) {
-      if (this.isEdgeBlockedByWall(curGx, curGz, dx, 0)) return false;
+      if (this.isEdgeBlockedByWallFor(levelId, floor, curGx, curGz, dx, 0)) return false;
       const midX = ((curGx + nextGx + 1) * 0.5) * CELL_SIZE;
       const midZ = (curGz + 0.5) * CELL_SIZE;
-      if (this.getClosedDoorAtMid(midX, midZ, 1.05)) return false;
+      if (this.getClosedDoorAtMidFor(levelId, floor, midX, midZ, 1.05)) return false;
     } else if (Math.abs(dx) === 0 && Math.abs(dz) === 1) {
-      if (this.isEdgeBlockedByWall(curGx, curGz, 0, dz)) return false;
+      if (this.isEdgeBlockedByWallFor(levelId, floor, curGx, curGz, 0, dz)) return false;
       const midX = (curGx + 0.5) * CELL_SIZE;
       const midZ = ((curGz + nextGz + 1) * 0.5) * CELL_SIZE;
-      if (this.getClosedDoorAtMid(midX, midZ, 1.05)) return false;
+      if (this.getClosedDoorAtMidFor(levelId, floor, midX, midZ, 1.05)) return false;
     } else if (Math.abs(dx) === 1 && Math.abs(dz) === 1) {
-      if (this.isEdgeBlockedByWall(curGx, curGz, dx, 0) || this.isEdgeBlockedByWall(curGx, curGz, 0, dz)) return false;
+      if (
+        this.isEdgeBlockedByWallFor(levelId, floor, curGx, curGz, dx, 0) ||
+        this.isEdgeBlockedByWallFor(levelId, floor, curGx, curGz, 0, dz)
+      ) {
+        return false;
+      }
     }
     return true;
+  }
+
+  private canEntityMoveTo(nx: number, nz: number): boolean {
+    return this.canPointMoveToFor(this.entity.levelId, this.entity.floor, this.entity.x, this.entity.z, nx, nz);
   }
 
   private emitNoise(x: number, z: number, radius: number) {
@@ -2334,7 +2484,18 @@ export class SectorRoom {
           c.vx = 0;
           c.vy = 0;
           c.vz = 0;
-          this.emitNoise(c.x, c.z, 26);
+          if (this.roomLevelId === 0) {
+            this.applyNoiseToHowlers({
+              type: "empty_can",
+              x: c.x,
+              z: c.z,
+              radius: HOWLER_CONFIG.CAN_DISTRACT_RADIUS,
+              priority: 5,
+              ts: Date.now(),
+            });
+          } else {
+            this.emitNoise(c.x, c.z, 26);
+          }
         } else {
           c.x = nx;
           c.y = ny;
@@ -2344,18 +2505,34 @@ export class SectorRoom {
       if (c.lifeLeft <= 0) this.activeCans.splice(i, 1);
     }
 
-    // 3. Nubes de humo de extintor (ceguera automática a la entidad)
+    // 3. Nubes de humo de extintor
     for (let i = this.activeSmoke.length - 1; i >= 0; i--) {
       const s = this.activeSmoke[i];
       s.lifeLeft -= dt;
       s.radius = Math.min(s.maxRadius, s.radius + dt * 1.4);
-      if (Math.hypot(this.entity.x - s.x, this.entity.z - s.z) < s.radius + 0.6) {
+      if (this.roomLevelId === 0) {
+        const nowMs = Date.now();
+        for (const h of this.howlersBySector.values()) {
+          if (nowMs < h.blindedUntil) continue;
+          if (Math.hypot(h.x - s.x, h.z - s.z) < s.radius + 0.55) {
+            this.blindHowlerState(h, HOWLER_CONFIG.BLIND_DURATION_SEC);
+            this.broadcast({ type: "entity_event", kind: "blinded", levelId: 0, durationSec: HOWLER_CONFIG.BLIND_DURATION_SEC });
+          }
+        }
+      } else if (Math.hypot(this.entity.x - s.x, this.entity.z - s.z) < s.radius + 0.6) {
         this.blindEntity(2.0);
       }
       if (s.lifeLeft <= 0) this.activeSmoke.splice(i, 1);
     }
 
-    // 4. Ruidos → entidad autoritativa
+    // 4 & 5. Simulación autoritativa: Nivel 0 usa exclusivamente Howler por sector 4x4; Nivel 1 conserva su entidad intacta
+    if (this.roomLevelId === 0) {
+      this.noiseEvents.length = 0;
+      this.tickServerHowlers(dt);
+      return;
+    }
+
+    // Ruidos → entidad autoritativa (Nivel 1)
     for (let i = this.noiseEvents.length - 1; i >= 0; i--) {
       const nv = this.noiseEvents[i];
       const e = this.entity;
@@ -2379,10 +2556,10 @@ export class SectorRoom {
       if (nv.ttl <= 0) this.noiseEvents.splice(i, 1);
     }
 
-    // 5. Simulación autoritativa de la entidad
+    // Simulación autoritativa de la entidad (Nivel 1)
     this.tickServerEntity(dt);
 
-    // 6. Difusión autoritativa de estado de la entidad (10 Hz)
+    // Difusión autoritativa de estado de la entidad (Nivel 1, 10 Hz)
     this.broadcast(this.formatEntityPayload());
   }
 
@@ -2707,6 +2884,704 @@ export class SectorRoom {
     }
   }
 
+  // ==================== NIVEL 0: HOWLER (BACTERIA) AUTORITATIVO ====================
+
+  private howlerSectorForWorld(x: number, z: number): { sx: number; sz: number; key: string } {
+    const cx = worldToChunk(x);
+    const cz = worldToChunk(z);
+    const sx = Math.floor(cx / HOWLER_CONFIG.SECTOR_CHUNKS);
+    const sz = Math.floor(cz / HOWLER_CONFIG.SECTOR_CHUNKS);
+    return { sx, sz, key: `${sx}:${sz}` };
+  }
+
+  private isInHowlerSafeRing(x: number, z: number): boolean {
+    const cx = worldToChunk(x);
+    const cz = worldToChunk(z);
+    return Math.hypot(cx, cz) < HOWLER_CONFIG.SAFE_RING_CHUNKS;
+  }
+
+  private formatHowlerPayload(h: ServerHowlerState) {
+    return {
+      type: "howler_state",
+      serverAuth: true,
+      active: true,
+      id: h.id,
+      kind: "howler",
+      levelId: 0,
+      floor: 0,
+      state: h.state,
+      x: Math.round(h.x * 1000) / 1000,
+      z: Math.round(h.z * 1000) / 1000,
+      yaw: Math.round(h.yaw * 1000) / 1000,
+      targetX: Math.round(h.targetX * 1000) / 1000,
+      targetZ: Math.round(h.targetZ * 1000) / 1000,
+      blindedUntil: h.blindedUntil,
+    };
+  }
+
+  private findNearestHowlerFor(x: number, z: number): ServerHowlerState | null {
+    const sec = this.howlerSectorForWorld(x, z);
+    const inSec = this.howlersBySector.get(sec.key);
+    if (inSec) return inSec;
+    let best: ServerHowlerState | null = null;
+    let bestDist = HOWLER_CONFIG.DESPAWN_DIST;
+    for (const h of this.howlersBySector.values()) {
+      const d = Math.hypot(h.x - x, h.z - z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = h;
+      }
+    }
+    return best;
+  }
+
+  private computeHowlerPath(startGx: number, startGz: number, goalGx: number, goalGz: number): GridPt[] {
+    if (startGx === goalGx && startGz === goalGz) return [];
+    const key = (gx: number, gz: number) => `${gx},${gz}`;
+    const hFn = (gx: number, gz: number) => Math.abs(goalGx - gx) + Math.abs(goalGz - gz);
+    const open: Array<{ gx: number; gz: number; g: number; f: number }> = [
+      { gx: startGx, gz: startGz, g: 0, f: hFn(startGx, startGz) },
+    ];
+    const gScore = new Map<string, number>([[key(startGx, startGz), 0]]);
+    const cameFrom = new Map<string, GridPt>();
+    const closed = new Set<string>();
+
+    let bestNode: GridPt = { gx: startGx, gz: startGz };
+    let bestH = hFn(startGx, startGz);
+    let expansions = 0;
+    const maxExpansions = 180;
+    const maxRadius = 15;
+    const dirs = [
+      [0, -1],
+      [0, 1],
+      [1, 0],
+      [-1, 0],
+    ];
+
+    while (open.length > 0 && expansions < maxExpansions) {
+      let bestIdx = 0;
+      for (let i = 1; i < open.length; i++) {
+        if (open[i].f < open[bestIdx].f) bestIdx = i;
+      }
+      const cur = open.splice(bestIdx, 1)[0];
+      const ck = key(cur.gx, cur.gz);
+      if (closed.has(ck)) continue;
+      closed.add(ck);
+      expansions++;
+
+      const hCur = hFn(cur.gx, cur.gz);
+      if (hCur < bestH) {
+        bestH = hCur;
+        bestNode = { gx: cur.gx, gz: cur.gz };
+      }
+      if (cur.gx === goalGx && cur.gz === goalGz) {
+        bestNode = { gx: cur.gx, gz: cur.gz };
+        break;
+      }
+
+      for (const [dx, dz] of dirs) {
+        const ngx = cur.gx + dx;
+        const ngz = cur.gz + dz;
+        if (Math.abs(ngx - startGx) > maxRadius || Math.abs(ngz - startGz) > maxRadius) continue;
+        const nk = key(ngx, ngz);
+        if (closed.has(nk)) continue;
+        if (this.isEdgeBlockedByWallFor(0, 0, cur.gx, cur.gz, dx, dz)) continue;
+
+        const bx = (ngx + 0.5) * CELL_SIZE;
+        const bz = (ngz + 0.5) * CELL_SIZE;
+        if (this.isInHowlerSafeRing(bx, bz)) continue;
+        let stepCost = 1.0;
+        if (this.isSafeCellFor(0, 0, bx, bz)) stepCost += 48;
+        const midX = ((cur.gx + ngx + 1) * 0.5) * CELL_SIZE;
+        const midZ = ((cur.gz + ngz + 1) * 0.5) * CELL_SIZE;
+        if (this.getClosedDoorAtMidFor(0, 0, midX, midZ, 1.05)) stepCost += 24;
+
+        const tentativeG = cur.g + stepCost;
+        const prevG = gScore.get(nk);
+        if (prevG === undefined || tentativeG < prevG) {
+          gScore.set(nk, tentativeG);
+          cameFrom.set(nk, { gx: cur.gx, gz: cur.gz });
+          open.push({ gx: ngx, gz: ngz, g: tentativeG, f: tentativeG + hFn(ngx, ngz) });
+        }
+      }
+    }
+
+    const rev: GridPt[] = [];
+    let trace: GridPt = bestNode;
+    let guard = 0;
+    while ((trace.gx !== startGx || trace.gz !== startGz) && guard < 100) {
+      rev.push(trace);
+      const prev = cameFrom.get(key(trace.gx, trace.gz));
+      if (!prev) break;
+      trace = prev;
+      guard++;
+    }
+    return rev.reverse();
+  }
+
+  private pickHowlerPatrolPoint(h: ServerHowlerState) {
+    const minX = h.sx * HOWLER_CONFIG.SECTOR_CHUNKS * CHUNK_WORLD_SIZE + 2.0;
+    const maxX = (h.sx + 1) * HOWLER_CONFIG.SECTOR_CHUNKS * CHUNK_WORLD_SIZE - 2.0;
+    const minZ = h.sz * HOWLER_CONFIG.SECTOR_CHUNKS * CHUNK_WORLD_SIZE + 2.0;
+    const maxZ = (h.sz + 1) * HOWLER_CONFIG.SECTOR_CHUNKS * CHUNK_WORLD_SIZE - 2.0;
+
+    for (let i = 0; i < 16; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 10 + Math.random() * 20;
+      const cx = Math.min(maxX, Math.max(minX, h.x + Math.cos(ang) * dist));
+      const cz = Math.min(maxZ, Math.max(minZ, h.z + Math.sin(ang) * dist));
+      if (this.isInHowlerSafeRing(cx, cz)) continue;
+      if (this.isSafeCellFor(0, 0, cx, cz)) continue;
+      h.patrolX = cx;
+      h.patrolZ = cz;
+      h.targetX = cx;
+      h.targetZ = cz;
+      return;
+    }
+    h.patrolX = h.x;
+    h.patrolZ = h.z;
+    h.targetX = h.x;
+    h.targetZ = h.z;
+  }
+
+  private trySpawnHowlerInSector(sectorKey: string, sx: number, sz: number, sectorPeers: PeerMeta[]): ServerHowlerState | null {
+    if (this.howlersBySector.has(sectorKey) || sectorPeers.length === 0) return null;
+    const anchor = sectorPeers[Math.floor(Math.random() * sectorPeers.length)];
+    for (let attempt = 0; attempt < 28; attempt++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist =
+        HOWLER_CONFIG.SPAWN_DIST_MIN +
+        Math.random() * (HOWLER_CONFIG.SPAWN_DIST_MAX - HOWLER_CONFIG.SPAWN_DIST_MIN);
+      const rawX = anchor.x + Math.cos(ang) * dist;
+      const rawZ = anchor.z + Math.sin(ang) * dist;
+      const cx = (worldToCell(rawX) + 0.5) * CELL_SIZE;
+      const cz = (worldToCell(rawZ) + 0.5) * CELL_SIZE;
+      if (this.isInHowlerSafeRing(cx, cz)) continue;
+      if (this.isSafeCellFor(0, 0, cx, cz)) continue;
+
+      // Garantizar sin línea de visión directa frente a ningún jugador del sector
+      let visibleByAny = false;
+      let tooClose = false;
+      for (const p of sectorPeers) {
+        const pd = Math.hypot(p.x - cx, p.z - cz);
+        if (pd < HOWLER_CONFIG.SPAWN_DIST_MIN - 2.0) {
+          tooClose = true;
+          break;
+        }
+        if (this.hasGridLineOfSightFor(0, 0, cx, cz, p.x, p.z)) {
+          visibleByAny = true;
+          break;
+        }
+      }
+      if (tooClose || visibleByAny) continue;
+
+      const h: ServerHowlerState = {
+        id: `howler_${sectorKey}_${Date.now().toString(36)}`,
+        kind: "howler",
+        sectorKey,
+        sx,
+        sz,
+        levelId: 0,
+        floor: 0,
+        state: "PATROL",
+        x: cx,
+        z: cz,
+        yaw: Math.atan2(anchor.x - cx, anchor.z - cz),
+        targetX: cx,
+        targetZ: cz,
+        patrolX: cx,
+        patrolZ: cz,
+        patrolPauseSec: 0,
+        investigateX: cx,
+        investigateZ: cz,
+        investigatePriority: 0,
+        scanTimerSec: 0,
+        scanning: false,
+        chaseNoLosSec: 0,
+        hasLastKnown: false,
+        lastKnownX: cx,
+        lastKnownZ: cz,
+        targetUserId: null,
+        blindedUntil: 0,
+        blindRecoverySec: 0,
+        erraticYawOffset: 0,
+        erraticTimerSec: 0,
+        attackCooldownSec: 1.0,
+        farTimerSec: 0,
+        repathTimerSec: 0,
+        stuckTimerSec: 0,
+        lastCheckX: cx,
+        lastCheckZ: cz,
+        path: [],
+        pathGoalGx: 1e9,
+        pathGoalGz: 1e9,
+        lastSentSig: "",
+        lastSentMs: 0,
+      };
+      this.pickHowlerPatrolPoint(h);
+      this.howlersBySector.set(sectorKey, h);
+      return h;
+    }
+    return null;
+  }
+
+  private blindHowlerState(h: ServerHowlerState, durationSec: number) {
+    const dur = Math.min(6.0, Math.max(4.5, durationSec));
+    const until = Date.now() + Math.round(dur * 1000);
+    h.state = "BLINDED";
+    h.blindedUntil = Math.max(h.blindedUntil, until);
+    h.blindRecoverySec = HOWLER_CONFIG.BLIND_RECOVERY_SEC;
+    h.targetUserId = null;
+    h.scanning = false;
+    h.path = [];
+    h.repathTimerSec = 0;
+    h.lastSentSig = "";
+  }
+
+  private handleHowlerBlind(sender: PeerMeta, entityId: string, ox: number, oz: number, dirX: number, dirZ: number): boolean {
+    if (this.roomLevelId !== 0 || sender.levelId !== 0 || sender.floor !== 0) return false;
+    const fLen = Math.hypot(dirX, dirZ);
+    const fx = fLen > 0.01 ? dirX / fLen : Math.sin(sender.yaw);
+    const fz = fLen > 0.01 ? dirZ / fLen : -Math.cos(sender.yaw);
+
+    let target: ServerHowlerState | null = null;
+    if (entityId) {
+      for (const h of this.howlersBySector.values()) {
+        if (h.id === entityId) {
+          target = h;
+          break;
+        }
+      }
+    }
+    if (!target) {
+      target = this.findNearestHowlerFor(ox, oz);
+    }
+    if (!target) return false;
+
+    const dx = target.x - ox;
+    const dz = target.z - oz;
+    const dist = Math.hypot(dx, dz);
+    if (dist > HOWLER_CONFIG.EXTINGUISHER_MAX_DIST) return false;
+    const inv = dist > 0.01 ? 1 / dist : 1;
+    const dot = (dx * inv) * fx + (dz * inv) * fz;
+    if (dist > 1.85 && dot < HOWLER_CONFIG.EXTINGUISHER_FRONTAL_DOT) return false;
+
+    this.blindHowlerState(target, HOWLER_CONFIG.BLIND_DURATION_SEC);
+    this.broadcast(this.formatHowlerPayload(target));
+    this.broadcast({
+      type: "entity_event",
+      kind: "blinded",
+      levelId: 0,
+      durationSec: HOWLER_CONFIG.BLIND_DURATION_SEC,
+    });
+    return true;
+  }
+
+  private canHowlerSeePeer(h: ServerHowlerState, p: PeerMeta): boolean {
+    if (p.levelId !== 0 || p.floor !== 0 || p.creative || !p.lastPose) return false;
+    const flashlight = (p.flags & FLAG_FLASHLIGHT) !== 0;
+    const crouching = (p.flags & FLAG_CROUCHING) !== 0;
+    if (p.hidden && !flashlight) return false;
+    if (this.isInHowlerSafeRing(p.x, p.z)) return false;
+
+    const dx = p.x - h.x;
+    const dz = p.z - h.z;
+    const dist = Math.hypot(dx, dz);
+    const maxRange =
+      flashlight || !p.inDark
+        ? crouching && !flashlight
+          ? HOWLER_CONFIG.LOS_STEALTH_RANGE
+          : HOWLER_CONFIG.LOS_LIT_RANGE
+        : HOWLER_CONFIG.LOS_STEALTH_RANGE;
+    if (dist > maxRange) return false;
+
+    const angleToP = Math.atan2(dx, dz);
+    const angleDiff = Math.abs(wrapAngleRad(angleToP - h.yaw));
+    const inFov = h.state === "CHASE" || flashlight || dist < 3.0 || angleDiff < 1.38;
+    if (!inFov) return false;
+    return this.hasGridLineOfSightFor(0, 0, h.x, h.z, p.x, p.z);
+  }
+
+  private applyNoiseToHowlers(noise: ServerHowlerNoise) {
+    if (this.roomLevelId !== 0) return;
+    if (this.isInHowlerSafeRing(noise.x, noise.z)) return;
+    const nowMs = Date.now();
+    const peers = Array.from(this.sessions.values()).filter(
+      (p) => p.levelId === 0 && p.floor === 0 && p.lastPose !== undefined && !p.creative
+    );
+
+    for (const h of this.howlersBySector.values()) {
+      if (h.state === "BLINDED" || nowMs < h.blindedUntil) continue;
+      const dist = Math.hypot(noise.x - h.x, noise.z - h.z);
+      if (dist > noise.radius) continue;
+
+      if (h.state === "CHASE") {
+        // empty_can en radio (29 m) sin LoS directa con el jugador distrae del CHASE
+        if (noise.type === "empty_can" && dist <= HOWLER_CONFIG.CAN_DISTRACT_RADIUS) {
+          let hasDirectLos = false;
+          for (const p of peers) {
+            if (this.canHowlerSeePeer(h, p)) {
+              hasDirectLos = true;
+              break;
+            }
+          }
+          if (!hasDirectLos) {
+            h.state = "INVESTIGATE_NOISE";
+            h.investigateX = noise.x;
+            h.investigateZ = noise.z;
+            h.targetX = noise.x;
+            h.targetZ = noise.z;
+            h.investigatePriority = noise.priority;
+            h.scanning = false;
+            h.scanTimerSec = 0;
+            h.repathTimerSec = 0;
+            h.lastSentSig = "";
+          }
+        }
+        continue;
+      }
+
+      if (h.state === "INVESTIGATE_NOISE") {
+        if (noise.priority >= h.investigatePriority || h.scanning) {
+          h.investigateX = noise.x;
+          h.investigateZ = noise.z;
+          h.targetX = noise.x;
+          h.targetZ = noise.z;
+          h.investigatePriority = noise.priority;
+          h.scanning = false;
+          h.scanTimerSec = 0;
+          h.repathTimerSec = 0;
+          h.lastSentSig = "";
+        }
+      } else if (h.state === "PATROL") {
+        h.state = "INVESTIGATE_NOISE";
+        h.investigateX = noise.x;
+        h.investigateZ = noise.z;
+        h.targetX = noise.x;
+        h.targetZ = noise.z;
+        h.investigatePriority = noise.priority;
+        h.scanning = false;
+        h.scanTimerSec = 0;
+        h.repathTimerSec = 0;
+        h.lastSentSig = "";
+      }
+    }
+  }
+
+  private tickServerHowlers(dt: number) {
+    const nowMs = Date.now();
+    const activePeers = Array.from(this.sessions.values()).filter(
+      (p) => p.levelId === 0 && p.floor === 0 && p.lastPose !== undefined && !p.creative
+    );
+
+    // 1. Evaluar spawn por sector 4x4 (máx. 1 Howler por sector, fuera del anillo seguro < 4 chunks)
+    const peersBySector = new Map<string, { sx: number; sz: number; peers: PeerMeta[] }>();
+    for (const p of activePeers) {
+      if (this.isInHowlerSafeRing(p.x, p.z)) continue;
+      const sec = this.howlerSectorForWorld(p.x, p.z);
+      let bucket = peersBySector.get(sec.key);
+      if (!bucket) {
+        bucket = { sx: sec.sx, sz: sec.sz, peers: [] };
+        peersBySector.set(sec.key, bucket);
+      }
+      bucket.peers.push(p);
+    }
+
+    for (const [sectorKey, bucket] of peersBySector.entries()) {
+      if (this.howlersBySector.has(sectorKey)) continue;
+      let tracker = this.sectorSpawnTrackers.get(sectorKey);
+      if (!tracker) {
+        tracker = { evalTimerSec: 0, cooldownSec: 0 };
+        this.sectorSpawnTrackers.set(sectorKey, tracker);
+      }
+      if (tracker.cooldownSec > 0) {
+        tracker.cooldownSec = Math.max(0, tracker.cooldownSec - dt);
+        continue;
+      }
+      tracker.evalTimerSec += dt;
+      if (tracker.evalTimerSec >= HOWLER_CONFIG.SPAWN_EVAL_INTERVAL_SEC) {
+        tracker.evalTimerSec = 0;
+        if (Math.random() < HOWLER_CONFIG.SPAWN_PROBABILITY) {
+          this.trySpawnHowlerInSector(sectorKey, bucket.sx, bucket.sz, bucket.peers);
+        }
+      }
+    }
+
+    // 2. Simular cada Howler activo
+    const despawnedSectors: string[] = [];
+    for (const [sectorKey, h] of this.howlersBySector.entries()) {
+      if (h.attackCooldownSec > 0) h.attackCooldownSec = Math.max(0, h.attackCooldownSec - dt);
+      if (h.repathTimerSec > 0) h.repathTimerSec = Math.max(0, h.repathTimerSec - dt);
+
+      // Comprobar despawn si ningún jugador está a < 64 m durante 30 s
+      let nearestPeer: PeerMeta | null = null;
+      let nearestDist = Infinity;
+      for (const p of activePeers) {
+        const d = Math.hypot(p.x - h.x, p.z - h.z);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestPeer = p;
+        }
+      }
+      if (!nearestPeer || nearestDist >= HOWLER_CONFIG.DESPAWN_DIST) {
+        h.farTimerSec += dt;
+        if (h.farTimerSec >= HOWLER_CONFIG.DESPAWN_TIMEOUT_SEC) {
+          despawnedSectors.push(sectorKey);
+          continue;
+        }
+      } else {
+        h.farTimerSec = 0;
+      }
+
+      // Estado BLINDED (visión y audición desactivadas, retroceso errático a 0.6 m/s)
+      if (h.state === "BLINDED") {
+        if (nowMs < h.blindedUntil) {
+          h.erraticTimerSec -= dt;
+          if (h.erraticTimerSec <= 0) {
+            h.erraticTimerSec = 0.5 + Math.random() * 0.45;
+            h.erraticYawOffset = (Math.random() - 0.5) * 2.2;
+          }
+          const awayYaw = nearestPeer
+            ? Math.atan2(h.x - nearestPeer.x, h.z - nearestPeer.z) + h.erraticYawOffset
+            : h.yaw + h.erraticYawOffset;
+          h.yaw = rotateToward(h.yaw, awayYaw, dt * 4.2);
+          const nx = h.x + Math.sin(h.yaw) * HOWLER_CONFIG.BLINDED_SPEED * dt;
+          const nz = h.z + Math.cos(h.yaw) * HOWLER_CONFIG.BLINDED_SPEED * dt;
+          if (!this.isInHowlerSafeRing(nx, h.z) && this.canPointMoveToFor(0, 0, h.x, h.z, nx, h.z)) h.x = nx;
+          if (!this.isInHowlerSafeRing(h.x, nz) && this.canPointMoveToFor(0, 0, h.x, h.z, h.x, nz)) h.z = nz;
+          h.targetX = h.x;
+          h.targetZ = h.z;
+          continue;
+        }
+        // Breve recuperación de 1.5 s antes de pasar a INVESTIGATE_NOISE o PATROL
+        h.blindRecoverySec -= dt;
+        h.yaw = wrapAngleRad(h.yaw + Math.sin(nowMs * 0.004) * 0.85 * dt);
+        if (h.blindRecoverySec <= 0) {
+          if (h.hasLastKnown && !this.isInHowlerSafeRing(h.lastKnownX, h.lastKnownZ)) {
+            h.state = "INVESTIGATE_NOISE";
+            h.investigateX = h.lastKnownX;
+            h.investigateZ = h.lastKnownZ;
+            h.targetX = h.lastKnownX;
+            h.targetZ = h.lastKnownZ;
+            h.investigatePriority = 2;
+            h.scanning = false;
+            h.scanTimerSec = 0;
+          } else {
+            h.state = "PATROL";
+            this.pickHowlerPatrolPoint(h);
+          }
+          h.repathTimerSec = 0;
+        }
+        continue;
+      }
+
+      // Evaluar LoS contra todos los jugadores del Nivel 0 piso 0
+      let seenPeer: PeerMeta | null = null;
+      let seenDist = Infinity;
+      for (const p of activePeers) {
+        if (!this.canHowlerSeePeer(h, p)) continue;
+        const d = Math.hypot(p.x - h.x, p.z - h.z);
+        if (d < seenDist) {
+          seenDist = d;
+          seenPeer = p;
+        }
+      }
+
+      if (seenPeer) {
+        h.targetUserId = seenPeer.userId;
+        h.hasLastKnown = true;
+        h.lastKnownX = seenPeer.x;
+        h.lastKnownZ = seenPeer.z;
+        h.chaseNoLosSec = 0;
+        if (h.state !== "CHASE") {
+          h.state = "CHASE";
+          h.scanning = false;
+          h.repathTimerSec = 0;
+        }
+      }
+
+      let moveSpeed = HOWLER_CONFIG.PATROL_SPEED;
+      let goalX = h.patrolX;
+      let goalZ = h.patrolZ;
+      let shouldMove = true;
+
+      if (h.state === "PATROL") {
+        moveSpeed = HOWLER_CONFIG.PATROL_SPEED;
+        if (h.patrolPauseSec > 0) {
+          h.patrolPauseSec = Math.max(0, h.patrolPauseSec - dt);
+          h.yaw = wrapAngleRad(h.yaw + Math.sin(nowMs * 0.002) * 0.45 * dt);
+          shouldMove = false;
+          if (h.patrolPauseSec <= 0) {
+            this.pickHowlerPatrolPoint(h);
+            h.repathTimerSec = 0;
+          }
+        } else if (Math.hypot(h.patrolX - h.x, h.patrolZ - h.z) < 1.35) {
+          h.patrolPauseSec =
+            HOWLER_CONFIG.PATROL_PAUSE_MIN +
+            Math.random() * (HOWLER_CONFIG.PATROL_PAUSE_MAX - HOWLER_CONFIG.PATROL_PAUSE_MIN);
+          shouldMove = false;
+        }
+        goalX = h.patrolX;
+        goalZ = h.patrolZ;
+      } else if (h.state === "INVESTIGATE_NOISE") {
+        moveSpeed = HOWLER_CONFIG.INVESTIGATE_SPEED;
+        goalX = h.investigateX;
+        goalZ = h.investigateZ;
+        if (!h.scanning) {
+          if (Math.hypot(h.investigateX - h.x, h.investigateZ - h.z) < 1.45) {
+            h.scanning = true;
+            h.scanTimerSec = HOWLER_CONFIG.SCAN_DURATION_SEC;
+            shouldMove = false;
+          }
+        } else {
+          shouldMove = false;
+          h.scanTimerSec -= dt;
+          h.yaw = wrapAngleRad(h.yaw + Math.sin(h.scanTimerSec * 2.1) * 1.15 * dt);
+          if (h.scanTimerSec <= 0) {
+            h.scanning = false;
+            h.investigatePriority = 0;
+            h.state = "PATROL";
+            this.pickHowlerPatrolPoint(h);
+            h.repathTimerSec = 0;
+          }
+        }
+      } else if (h.state === "CHASE") {
+        moveSpeed = HOWLER_CONFIG.CHASE_SPEED;
+        if (seenPeer) {
+          goalX = seenPeer.x;
+          goalZ = seenPeer.z;
+        } else {
+          h.chaseNoLosSec += dt;
+          goalX = h.lastKnownX;
+          goalZ = h.lastKnownZ;
+          if (h.chaseNoLosSec >= HOWLER_CONFIG.CHASE_HOLD_SEC) {
+            h.state = "INVESTIGATE_NOISE";
+            h.investigateX = h.lastKnownX;
+            h.investigateZ = h.lastKnownZ;
+            h.investigatePriority = 2;
+            h.scanning = false;
+            h.scanTimerSec = 0;
+            h.repathTimerSec = 0;
+          }
+        }
+      }
+
+      h.targetX = goalX;
+      h.targetZ = goalZ;
+
+      if (shouldMove) {
+        const startGx = worldToCell(h.x);
+        const startGz = worldToCell(h.z);
+        const goalGx = worldToCell(goalX);
+        const goalGz = worldToCell(goalZ);
+        if (h.path.length === 0 || goalGx !== h.pathGoalGx || goalGz !== h.pathGoalGz || h.repathTimerSec <= 0) {
+          h.repathTimerSec = h.state === "CHASE" ? 0.45 : h.state === "INVESTIGATE_NOISE" ? 0.85 : 1.35;
+          h.pathGoalGx = goalGx;
+          h.pathGoalGz = goalGz;
+          h.path = this.computeHowlerPath(startGx, startGz, goalGx, goalGz);
+        }
+        while (h.path.length > 0) {
+          const wp = h.path[0];
+          const wx = (wp.gx + 0.5) * CELL_SIZE;
+          const wz = (wp.gz + 0.5) * CELL_SIZE;
+          if (Math.hypot(wx - h.x, wz - h.z) < 0.85) h.path.shift();
+          else break;
+        }
+        const tx = h.path.length > 0 ? (h.path[0].gx + 0.5) * CELL_SIZE : goalX;
+        const tz = h.path.length > 0 ? (h.path[0].gz + 0.5) * CELL_SIZE : goalZ;
+        const vx = tx - h.x;
+        const vz = tz - h.z;
+        const vLen = Math.hypot(vx, vz);
+        if (vLen > 0.05) {
+          const dirX = vx / vLen;
+          const dirZ = vz / vLen;
+          h.yaw = rotateToward(h.yaw, Math.atan2(dirX, dirZ), dt * (h.state === "CHASE" ? 9.5 : 5.5));
+          const nx = h.x + dirX * moveSpeed * dt;
+          const nz = h.z + dirZ * moveSpeed * dt;
+          if (!this.isInHowlerSafeRing(nx, h.z) && this.canPointMoveToFor(0, 0, h.x, h.z, nx, h.z)) h.x = nx;
+          if (!this.isInHowlerSafeRing(h.x, nz) && this.canPointMoveToFor(0, 0, h.x, h.z, h.x, nz)) h.z = nz;
+        }
+
+        h.stuckTimerSec += dt;
+        if (h.stuckTimerSec >= 0.75) {
+          const moved = Math.hypot(h.x - h.lastCheckX, h.z - h.lastCheckZ);
+          h.lastCheckX = h.x;
+          h.lastCheckZ = h.z;
+          h.stuckTimerSec = 0;
+          if (moved < 0.22) {
+            if (h.state === "PATROL") this.pickHowlerPatrolPoint(h);
+            h.repathTimerSec = 0;
+          }
+        }
+      }
+
+      // Ataque fuerte en CHASE (55 HP con cooldown 1.45 s para permitir aguantar 1 golpe y huir)
+      if (h.state === "CHASE" && h.attackCooldownSec <= 0) {
+        for (const p of activePeers) {
+          const flashlight = (p.flags & FLAG_FLASHLIGHT) !== 0;
+          if (p.hidden && !flashlight) continue;
+          if (this.isInHowlerSafeRing(p.x, p.z)) continue;
+          if (Math.hypot(p.x - h.x, p.z - h.z) <= HOWLER_CONFIG.ATTACK_RANGE) {
+            h.attackCooldownSec = HOWLER_CONFIG.ATTACK_COOLDOWN_SEC;
+            this.broadcast({
+              type: "entity_event",
+              kind: "howler_hit",
+              levelId: 0,
+              targetUserId: p.userId,
+              damage: HOWLER_CONFIG.ATTACK_DAMAGE,
+              x: p.x,
+              z: p.z,
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    for (const key of despawnedSectors) {
+      this.howlersBySector.delete(key);
+      const tracker = this.sectorSpawnTrackers.get(key) ?? { evalTimerSec: 0, cooldownSec: 0 };
+      tracker.cooldownSec = HOWLER_CONFIG.DESPAWN_COOLDOWN_SEC;
+      tracker.evalTimerSec = 0;
+      this.sectorSpawnTrackers.set(key, tracker);
+    }
+
+    // 3. Emitir estado autoritativo ligero a cada peer (solo cambios relevantes o interpolación activa)
+    for (const [ws, meta] of this.sessions.entries()) {
+      if (meta.levelId !== 0) continue;
+      const h = this.findNearestHowlerFor(meta.x, meta.z);
+      if (h) {
+        const sig = `${h.id}|${h.state}|${Math.round(h.x * 20)}|${Math.round(h.z * 20)}|${Math.round(h.targetX * 4)}|${Math.round(h.targetZ * 4)}|${h.blindedUntil}`;
+        const prevActive = this.peerLastHowlerActive.get(ws) ?? false;
+        if (!prevActive || sig !== h.lastSentSig || nowMs - h.lastSentMs >= 450) {
+          try {
+            ws.send(JSON.stringify(this.formatHowlerPayload(h)));
+            this.peerLastHowlerActive.set(ws, true);
+          } catch {
+            // socket cerrado
+          }
+        }
+      } else {
+        const prevActive = this.peerLastHowlerActive.get(ws) ?? false;
+        if (prevActive) {
+          try {
+            ws.send(JSON.stringify({ type: "howler_state", serverAuth: true, active: false, levelId: 0 }));
+            this.peerLastHowlerActive.set(ws, false);
+          } catch {
+            // socket cerrado
+          }
+        }
+      }
+    }
+    for (const h of this.howlersBySector.values()) {
+      const sig = `${h.id}|${h.state}|${Math.round(h.x * 20)}|${Math.round(h.z * 20)}|${Math.round(h.targetX * 4)}|${Math.round(h.targetZ * 4)}|${h.blindedUntil}`;
+      if (sig !== h.lastSentSig || nowMs - h.lastSentMs >= 450) {
+        h.lastSentSig = sig;
+        h.lastSentMs = nowMs;
+      }
+    }
+  }
+
   private handleNavGrid(msg: Record<string, unknown>) {
     const levelId = Math.trunc(clampNum(msg.levelId, this.roomLevelId, 0, 99));
     const floor = Math.trunc(clampNum(msg.floor, 0, -4, 4));
@@ -2900,7 +3775,11 @@ export class SectorRoom {
     this.persistAttachment(server, meta);
     this.startTickLoop();
 
-    // Enviar snapshot autoritativo completo al conectarse (compañeros, entidad, tizas, bengalas, latas, humo, puertas)
+    // Enviar snapshot autoritativo completo al conectarse (compañeros, Howler Nivel 0 o entidad Nivel 1, tizas, bengalas, latas, humo, puertas)
+    const initialHowler = this.roomLevelId === 0 ? this.findNearestHowlerFor(meta.x, meta.z) : null;
+    if (this.roomLevelId === 0) {
+      this.peerLastHowlerActive.set(server, initialHowler !== null);
+    }
     server.send(
       JSON.stringify({
         type: "sector_welcome",
@@ -2912,7 +3791,13 @@ export class SectorRoom {
             displayName: p.displayName,
             pose: p.lastPose ? stripRadioTxFlag(p.lastPose) : undefined,
           })),
-        entity: this.formatEntityPayload(),
+        ...(this.roomLevelId === 0
+          ? {
+              howler: initialHowler
+                ? this.formatHowlerPayload(initialHowler)
+                : { type: "howler_state", serverAuth: true, active: false, levelId: 0 },
+            }
+          : { entity: this.formatEntityPayload() }),
         chalkMarks: this.chalkMarks.map((m) => ({
           eventKind: "chalk",
           ...m,
@@ -2970,14 +3855,63 @@ export class SectorRoom {
           this.broadcast({ ...safePose, userId, displayName }, server);
         } else if (msgType === "nav_grid") {
           this.handleNavGrid(msg);
+        } else if (msgType === "noise_event") {
+          const rawKind = typeof msg.noiseType === "string" ? msg.noiseType.trim().toLowerCase() : "walk";
+          const spec = HOWLER_NOISE_SPEC[rawKind] ?? HOWLER_NOISE_SPEC.walk;
+          const now = Date.now();
+          const lastMs = spec.priority >= 4 ? (this.peerHighNoiseMs.get(meta.userId) ?? 0) : meta.lastNoiseMs;
+          if (now - lastMs >= spec.minIntervalMs) {
+            if (spec.priority >= 4) {
+              this.peerHighNoiseMs.set(meta.userId, now);
+            } else {
+              meta.lastNoiseMs = now;
+            }
+            const nx = clampNum(msg.x, meta.x, -100000, 100000);
+            const nz = clampNum(msg.z, meta.z, -100000, 100000);
+            const r = Math.min(spec.radius, Math.max(1, clampNum(msg.radius, spec.radius, 1, spec.radius)));
+            if (this.roomLevelId === 0) {
+              this.applyNoiseToHowlers({
+                type: rawKind in HOWLER_NOISE_SPEC ? rawKind : "walk",
+                x: nx,
+                z: nz,
+                radius: r,
+                priority: spec.priority,
+                ts: now,
+              });
+            } else {
+              this.emitNoise(nx, nz, r);
+            }
+          }
+        } else if (msgType === "entity_blind") {
+          if (this.roomLevelId === 0 && String(msg.source ?? "extinguisher") === "extinguisher") {
+            const entityId = sanitizeId(msg.entityId, 64);
+            const ox = clampNum(msg.x, meta.x, -100000, 100000);
+            const oz = clampNum(msg.z, meta.z, -100000, 100000);
+            const dx = clampNum(msg.dirX, Math.sin(meta.yaw), -1.5, 1.5);
+            const dz = clampNum(msg.dirZ, -Math.cos(meta.yaw), -1.5, 1.5);
+            this.handleHowlerBlind(meta, entityId, ox, oz, dx, dz);
+          }
         } else if (msgType === "noise") {
           const now = Date.now();
           if (now - meta.lastNoiseMs >= 220) {
             meta.lastNoiseMs = now;
             const nx = clampNum(msg.x, meta.x, -100000, 100000);
             const nz = clampNum(msg.z, meta.z, -100000, 100000);
-            const r = clampNum(msg.radius, 12, 1, 28);
-            this.emitNoise(nx, nz, r);
+            const r = clampNum(msg.radius, 8, 1, 29);
+            if (this.roomLevelId === 0) {
+              const inferredType = r >= 25 ? "empty_can" : r >= 20 ? "dismantle" : r >= 14 ? "sprint" : r >= 5 ? "walk" : "stealth";
+              const spec = HOWLER_NOISE_SPEC[inferredType];
+              this.applyNoiseToHowlers({
+                type: inferredType,
+                x: nx,
+                z: nz,
+                radius: Math.min(r, spec.radius),
+                priority: spec.priority,
+                ts: now,
+              });
+            } else {
+              this.emitNoise(nx, nz, r);
+            }
           }
         } else if (msgType === "entity_state") {
           // Modo autoritativo en servidor: el servidor ignora estados de entidad enviados por clientes
@@ -3017,6 +3951,7 @@ export class SectorRoom {
 
     const cleanup = () => {
       this.sessions.delete(server);
+      this.peerHighNoiseMs.delete(userId);
       this.clearPairStatesFor(userId);
       this.broadcast({ type: "peer_left", userId }, server);
       if (this.sessions.size === 0) {
@@ -3092,13 +4027,18 @@ export class SectorRoom {
           maxLife: 6.5,
         });
       }
-      // Validación autoritativa de ceguera en el servidor
-      const hitDist = Math.hypot(this.entity.x - (ox + fx * 2.4), this.entity.z - (oz + fz * 2.4));
-      const senderDist = Math.hypot(this.entity.x - sender.x, this.entity.z - sender.z);
-      const blindedByServer = hitDist < 7.2 || senderDist < 6.0;
-      if (blindedByServer) {
-        this.blindEntity(5.5);
-        this.broadcast({ type: "entity_event", kind: "blinded", levelId: lvlId, durationSec: 5.5 });
+      // Validación autoritativa de ceguera en el servidor (Howler en Nivel 0, entidad existente en Nivel 1)
+      let blindedByServer = false;
+      if (this.roomLevelId === 0) {
+        blindedByServer = this.handleHowlerBlind(sender, "", ox, oz, fx, fz);
+      } else {
+        const hitDist = Math.hypot(this.entity.x - (ox + fx * 2.4), this.entity.z - (oz + fz * 2.4));
+        const senderDist = Math.hypot(this.entity.x - sender.x, this.entity.z - sender.z);
+        blindedByServer = hitDist < 7.2 || senderDist < 6.0;
+        if (blindedByServer) {
+          this.blindEntity(5.5);
+          this.broadcast({ type: "entity_event", kind: "blinded", levelId: lvlId, durationSec: 5.5 });
+        }
       }
       this.broadcast(
         { ...msg, eventKind: "smoke", levelId: lvlId, blind: blindedByServer, userId: sender.userId, displayName: sender.displayName },
@@ -3205,7 +4145,11 @@ export class SectorRoom {
     }
 
     if (kind === "blind") {
-      // Comprobar distancia real antes de permitir ceguera manual
+      if (this.roomLevelId === 0) {
+        this.handleHowlerBlind(sender, "", sender.x, sender.z, Math.sin(sender.yaw), -Math.cos(sender.yaw));
+        return;
+      }
+      // Comprobar distancia real antes de permitir ceguera manual (Nivel 1)
       const senderDist = Math.hypot(this.entity.x - sender.x, this.entity.z - sender.z);
       if (senderDist < 9.5) {
         const dur = clampNum(msg.dur, 5.5, 0.5, 8);

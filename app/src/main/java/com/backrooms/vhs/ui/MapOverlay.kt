@@ -1043,11 +1043,43 @@ private fun DrawScope.drawExplorationMap(
         }
     }
 
-    // Legacy cell markers & physical beacons
+    // Legacy cell markers, physical beacons, and discovery-gated note icons
     for (m in markers) {
         val mx = originX + (m.gx + 0.5f) * cellPx
         val my = originZ + (m.gz + 0.5f) * cellPx
-        drawCircle(Color(m.kind.colorHex), radius = (cellPx * 0.24f).coerceIn(3f, 8f), center = Offset(mx, my))
+        if (m.kind == MarkerKind.NOTE) {
+            val halfW = (cellPx * 0.24f).coerceIn(3.5f, 7.5f)
+            val halfH = halfW * 1.25f
+            val tl = Offset(mx - halfW, my - halfH)
+            val sz = Size(halfW * 2f, halfH * 2f)
+            drawRect(color = Color(0xFFEAE2C4), topLeft = tl, size = sz)
+            drawRect(
+                color = Color(0xFF4A3D24),
+                topLeft = tl,
+                size = sz,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4f)
+            )
+            // Tiny amber tape strip at top & ink lines
+            drawRect(
+                color = Color(0xFFD8A84E),
+                topLeft = Offset(mx - halfW * 0.45f, my - halfH - 1f),
+                size = Size(halfW * 0.9f, (halfH * 0.30f).coerceAtLeast(1.8f))
+            )
+            drawLine(
+                color = Color(0xAA3A3122),
+                start = Offset(mx - halfW * 0.55f, my - halfH * 0.15f),
+                end = Offset(mx + halfW * 0.55f, my - halfH * 0.15f),
+                strokeWidth = 1.2f
+            )
+            drawLine(
+                color = Color(0xAA3A3122),
+                start = Offset(mx - halfW * 0.55f, my + halfH * 0.32f),
+                end = Offset(mx + halfW * 0.35f, my + halfH * 0.32f),
+                strokeWidth = 1.2f
+            )
+        } else {
+            drawCircle(Color(m.kind.colorHex), radius = (cellPx * 0.24f).coerceIn(3f, 8f), center = Offset(mx, my))
+        }
     }
 
     // Freehand strokes (above walls & cells, below player arrow)

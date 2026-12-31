@@ -57,6 +57,10 @@ class ProceduralTextures {
         textureMap[MaterialId.NPC_SUIT] = uploadBitmap(createTintedConcreteBitmap(16, 0x2D, 0xD4, 0xBF, noise = 10), linear = false)
         textureMap[MaterialId.NPC_SKIN] = uploadBitmap(createLampBitmap(16, 0xF1, 0xD5, 0xB8), linear = false)
         textureMap[MaterialId.STAIR_PIT] = uploadBitmap(createLampBitmap(16, 0x06, 0x06, 0x08), linear = false)
+        textureMap[MaterialId.HAZMAT_WORN] = uploadBitmap(createWornHazmatSuitBitmap(64), linear = false)
+        textureMap[MaterialId.PAPER_MATTE] = uploadBitmap(createPaperMatteBitmap(32), linear = false)
+        textureMap[MaterialId.CLOTH_MATTE] = uploadBitmap(createClothMatteBitmap(32), linear = false)
+        textureMap[MaterialId.CHEM_GREEN] = uploadBitmap(createChemGreenBitmap(32), linear = false)
     }
 
     private fun createRealisticPuddleBitmap(size: Int): Bitmap {
@@ -458,6 +462,102 @@ class ProceduralTextures {
                 val n = rng.nextInt(-3, 5)
                 val v = (32 + sheen + n).coerceIn(18, 56)
                 pixels[y * size + x] = Color.rgb(v, (v + 1).coerceAtMost(60), (v + 3).coerceAtMost(64))
+            }
+        }
+        return buildBitmap(size, pixels)
+    }
+
+    /** Worn, mud-stained, and ripped yellow hazmat suit for fallen NPC explorers. */
+    private fun createWornHazmatSuitBitmap(size: Int): Bitmap {
+        val pixels = IntArray(size * size)
+        val rng = Random(7741)
+        for (y in 0 until size) {
+            val seam = (y % 12 == 0)
+            for (x in 0 until size) {
+                val weave = if (((x + y) % 2) == 0) 3 else -3
+                val grime = ((sin(x * 0.21) + sin(y * 0.17) + sin((x + y) * 0.11)) * 18.0).toInt()
+                val n = rng.nextInt(-9, 10) + weave + (if (seam) -16 else 0)
+
+                // Jagged dark fabric tears exposing dark under-suit
+                val tearA = (x in 10..26 && abs((y - 18) - ((x - 18) / 2)) <= 2)
+                val tearB = (x in 36..52 && abs((y - 44) + ((x - 44) / 3)) <= 2)
+                val tearEdge = (x in 9..27 && abs((y - 18) - ((x - 18) / 2)) == 3) ||
+                    (x in 35..53 && abs((y - 44) + ((x - 44) / 3)) == 3)
+                val stain = ((x - 44) * (x - 44) + (y - 20) * (y - 20)) < 110 ||
+                    ((x - 18) * (x - 18) + (y - 46) * (y - 46)) < 90
+
+                pixels[y * size + x] = when {
+                    tearA || tearB -> {
+                        val dv = (28 + rng.nextInt(-6, 7)).coerceIn(14, 44)
+                        Color.rgb(dv + 4, dv + 2, dv)
+                    }
+                    tearEdge -> {
+                        // Frayed scorched/dirty rim around rip
+                        Color.rgb((108 + n).coerceIn(72, 138), (94 + n).coerceIn(64, 124), (58 + n / 2).coerceIn(36, 86))
+                    }
+                    else -> {
+                        val stainDrop = if (stain) -42 else 0
+                        val r = (196 + grime + n + stainDrop).coerceIn(92, 224)
+                        val g = (178 + grime + n + stainDrop).coerceIn(82, 210)
+                        val b = (102 + grime / 2 + n / 2 + stainDrop / 2).coerceIn(46, 138)
+                        Color.rgb(r, g, b)
+                    }
+                }
+            }
+        }
+        return buildBitmap(size, pixels)
+    }
+
+    /** Natural matte off-white paper sheet (non-emissive). */
+    private fun createPaperMatteBitmap(size: Int): Bitmap {
+        val pixels = IntArray(size * size)
+        val rng = Random(3109)
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val n = rng.nextInt(-6, 7)
+                val edge = if (x == 0 || y == 0 || x == size - 1 || y == size - 1) -18 else 0
+                pixels[y * size + x] = Color.rgb(
+                    (214 + n + edge).coerceIn(160, 236),
+                    (206 + n + edge).coerceIn(152, 228),
+                    (182 + n + edge).coerceIn(132, 206)
+                )
+            }
+        }
+        return buildBitmap(size, pixels)
+    }
+
+    /** Folded matte cotton/linen rag & bandage fabric (non-emissive). */
+    private fun createClothMatteBitmap(size: Int): Bitmap {
+        val pixels = IntArray(size * size)
+        val rng = Random(3311)
+        for (y in 0 until size) {
+            val fold = if (y % 6 == 0) -10 else 0
+            for (x in 0 until size) {
+                val weave = if (((x + y) and 1) == 0) 4 else -4
+                val n = rng.nextInt(-5, 6) + weave + fold
+                pixels[y * size + x] = Color.rgb(
+                    (192 + n).coerceIn(138, 216),
+                    (188 + n).coerceIn(134, 212),
+                    (176 + n).coerceIn(124, 200)
+                )
+            }
+        }
+        return buildBitmap(size, pixels)
+    }
+
+    /** Muted industrial teal-green chemical vial glass (non-emissive). */
+    private fun createChemGreenBitmap(size: Int): Bitmap {
+        val pixels = IntArray(size * size)
+        val rng = Random(3529)
+        for (y in 0 until size) {
+            val highlight = if (y in (size / 5)..(size / 3)) 18 else 0
+            for (x in 0 until size) {
+                val n = rng.nextInt(-6, 7) + highlight
+                pixels[y * size + x] = Color.rgb(
+                    (58 + n / 2).coerceIn(32, 98),
+                    (132 + n).coerceIn(82, 174),
+                    (112 + n).coerceIn(72, 152)
+                )
             }
         }
         return buildBitmap(size, pixels)

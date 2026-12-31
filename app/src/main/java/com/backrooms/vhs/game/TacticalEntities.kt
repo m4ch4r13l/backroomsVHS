@@ -36,12 +36,45 @@ data class SmokeCloud(
     val maxLife: Float = 6.5f
 )
 
+enum class NoiseType(
+    val wireId: String,
+    val defaultRadius: Float,
+    val priority: Int
+) {
+    STEALTH("stealth", 2.5f, 1),
+    WALK("walk", 8.0f, 2),
+    SPRINT("sprint", 18.0f, 3),
+    DISMANTLE("dismantle", 22.0f, 4),
+    EMPTY_CAN("empty_can", 29.0f, 5);
+
+    companion object {
+        fun fromWireId(id: String?): NoiseType =
+            entries.firstOrNull { it.wireId.equals(id, ignoreCase = true) } ?: WALK
+    }
+}
+
 data class NoiseEvent(
     val x: Float,
     val z: Float,
     val radius: Float,
-    var ttl: Float = 3.2f
-)
+    var ttl: Float = 1.2f,
+    val type: NoiseType = NoiseType.WALK,
+    val priority: Int = type.priority,
+    val ts: Long = System.currentTimeMillis()
+) {
+    companion object {
+        fun create(type: NoiseType, x: Float, z: Float, ttl: Float = 1.2f): NoiseEvent =
+            NoiseEvent(
+                x = x,
+                z = z,
+                radius = type.defaultRadius,
+                ttl = ttl,
+                type = type,
+                priority = type.priority,
+                ts = System.currentTimeMillis()
+            )
+    }
+}
 
 enum class ChalkStickerKind(val id: String, val label: String, val shortBadge: String) {
     ARROW("arrow", "Flecha", "→"),
