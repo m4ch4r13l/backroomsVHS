@@ -55,6 +55,12 @@ interface CloudOnlineCallbacks {
     fun onServerPlayerCaught(level: LevelType, targetUserId: String, x: Float, z: Float) {}
     fun onServerHowlerHit(level: LevelType, targetUserId: String, damage: Float, x: Float, z: Float) {}
     fun onServerEntityBlinded(level: LevelType, durationSec: Float) {}
+    fun onServerPowerCycle(state: com.backrooms.vhs.world.Level1PowerState, cycleId: Int, remainingSec: Float) {}
+    fun onServerLevel1Entities(entities: List<com.backrooms.vhs.game.Level1EntityManager.ServerL1EntitySnap>) {}
+    fun onServerLevel1Hit(targetUserId: String, kind: Level1EntityKind, damage: Float, sanityDrain: Float, x: Float, z: Float) {}
+    fun onServerTradeResult(outpostKey: String, offerId: String, ok: Boolean, message: String, remainingStock: Int, cycleId: Int, stockJson: JSONObject?) {}
+    fun onServerTradeStockSync(outpostKey: String, cycleId: Int, stockJson: JSONObject?) {}
+    fun onServerBarricadeState(structureId: String, hp: Float, maxHp: Float, destroyed: Boolean) {}
     fun onNavGridUploadNeeded(level: LevelType) {}
     fun onEntityAuthorityChanged(isAuthoritative: Boolean) {}
     fun onPeerUiUpdate(
@@ -279,10 +285,22 @@ class CloudOnlineSession(
         remoteHowlerBlindedUntil = obj.optLong("blindedUntil", 0L)
     }
 
-    private fun sendPoseNow() {
-        if (!active || !connected) return
-        val st = lastLocalState ?: return
-        lastPoseSendMs = System.currentTimeMillis()
+    private var hasSentPose = false
+    private var lastSentPoseX = 0f
+    private var lastSentPoseY = 0f
+    private var lastSentPoseZ = 0f
+    private var lastSentPoseYaw = 0f
+    private var lastSentPosePitch = 0f
+    private var lastSentPoseFlags = 0
+    private var lastSentPoseLevel = -1
+    private var lastSentPoseFloor = 0
+    private var lastSentPoseEq = -2
+    private var lastSentPosePosture = -1
+    private var lastSentPoseHidden = false
+    private var lastSentPoseDark = false
+    private var lastSentPoseCreative = false
+
+    private fun buildCurrentPoseFlags(st: PlayerVisualState): Int {
         var flags = 0
         if (st.isMoving) flags = flags or UdpPlayerPose.FLAG_MOVING
         if (st.isRunning) flags = flags or UdpPlayerPose.FLAG_RUNNING
@@ -291,6 +309,67 @@ class CloudOnlineSession(
         if (st.flashlightOn) flags = flags or UdpPlayerPose.FLAG_FLASHLIGHT
         if (lastLocalSpeaking && !lastLocalRadioTx) flags = flags or UdpPlayerPose.FLAG_SPEAKING
         // Never include FLAG_RADIO_TX in global pose broadcasts (protects private frequencies)
+        return flags
+    }
+
+    private fun sendPoseIfNeeded(nowMs: Long) {
+        if (!active || !connected) return
+        val st = lastLocalState ?: return
+        val elapsed = nowMs - lastPoseSendMs
+        if (elapsed < 80L) return
+
+        val flags = buildCurrentPoseFlags(st)
+        val eqOrd = st.equippedItem?.ordinal ?: -1
+        val postureOrd = st.posture.ordinal
+
+        val shouldSend = if (!hasSentPose || elapsed >= 1000L) {
+            true
+        } else {
+            val dx = st.x - lastSentPoseX
+            val dy = st.y - lastSentPoseY
+            val dz = st.z - lastSentPoseZ
+            val distSq = dx * dx + dy * dy + dz * dz
+            val dYaw = kotlin.math.abs(st.yaw - lastSentPoseYaw)
+            val dPitch = kotlin.math.abs(st.pitch - lastSentPosePitch)
+            distSq >= 0.0016f || // >= 4 cm movement
+                dYaw >= 0.035f || // >= ~2 deg turn
+                dPitch >= 0.035f ||
+                flags != lastSentPoseFlags ||
+                localLevelId != lastSentPoseLevel ||
+                localFloor != lastSentPoseFloor ||
+                eqOrd != lastSentPoseEq ||
+                postureOrd != lastSentPosePosture ||
+                localHidden != lastSentPoseHidden ||
+                localInDark != lastSentPoseDark ||
+                localCreative != lastSentPoseCreative
+        }
+        if (shouldSend) {
+            sendPoseNow()
+        }
+    }
+
+    private fun sendPoseNow() {
+        if (!active || !connected) return
+        val st = lastLocalState ?: return
+        lastPoseSendMs = System.currentTimeMillis()
+        val flags = buildCurrentPoseFlags(st)
+        val eqOrd = st.equippedItem?.ordinal ?: -1
+        val postureOrd = st.posture.ordinal
+
+        hasSentPose = true
+        lastSentPoseX = st.x
+        lastSentPoseY = st.y
+        lastSentPoseZ = st.z
+        lastSentPoseYaw = st.yaw
+        lastSentPosePitch = st.pitch
+        lastSentPoseFlags = flags
+        lastSentPoseLevel = localLevelId
+        lastSentPoseFloor = localFloor
+        lastSentPoseEq = eqOrd
+        lastSentPosePosture = postureOrd
+        lastSentPoseHidden = localHidden
+        lastSentPoseDark = localInDark
+        lastSentPoseCreative = localCreative
 
         val obj = JSONObject()
             .put("type", "pose")
@@ -305,8 +384,8 @@ class CloudOnlineSession(
             .put("hidden", localHidden)
             .put("inDark", localInDark)
             .put("creative", localCreative)
-            .put("eq", st.equippedItem?.ordinal ?: -1)
-            .put("posture", st.posture.ordinal)
+            .put("eq", eqOrd)
+            .put("posture", postureOrd)
             .put("seatY", st.seatY.toDouble())
         syncClient.sendSectorMessage(obj.toString())
     }
@@ -407,9 +486,9 @@ class CloudOnlineSession(
         if (!active) return emptyList()
 
         val now = System.currentTimeMillis()
-        // Send pose ~12.5 Hz while connected to Cloudflare SectorRoom
-        if (connected && now - lastPoseSendMs >= 80L) {
-            sendPoseNow()
+        // Send pose up to ~12.5 Hz when moving/changing state, or 1 Hz keepalive when still
+        if (connected) {
+            sendPoseIfNeeded(now)
         }
 
         // Sync Level 0 Howler (server-authoritative SectorRoom) OR Level 1 EntityAI
@@ -699,6 +778,38 @@ class CloudOnlineSession(
         syncClient.sendSectorMessage(obj.toString())
     }
 
+    fun sendTradeRequest(outpostKey: String, offerId: String) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "trade_request")
+            .put("outpostKey", outpostKey)
+            .put("offerId", offerId)
+            .put("floor", localFloor)
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun sendTradeStockQuery(outpostKey: String) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "trade_stock_query")
+            .put("outpostKey", outpostKey)
+            .put("floor", localFloor)
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun sendBarricadeState(structureId: String, hp: Float, maxHp: Float, destroyed: Boolean) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "barricade_state")
+            .put("levelId", localLevelId)
+            .put("floor", localFloor)
+            .put("structureId", structureId)
+            .put("hp", hp.toDouble())
+            .put("maxHp", maxHp.toDouble())
+            .put("destroyed", destroyed)
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
     // --- SectorRoomListener ---
 
     override fun onSectorConnected(roomKey: String) {
@@ -749,6 +860,8 @@ class CloudOnlineSession(
                     }
                     obj.optJSONObject("entity")?.let { applyEntityJson(it) }
                     obj.optJSONObject("howler")?.let { applyHowlerJson(it) }
+                    obj.optJSONObject("powerCycle")?.let { parsePowerCycleJson(it) }
+                    obj.optJSONArray("l1Entities")?.let { parseLevel1EntitiesArray(it) }
                     obj.optJSONArray("chalkMarks")?.let { arr ->
                         for (i in 0 until arr.length()) {
                             val cm = arr.optJSONObject(i) ?: continue
@@ -903,6 +1016,57 @@ class CloudOnlineSession(
                             obj.optString("targetUserId"),
                             obj.optDouble("x", 0.0).toFloat(),
                             obj.optDouble("z", 0.0).toFloat()
+                        )
+                        "l1_hit" -> {
+                            val kName = obj.optString("entityKind", "SKIN_STEALER")
+                            val l1k = Level1EntityKind.entries.firstOrNull { it.name.equals(kName, ignoreCase = true) }
+                                ?: Level1EntityKind.SKIN_STEALER
+                            callbacks.onServerLevel1Hit(
+                                targetUserId = obj.optString("targetUserId"),
+                                kind = l1k,
+                                damage = obj.optDouble("damage", 35.0).toFloat(),
+                                sanityDrain = obj.optDouble("sanityDrain", 8.0).toFloat(),
+                                x = obj.optDouble("x", 0.0).toFloat(),
+                                z = obj.optDouble("z", 0.0).toFloat()
+                            )
+                        }
+                    }
+                }
+                "power_cycle" -> parsePowerCycleJson(obj)
+                "l1_entities" -> {
+                    if (obj.optBoolean("serverAuth", true) && !isServerAuthoritative) {
+                        isServerAuthoritative = true
+                        refreshEntityAuthority()
+                        LevelType.entries.firstOrNull { it.id == localLevelId }?.let { callbacks.onNavGridUploadNeeded(it) }
+                    }
+                    obj.optJSONArray("entities")?.let { parseLevel1EntitiesArray(it) }
+                }
+                "trade_result" -> {
+                    callbacks.onServerTradeResult(
+                        outpostKey = obj.optString("outpostKey"),
+                        offerId = obj.optString("offerId"),
+                        ok = obj.optBoolean("ok", false),
+                        message = obj.optString("message", ""),
+                        remainingStock = obj.optInt("remainingStock", 0),
+                        cycleId = obj.optInt("cycleId", 1),
+                        stockJson = obj.optJSONObject("stock")
+                    )
+                }
+                "trade_stock_sync" -> {
+                    callbacks.onServerTradeStockSync(
+                        outpostKey = obj.optString("outpostKey"),
+                        cycleId = obj.optInt("cycleId", 1),
+                        stockJson = obj.optJSONObject("stock")
+                    )
+                }
+                "barricade_state" -> {
+                    val sid = obj.optString("structureId")
+                    if (sid.isNotBlank()) {
+                        callbacks.onServerBarricadeState(
+                            structureId = sid,
+                            hp = obj.optDouble("hp", 0.0).toFloat(),
+                            maxHp = obj.optDouble("maxHp", 100.0).toFloat(),
+                            destroyed = obj.optBoolean("destroyed", false)
                         )
                     }
                 }
@@ -1156,6 +1320,45 @@ class CloudOnlineSession(
             peer.curSeatY = seatY
             peer.initialized = true
         }
+    }
+
+    private fun parsePowerCycleJson(obj: JSONObject) {
+        val rawState = obj.optString("state", "LIGHT_ON")
+        val parsed = com.backrooms.vhs.world.Level1PowerState.entries.firstOrNull {
+            it.name.equals(rawState, ignoreCase = true)
+        } ?: com.backrooms.vhs.world.Level1PowerState.LIGHT_ON
+        val cycleId = obj.optInt("cycleId", 1)
+        val remSec = obj.optDouble("remainingSec", 300.0).toFloat()
+        callbacks.onServerPowerCycle(parsed, cycleId, remSec)
+    }
+
+    private fun parseLevel1EntitiesArray(arr: JSONArray) {
+        val list = ArrayList<com.backrooms.vhs.game.Level1EntityManager.ServerL1EntitySnap>(arr.length())
+        for (i in 0 until arr.length()) {
+            val e = arr.optJSONObject(i) ?: continue
+            val id = e.optString("id")
+            if (id.isBlank()) continue
+            val kindStr = e.optString("kind", "SKIN_STEALER")
+            val kind = Level1EntityKind.entries.firstOrNull { it.name.equals(kindStr, ignoreCase = true) }
+                ?: Level1EntityKind.SKIN_STEALER
+            list.add(
+                com.backrooms.vhs.game.Level1EntityManager.ServerL1EntitySnap(
+                    id = id,
+                    kind = kind,
+                    floor = e.optInt("floor", 0),
+                    stateName = e.optString("state", ""),
+                    x = e.optDouble("x", 0.0).toFloat(),
+                    z = e.optDouble("z", 0.0).toFloat(),
+                    yawRad = e.optDouble("yaw", 0.0).toFloat(),
+                    targetX = e.optDouble("targetX", e.optDouble("x", 0.0)).toFloat(),
+                    targetZ = e.optDouble("targetZ", e.optDouble("z", 0.0)).toFloat(),
+                    speed = e.optDouble("speed", 0.0).toFloat(),
+                    blindedUntilMs = e.optLong("blindedUntil", 0L),
+                    stunnedUntilMs = e.optLong("stunnedUntil", 0L)
+                )
+            )
+        }
+        callbacks.onServerLevel1Entities(list)
     }
 
     private fun lerpAngle(from: Float, to: Float, t: Float): Float {

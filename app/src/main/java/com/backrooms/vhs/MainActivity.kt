@@ -5,6 +5,8 @@ import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceHolder
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -45,6 +47,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: GameViewModel by viewModels()
     private var glSurfaceView: GLSurfaceView? = null
     private var isGlResumed = false
+    private var preferredFrameRateHz: Int = 60
     private lateinit var externalInput: ExternalInputController
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,10 +68,24 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     externalInput = externalInput,
                     onMouseCaptureRequest = { requestPointerCaptureIfSupported() },
+                    onPreferredFpsChanged = { fps ->
+                        preferredFrameRateHz = fps
+                        applyPreferredFrameRate(fps)
+                    },
                     onGlViewReady = { view ->
                         glSurfaceView = view
                         attachPointerCaptureListener(view)
+                        view.holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                applyPreferredFrameRate(preferredFrameRateHz)
+                            }
+                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                applyPreferredFrameRate(preferredFrameRateHz)
+                            }
+                            override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+                        })
                         view.post {
+                            applyPreferredFrameRate(preferredFrameRateHz)
                             if (glSurfaceView === view &&
                                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
                                 !isGlResumed
@@ -116,6 +133,7 @@ class MainActivity : ComponentActivity() {
                 isGlResumed = true
             }
         }
+        applyPreferredFrameRate(preferredFrameRateHz)
         viewModel.onHostResume()
     }
 
@@ -132,6 +150,29 @@ class MainActivity : ComponentActivity() {
             }
         }
         super.onPause()
+    }
+
+    override fun onStop() {
+        viewModel.onHostStop()
+        glSurfaceView?.let {
+            if (isGlResumed) {
+                it.onPause()
+                isGlResumed = false
+            }
+        }
+        super.onStop()
+    }
+
+    private fun applyPreferredFrameRate(fps: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val surface = glSurfaceView?.holder?.surface ?: return
+        if (!surface.isValid) return
+        val rate = if (fps <= 0) 0f else fps.toFloat()
+        try {
+            surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+        } catch (_: Throwable) {
+            // Ignored on devices/drivers that do not allow dynamic surface frame rate hints
+        }
     }
 
     override fun onPointerCaptureChanged(hasCapture: Boolean) {
@@ -189,12 +230,26 @@ private fun BackroomsAppRoot(
     viewModel: GameViewModel,
     externalInput: ExternalInputController,
     onMouseCaptureRequest: () -> Unit,
+    onPreferredFpsChanged: (Int) -> Unit,
     onGlViewReady: (GLSurfaceView) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val localContext = androidx.compose.ui.platform.LocalContext.current
 
-    val hasInGameModal = uiState.npcDialog != null || uiState.noteComposerOpen || uiState.activeReadingNote != null
+    val effectiveFps = if (uiState.mode == GameScreenMode.TITLE && uiState.settings.graphics.menuPowerSave) {
+        val cap = uiState.settings.graphics.fpsCap.fps
+        if (cap in 1..30) cap else 30
+    } else {
+        uiState.settings.graphics.fpsCap.fps
+    }
+    LaunchedEffect(effectiveFps) {
+        onPreferredFpsChanged(effectiveFps)
+    }
+
+    val hasInGameModal = uiState.npcDialog != null ||
+        uiState.tradeUi != null ||
+        uiState.noteComposerOpen ||
+        uiState.activeReadingNote != null
     LaunchedEffect(uiState.mode, hasInGameModal) {
         externalInput.syncMode(uiState.mode, hasInGameModal)
     }
@@ -208,8 +263,12 @@ private fun BackroomsAppRoot(
                     viewModel.closeNoteReader()
                 } else if (uiState.noteComposerOpen) {
                     viewModel.closeNoteComposer()
+                } else if (uiState.tradeUi != null) {
+                    viewModel.dismissTradeOverlay()
                 } else if (uiState.npcDialog != null) {
                     viewModel.dismissNpcDialog()
+                } else if (uiState.debugPanel.isOpen) {
+                    viewModel.toggleDebugPanel()
                 } else if (uiState.hud.notePlacement.active) {
                     viewModel.cancelNotePlacement()
                 } else if (uiState.hud.chalk.active) {
@@ -325,6 +384,26 @@ private fun BackroomsAppRoot(
                 onCyclePowerState = viewModel::cycleLevel1PowerState,
                 onDebugRemotePlayerChanged = viewModel::updateDebugRemotePlayer,
                 onToggleDebugHowler = viewModel::toggleDebugHowler,
+                onToggleDebugPanel = viewModel::toggleDebugPanel,
+                onSpawnDebugLevel1Entity = viewModel::spawnDebugLevel1Entity,
+                onSpawnDebugOutpost = viewModel::spawnDebugOutpost,
+                onToggleDebugFreezeAi = viewModel::toggleDebugFreezeAi,
+                onToggleDebugGhostImmortal = viewModel::toggleDebugGhostImmortal,
+                onBringDebugEntity = viewModel::bringDebugEntity,
+                onForceDebugEntityState = viewModel::forceDebugEntityState,
+                onRemoveDebugEntity = viewModel::removeDebugEntity,
+                onClearDebugEntities = viewModel::clearDebugEntities,
+                onSelectDebugTeleportGroup = viewModel::selectDebugTeleportGroup,
+                onSelectDebugTeleportCategory = viewModel::selectDebugTeleportCategory,
+                onStepDebugTeleportResult = viewModel::stepDebugTeleportResult,
+                onTeleportToSelectedDebugTarget = viewModel::teleportToSelectedDebugTarget,
+                onTeleportToManualCoords = viewModel::teleportToManualChunk,
+                onReturnPreviousDebugPosition = viewModel::returnToPreviousDebugPosition,
+                onForceLevel1PowerState = viewModel::forceLevel1PowerState,
+                onRestockAllTraders = viewModel::restockAllTraders,
+                onTogglePerfMonitor = viewModel::togglePerfMonitor,
+                onExecuteTrade = viewModel::executeTrade,
+                onDismissTrade = viewModel::dismissTradeOverlay,
                 onClaimNpcSupplies = viewModel::claimNpcSupplies,
                 onDismissNpcDialog = viewModel::dismissNpcDialog,
                 onMouseCaptureRequest = onMouseCaptureRequest
@@ -428,6 +507,7 @@ private fun BackroomsAppRoot(
                 onAudioChanged = viewModel::updateAudioSettings,
                 onSensitivityChanged = viewModel::updateSensitivity,
                 onMicSettingsChanged = viewModel::updateMicSettings,
+                onGraphicsChanged = viewModel::updateGraphicsSettings,
                 onMicPermissionResult = viewModel::onMicPermissionResult,
                 onStartMicTest = viewModel::startMicTest,
                 onStopMicTest = viewModel::stopMicTest,

@@ -122,6 +122,10 @@ data class WorldProp(
     val dropId: String? = null,
     val vhsTapeId: Int = -1,
     var hitPoints: Int = 3,
+    var durabilityHp: Float = 100f,
+    val maxDurabilityHp: Float = 100f,
+    val isLevel2Hook: Boolean = false,
+    val l1RoomTag: String = "",
     val persistentPropId: String? = null,
     val rotYDeg: Float = 0f,
     val isDecoHitbox: Boolean = false,
@@ -134,10 +138,15 @@ data class WorldProp(
     val isNpc: Boolean = false,
     val npcId: String? = null
 ) {
+    val isDamagedBarricade: Boolean
+        get() = type == PropType.WOOD_BARRICADE && isPlayerStructure && durabilityHp < maxDurabilityHp - 0.5f
+
     val displayPrompt: String
         get() = when {
             isTransition -> "TOCA · $label"
-            isNpc -> "TOCA · Hablar ($label)"
+            isLevel2Hook -> "TOCA · $label"
+            isNpc -> "TOCA · Hablar con Comerciante"
+            isDamagedBarricade -> "TOCA · Reparar Barricada (${durabilityHp.toInt()}% · Madera+Cinta)"
             type == PropType.CORPSE_BACKPACK && isNpcExplorerCorpse -> "TOCA · Mochila de explorador"
             type == PropType.CORPSE_BACKPACK -> "TOCA · Saquear mochila"
             type == PropType.DROPPED_ITEM -> "TOCA · Recoger $label"
@@ -150,11 +159,11 @@ data class WorldProp(
             seatPosture != FurniturePosture.NONE && isAnomalousFurniture -> "$label (anómalo)"
             seatPosture == FurniturePosture.SITTING -> "TOCA · Sentarse ($label)"
             seatPosture == FurniturePosture.LYING -> "TOCA · Acostarse ($label)"
-            isContainer && isInspectedEmpty -> "Revisada (vacía)"
+            isContainer && isInspectedEmpty -> "Vacía"
             isHideSpot && isContainer && !isLooted -> "TOCA · Revisar / Esconderse"
             isContainer && !isLooted -> "TOCA · Abrir $label"
             isHideSpot -> "TOCA · Esconderse ($label)"
-            isContainer && isLooted -> "TOCA · Abrir $label (vacío)"
+            isContainer && isLooted -> "Vacía"
             else -> label
         }
 }

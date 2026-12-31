@@ -48,6 +48,9 @@ class ProceduralAudioEngine {
     var isWalking = false
 
     @Volatile
+    var isWalkingInPuddle = false
+
+    @Volatile
     var isPaused = true
 
     @Volatile
@@ -60,7 +63,7 @@ class ProceduralAudioEngine {
     var level1PowerOrdinal = 0 // 0=LIGHT_ON, 1=FLICKER, 2=BLACKOUT
 
     @Volatile
-    private var burstType = 0 // 1=pickup/dismantle, 2=craft, 3=damage, 4=noclip, 5=door, 6=ext, 7=can, 8=empty
+    private var burstType = 0 // 1=pickup/dismantle, 2=craft, 3=damage, 4=noclip, 5=door, 6=ext, 7=can, 8=empty, 9=puddleSplash, 10=powerDown, 11=powerUp, 12=trade, 13=doorBang
 
     @Volatile
     private var burstSamplesLeft = 0
@@ -138,6 +141,41 @@ class ProceduralAudioEngine {
     fun triggerEmptyContainerSound() {
         burstType = 8
         burstSamplesLeft = (sampleRate * 0.18f).toInt()
+    }
+
+    fun triggerPuddleSplash(intensity: Float = 0.7f) {
+        burstType = 9
+        burstSamplesLeft = (sampleRate * (0.22f + intensity.coerceIn(0f, 1f) * 0.16f)).toInt()
+    }
+
+    fun triggerPowerTransition(toOrdinal: Int) {
+        burstType = if (toOrdinal == 2) 10 else 11
+        burstSamplesLeft = (sampleRate * 0.65f).toInt()
+    }
+
+    fun triggerTradeSound() {
+        burstType = 12
+        burstSamplesLeft = (sampleRate * 0.28f).toInt()
+    }
+
+    fun triggerDoorBangSound() {
+        burstType = 13
+        burstSamplesLeft = (sampleRate * 0.32f).toInt()
+    }
+
+    fun triggerLevel1EntityCue(kindOrdinal: Int, isChaseOrStun: Boolean, pan: Float, gain: Float) {
+        // Reuse positional voice channel with distinct species-appropriate timbre
+        val len = (sampleRate * (if (isChaseOrStun) 0.95f else 1.35f)).toInt()
+        howlerVoicePan = pan.coerceIn(-1f, 1f)
+        howlerVoiceGain = gain.coerceIn(0.10f, 0.85f)
+        howlerVoiceTotalSamples = len
+        howlerVoiceType = when {
+            kindOrdinal == 2 && isChaseOrStun -> 3 // Hound aggressive lunge/yelp
+            kindOrdinal == 3 && isChaseOrStun -> 4 // Smiler hiss/repel
+            kindOrdinal == 1 && isChaseOrStun -> 3 // Skin-Stealer ambush screech
+            else -> 2                              // Subtle eerie echo/whisper
+        }
+        howlerVoiceSamplesLeft = len
     }
 
     // --- Positional Howler vocalizations ---
@@ -292,9 +330,35 @@ class ProceduralAudioEngine {
         var dripFreq = 980.0
         var buzzTimer = 0.0f
         var smoothedDuck = 1.0f
+        var trackPaused = false
 
         while (running) {
             val active = enabled && !isPaused
+            if (!active) {
+                if (!trackPaused) {
+                    try {
+                        track.pause()
+                        track.flush()
+                    } catch (_: Throwable) {
+                    }
+                    trackPaused = true
+                }
+                try {
+                    Thread.sleep(60L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                continue
+            }
+            if (trackPaused) {
+                try {
+                    track.play()
+                } catch (_: Throwable) {
+                    break
+                }
+                trackPaused = false
+            }
+
             val duckTarget = if (voiceDucking) 0.28f else 1.0f
             val baseVol = masterVolume.coerceIn(0f, 1f)
             val humFreq = baseHumFreq.toDouble()
@@ -309,11 +373,6 @@ class ProceduralAudioEngine {
             val eGainR = ((1f + ePan) * 0.5f).coerceIn(0.18f, 1.0f)
 
             for (i in 0 until chunkFrames) {
-                if (!active) {
-                    buffer[i * 2] = 0
-                    buffer[i * 2 + 1] = 0
-                    continue
-                }
 
                 val white = rng.nextFloat() * 2f - 1f
                 filteredNoise = filteredNoise * 0.72f + white * 0.28f
@@ -384,20 +443,25 @@ class ProceduralAudioEngine {
                     if (dronePhase2 > 2.0 * PI) dronePhase2 -= 2.0 * PI
                 }
 
-                // 4. Muffled player footsteps
+                // 4. Muffled player footsteps (wet concrete splash when stepping in Level 1 puddles)
                 var stepSample = 0.0f
+                val wetStep = isL1 && isWalkingInPuddle
                 if (isWalking) {
                     stepTimer++
                     if (stepTimer >= (sampleRate * 0.46f).toInt()) {
                         stepTimer = 0
-                        stepEnv = 0.42f
+                        stepEnv = if (wetStep) 0.54f else 0.42f
                     }
                 } else {
                     stepTimer = (sampleRate * 0.32f).toInt()
                 }
                 if (stepEnv > 0.001f) {
-                    stepSample = (filteredNoise * 0.7f + sin(phase1 * 0.9).toFloat() * 0.3f) * stepEnv
-                    stepEnv *= 0.9965f
+                    stepSample = if (wetStep) {
+                        (bandNoise * 0.85f + white * 0.25f + sin(phase2 * 2.2).toFloat() * 0.16f) * stepEnv
+                    } else {
+                        (filteredNoise * 0.7f + sin(phase1 * 0.9).toFloat() * 0.3f) * stepEnv
+                    }
+                    stepEnv *= if (wetStep) 0.9955f else 0.9965f
                 }
 
                 // 5. Center one-shot foley bursts + extinguisher hiss
@@ -415,6 +479,32 @@ class ProceduralAudioEngine {
                         8 -> {
                             val env = (burstSamplesLeft / (sampleRate * 0.18f)).coerceIn(0f, 1f)
                             (sin(burstSamplesLeft * 0.055).toFloat() * 0.24f + filteredNoise * 0.16f) * env * env
+                        }
+                        9 -> {
+                            // Water puddle splash
+                            val env = (burstSamplesLeft / (sampleRate * 0.34f)).coerceIn(0f, 1f)
+                            (bandNoise * 0.65f + white * 0.30f) * env
+                        }
+                        10 -> {
+                            // Blackout power-down heavy breaker clunk + falling ballast pitch
+                            val env = (burstSamplesLeft / (sampleRate * 0.65f)).coerceIn(0f, 1f)
+                            (sin(burstSamplesLeft * (0.018 + 0.032 * env)).toFloat() * 0.42f + filteredNoise * 0.24f) * env
+                        }
+                        11 -> {
+                            // Power restore / flicker ballast crackle
+                            val env = (burstSamplesLeft / (sampleRate * 0.65f)).coerceIn(0f, 1f)
+                            (sin(burstSamplesLeft * 0.045).toFloat() * 0.22f + bandNoise * 0.32f) * env
+                        }
+                        12 -> {
+                            // Barter exchange double tone
+                            val env = (burstSamplesLeft / (sampleRate * 0.28f)).coerceIn(0f, 1f)
+                            val freq = if (env > 0.5f) 0.16 else 0.21
+                            sin(burstSamplesLeft * freq).toFloat() * 0.22f * env
+                        }
+                        13 -> {
+                            // Heavy door bang / barricade thud
+                            val env = (burstSamplesLeft / (sampleRate * 0.32f)).coerceIn(0f, 1f)
+                            (sin(burstSamplesLeft * 0.025).toFloat() * 0.48f + filteredNoise * 0.36f) * env * env
                         }
                         else -> 0f
                     }

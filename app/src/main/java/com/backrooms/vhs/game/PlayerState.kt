@@ -222,7 +222,8 @@ class PlayerState {
         wantSprint: Boolean,
         creativeMode: Boolean,
         dt: Float,
-        colliders: List<AABB>
+        colliders: List<AABB>,
+        inPuddle: Boolean = false
     ): Float {
         if (isHiddenInLocker) {
             isMoving = false
@@ -272,13 +273,15 @@ class PlayerState {
             stamina = (stamina + dt * 16f).coerceAtMost(100f)
         }
 
-        val activeSpeed = when {
+        val baseSpeed = when {
             creativeMode && isSprinting -> 7.2f
             creativeMode -> 4.9f
             isCrouching -> CROUCH_SPEED
             isSprinting -> SPRINT_SPEED
             else -> WALK_SPEED
         }
+        val puddleSlow = if (inPuddle && !creativeMode && !isCrouching) LEVEL1_CONFIG.PUDDLE_WALK_SPEED_MULT else 1.0f
+        val activeSpeed = baseSpeed * puddleSlow
         moveSpeed = activeSpeed
         isMoving = true
 
@@ -306,11 +309,11 @@ class PlayerState {
             else -> 6.8f + mag * 2.5f
         }
 
-        // Return unified footstep noise radius emitted this tick (stealth 2.5 m, walk 8 m, sprint 18 m)
+        // Unified footstep noise radius (dry: 2.5/8/18 m; puddle: 3.5/13/24 m)
         return when {
-            isCrouching -> NoiseType.STEALTH.defaultRadius
-            isSprinting -> NoiseType.SPRINT.defaultRadius
-            else -> NoiseType.WALK.defaultRadius
+            isCrouching -> if (inPuddle) LEVEL1_CONFIG.STEALTH_PUDDLE_RADIUS else LEVEL1_CONFIG.STEALTH_DRY_RADIUS
+            isSprinting -> if (inPuddle) LEVEL1_CONFIG.SPRINT_PUDDLE_RADIUS else LEVEL1_CONFIG.SPRINT_DRY_RADIUS
+            else -> if (inPuddle) LEVEL1_CONFIG.WALK_PUDDLE_RADIUS else LEVEL1_CONFIG.WALK_DRY_RADIUS
         }
     }
 

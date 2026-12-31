@@ -54,7 +54,9 @@ object LootTable {
 
     /**
      * Deterministic container roll keyed by (worldSeed, levelId, floor, cx, cz, propIndex).
-     * Level 0 uses ~87% empty containers and orientation/survival-focused scarcity loot.
+     * - Level 0 uses ~87% empty containers and orientation/survival-focused scarcity loot.
+     * - Level 1 uses per-floor emptyChance (+1: 45%, 0: 40%, -1: 30%) and zone/room-specific loot tables
+     *   (PARKING, WAREHOUSE, CORRIDORS, SPLIT_3_ROOMS Office/Infirmary/Storage) with -1 high-tier bias.
      */
     fun rollContainer(
         worldSeed: Long,
@@ -63,9 +65,14 @@ object LootTable {
         cx: Int,
         cz: Int,
         propIndex: Int,
-        isDeskOrOffice: Boolean = false
+        isDeskOrOffice: Boolean = false,
+        level1Zone: com.backrooms.vhs.world.Level1Zone? = null,
+        roomTag: String = ""
     ): ContainerRollResult {
         val seedKey = containerSeedKey(worldSeed, level, floor, cx, cz, propIndex)
+        if (level == LevelType.LEVEL_1) {
+            return rollLevel1Container(seedKey, floor, level1Zone, roomTag, isDeskOrOffice)
+        }
         if (level != LevelType.LEVEL_0) {
             val base = roll(level, seedKey).toMutableList()
             if (isDeskOrOffice) {
@@ -122,6 +129,115 @@ object LootTable {
                 }
             }
         }
+    }
+
+    private val level1LoreNotes = arrayOf(
+        "Bitácora P0: «Cuando parpadeen los tubos, vuelve a tu lámpara estable. El apagón dura unos minutos.»",
+        "Nota de almacén: «Un tipo con brazalete amarillo y rojo hace trueques en una habitación cerrada.»",
+        "Aviso técnico: «El sótano -1 tiene pilas y químicos, pero los charcos delatan cada paso.»",
+        "Papel con cinta: «Al Hound lo ciega la linterna o una bengala. Al Smiler solo lo frena luz cálida.»",
+        "Garabato: «No dejes la puerta sin barricada si te sigue un Skin-Stealer; las fuerza en segundos.»"
+    )
+
+    private fun rollLevel1Container(
+        seedKey: Long,
+        floor: Int,
+        zone: com.backrooms.vhs.world.Level1Zone?,
+        roomTag: String,
+        isDeskOrOffice: Boolean
+    ): ContainerRollResult {
+        val rng = Random(seedKey)
+        val emptyChance = LEVEL1_CONFIG.forFloor(floor).emptyChance
+        if (rng.nextDouble() < emptyChance) {
+            return ContainerRollResult(entries = emptyList(), loreNote = null)
+        }
+
+        val rewards = ArrayList<LootEntry>(3)
+        val tag = roomTag.lowercase()
+        val isBasement = floor <= -1
+        val isMezzanine = floor >= 1
+
+        // Primary zone / room-specific concrete item roll
+        val p = rng.nextInt(100)
+        val primary = when {
+            tag == "infirmary" -> when {
+                p < 34 -> LootEntry(ItemType.BANDAGE, rng.nextInt(1, 3))
+                p < 62 -> LootEntry(ItemType.RAG_CLEAN, rng.nextInt(1, 3))
+                p < 82 -> LootEntry(ItemType.CHEM_TUBE, rng.nextInt(1, 3))
+                else -> LootEntry(ItemType.ALMOND_WATER, 1)
+            }
+            tag == "office" || isDeskOrOffice -> when {
+                p < 34 -> LootEntry(ItemType.PAPER_SHEET, rng.nextInt(1, 4))
+                p < 56 -> LootEntry(ItemType.OLD_CELL, rng.nextInt(1, 3))
+                p < 74 -> LootEntry(ItemType.BATTERY_CELL, 1)
+                p < 88 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
+                else -> LootEntry(ItemType.VHS_TAPE, 1)
+            }
+            zone == com.backrooms.vhs.world.Level1Zone.PARKING -> when {
+                p < 26 -> LootEntry(ItemType.SCRAP_METAL, rng.nextInt(2, 4))
+                p < 48 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
+                p < 66 -> LootEntry(ItemType.EMPTY_CAN, rng.nextInt(1, 3))
+                p < 80 -> LootEntry(ItemType.FLARE, 1)
+                p < 92 -> LootEntry(ItemType.WIRE_PART, rng.nextInt(1, 3))
+                else -> LootEntry(ItemType.CROWBAR, 1)
+            }
+            zone == com.backrooms.vhs.world.Level1Zone.WAREHOUSE || tag == "storage" -> when {
+                p < (if (isMezzanine) 34 else 24) -> LootEntry(ItemType.WOOD_PLANK, rng.nextInt(2, 4))
+                p < 54 -> LootEntry(ItemType.SCRAP_METAL, rng.nextInt(2, 4))
+                p < 72 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
+                p < 85 -> LootEntry(ItemType.WIRE_PART, rng.nextInt(1, 3))
+                p < 94 -> LootEntry(ItemType.ALMOND_WATER, 1)
+                else -> LootEntry(ItemType.CHALK_TAPE, rng.nextInt(1, 3))
+            }
+            zone == com.backrooms.vhs.world.Level1Zone.CORRIDORS -> when {
+                p < 28 -> LootEntry(ItemType.CHALK_TAPE, rng.nextInt(1, 3))
+                p < 50 -> LootEntry(ItemType.RAG_CLEAN, rng.nextInt(1, 3))
+                p < 68 -> LootEntry(ItemType.WIRE_PART, rng.nextInt(1, 3))
+                p < 82 -> LootEntry(ItemType.EMPTY_CAN, 1)
+                p < 93 -> LootEntry(ItemType.BATTERY_CELL, 1)
+                else -> LootEntry(ItemType.FLARE, 1)
+            }
+            else -> when {
+                p < 24 -> LootEntry(ItemType.WOOD_PLANK, rng.nextInt(1, 3))
+                p < 46 -> LootEntry(ItemType.SCRAP_METAL, rng.nextInt(1, 3))
+                p < 66 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
+                p < 82 -> LootEntry(ItemType.RAG_CLEAN, rng.nextInt(1, 3))
+                else -> LootEntry(ItemType.OLD_CELL, rng.nextInt(1, 2))
+            }
+        }
+        rewards.add(primary)
+
+        // Secondary / floor-scaled rare roll (Basement -1 strongly favors high-tier electronics, tools & VHS)
+        val b = rng.nextInt(100)
+        if (isBasement) {
+            when {
+                b < 18 -> rewards.add(LootEntry(ItemType.OLD_CELL, rng.nextInt(1, 3)))
+                b < 34 -> rewards.add(LootEntry(ItemType.WIRE_PART, rng.nextInt(1, 3)))
+                b < 48 -> rewards.add(LootEntry(ItemType.CHEM_TUBE, rng.nextInt(1, 3)))
+                b < 58 -> rewards.add(LootEntry(ItemType.FLASHLIGHT, 1, batteryPct = rng.nextInt(40, 95).toFloat()))
+                b < 67 -> rewards.add(LootEntry(ItemType.EXTINGUISHER, 1, batteryPct = 100f))
+                b < 75 -> rewards.add(LootEntry(ItemType.VHS_TAPE, 1))
+                b < 83 -> rewards.add(LootEntry(ItemType.FLARE, 1))
+                b < 89 -> rewards.add(LootEntry(ItemType.BATTERY_CELL, 1))
+            }
+        } else {
+            val bonusCutoff = if (isMezzanine) 54 else 64
+            if (b < bonusCutoff) {
+                when (rng.nextInt(8)) {
+                    0 -> rewards.add(LootEntry(ItemType.ALMOND_WATER, 1))
+                    1 -> rewards.add(LootEntry(ItemType.BATTERY_CELL, 1))
+                    2 -> rewards.add(LootEntry(ItemType.FLARE, 1))
+                    3 -> rewards.add(LootEntry(ItemType.BANDAGE, 1))
+                    4 -> rewards.add(LootEntry(ItemType.EMPTY_CAN, 1))
+                    5 -> rewards.add(LootEntry(ItemType.WOOD_PLANK, rng.nextInt(1, 3)))
+                    6 -> rewards.add(LootEntry(ItemType.EXTINGUISHER, 1, batteryPct = 100f))
+                    else -> rewards.add(LootEntry(ItemType.WALKIE_RADIO, 1))
+                }
+            }
+        }
+
+        val lore = if (rng.nextInt(100) < 6) level1LoreNotes[rng.nextInt(level1LoreNotes.size)] else null
+        return ContainerRollResult(entries = rewards, loreNote = lore)
     }
 
     /**

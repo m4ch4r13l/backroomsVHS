@@ -26,7 +26,8 @@ enum class Level1FloorProfile(
     val parkingChance: Float,
     val corridorCutoff: Float,
     val warehouseCutoff: Float,
-    val settlementProb: Float
+    val settlementProb: Float,
+    val emptyChance: Double
 ) {
     BASEMENT(
         floor = -1,
@@ -35,7 +36,7 @@ enum class Level1FloorProfile(
         fogR = 0.048f,
         fogG = 0.068f,
         fogB = 0.092f,
-        fogDensity = 0.070f, // hides chunk edge seamlessly before ~28-34m
+        fogDensity = 0.070f,
         ambientR = 0.068f,
         ambientG = 0.080f,
         ambientB = 0.098f,
@@ -46,7 +47,8 @@ enum class Level1FloorProfile(
         parkingChance = 0.42f,
         corridorCutoff = 0.36f,
         warehouseCutoff = 0.62f,
-        settlementProb = 0.025f
+        settlementProb = 0.020f,
+        emptyChance = 0.30
     ),
     MAIN(
         floor = 0,
@@ -55,7 +57,7 @@ enum class Level1FloorProfile(
         fogR = 0.088f,
         fogG = 0.114f,
         fogB = 0.144f,
-        fogDensity = 0.056f, // classic Level 1 concrete mist hiding chunk borders
+        fogDensity = 0.056f,
         ambientR = 0.092f,
         ambientG = 0.104f,
         ambientB = 0.120f,
@@ -66,7 +68,8 @@ enum class Level1FloorProfile(
         parkingChance = 0.34f,
         corridorCutoff = 0.42f,
         warehouseCutoff = 0.62f,
-        settlementProb = 0.050f
+        settlementProb = 0.045f,
+        emptyChance = 0.40
     ),
     MEZZANINE(
         floor = 1,
@@ -75,7 +78,7 @@ enum class Level1FloorProfile(
         fogR = 0.116f,
         fogG = 0.144f,
         fogB = 0.178f,
-        fogDensity = 0.048f, // lighter industrial mist still hiding chunk borders
+        fogDensity = 0.048f,
         ambientR = 0.112f,
         ambientG = 0.124f,
         ambientB = 0.142f,
@@ -86,7 +89,8 @@ enum class Level1FloorProfile(
         parkingChance = 0.22f,
         corridorCutoff = 0.30f,
         warehouseCutoff = 0.58f,
-        settlementProb = 0.070f
+        settlementProb = 0.065f,
+        emptyChance = 0.45
     );
 
     companion object {
@@ -349,7 +353,12 @@ enum class Level1DecoKind {
     STAIRCASE,
     CEILING_BEAM,
     CEILING_PIPE,
-    BOLLARD
+    BOLLARD,
+    TRADER_TARP,
+    TRADER_SIGN,
+    TRADER_BACKPACK,
+    TRADER_BARRICADE,
+    LEVEL2_HATCH
 }
 
 data class Level1DecoItem(
@@ -362,6 +371,14 @@ data class Level1DecoItem(
     val sy: Float = 1f,
     val sz: Float = 1f,
     val isUpStair: Boolean = true
+)
+
+data class PuddleRipple(
+    val x: Float,
+    val z: Float,
+    var ageSec: Float = 0f,
+    val maxAgeSec: Float = 0.78f,
+    val maxRadius: Float = 0.82f
 )
 
 /**

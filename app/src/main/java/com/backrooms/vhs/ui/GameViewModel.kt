@@ -1,6 +1,9 @@
 package com.backrooms.vhs.ui
 
 import android.app.Application
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.backrooms.vhs.game.BuildModeManager
@@ -8,11 +11,13 @@ import com.backrooms.vhs.game.CraftingRecipe
 import com.backrooms.vhs.game.EntityAI
 import com.backrooms.vhs.game.ExitHint
 import com.backrooms.vhs.game.GamePreferencesRepository
+import com.backrooms.vhs.game.GraphicsSettings
 import com.backrooms.vhs.game.InventorySlot
 import com.backrooms.vhs.game.InventoryState
 import com.backrooms.vhs.game.ItemStack
 import com.backrooms.vhs.game.ItemType
 import com.backrooms.vhs.game.LootTable
+import com.backrooms.vhs.game.PerfMetricsSnapshot
 import com.backrooms.vhs.game.PlayerSaveSnapshot
 import com.backrooms.vhs.game.PlayerState
 import com.backrooms.vhs.game.ProceduralAudioEngine
@@ -144,17 +149,22 @@ data class GameUiState(
     val isCloudOnlineMode: Boolean = false,
     val cloudBackendLabel: String = "Sesión local",
     val npcDialog: NpcDialogState? = null,
+    val tradeUi: TradeUiState? = null,
+    val debugPanel: DebugPanelState = DebugPanelState(),
     val noteComposerOpen: Boolean = false,
     val noteComposerDraft: String = "",
     val activeReadingNote: com.backrooms.vhs.game.WorldNote? = null,
     val updateState: AppUpdateState = AppUpdateState(),
-    val activeSettingsTab: SettingsTab = SettingsTab.AUDIO
+    val activeSettingsTab: SettingsTab = SettingsTab.AUDIO,
+    val perfMonitorEnabled: Boolean = false,
+    val perfMetrics: PerfMetricsSnapshot = PerfMetricsSnapshot()
 )
 
 enum class SettingsTab(val label: String) {
     AUDIO("AUDIO"),
     VOICE("VOZ"),
     CONTROLS("CONTROLES"),
+    GRAPHICS("GRÁFICOS"),
     ACCOUNT("CUENTA / APP")
 }
 
@@ -480,6 +490,106 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 }
             }
 
+            override fun onServerPowerCycle(
+                state: com.backrooms.vhs.world.Level1PowerState,
+                cycleId: Int,
+                remainingSec: Float
+            ) {
+                renderer.applyServerPowerCycle(state, cycleId, remainingSec)
+            }
+
+            override fun onServerLevel1Entities(
+                entities: List<com.backrooms.vhs.game.Level1EntityManager.ServerL1EntitySnap>
+            ) {
+                renderer.applyServerLevel1Entities(entities)
+            }
+
+            override fun onServerLevel1Hit(
+                targetUserId: String,
+                kind: com.backrooms.vhs.world.Level1EntityKind,
+                damage: Float,
+                sanityDrain: Float,
+                x: Float,
+                z: Float
+            ) {
+                if (chunkManager.currentLevel == LevelType.LEVEL_1 && targetUserId == cloudOnlineSession.localUserId) {
+                    renderer.triggerServerLevel1Hit(kind, damage, sanityDrain, x, z)
+                }
+            }
+
+            override fun onServerTradeResult(
+                outpostKey: String,
+                offerId: String,
+                ok: Boolean,
+                message: String,
+                remainingStock: Int,
+                cycleId: Int,
+                stockJson: org.json.JSONObject?
+            ) {
+                com.backrooms.vhs.game.TradeSystem.applyServerStock(outpostKey, cycleId, stockJson)
+                if (ok) {
+                    val res = com.backrooms.vhs.game.TradeSystem.applyAuthoritativeServerTradeSuccess(
+                        outpostId = outpostKey,
+                        offerId = offerId,
+                        remainingStock = remainingStock,
+                        inventory = _uiState.value.inventory
+                    )
+                    if (res.ok && res.updatedInventory != null) {
+                        val nextInv = res.updatedInventory
+                        _uiState.update { st ->
+                            st.copy(
+                                inventory = nextInv,
+                                hasUnsavedChanges = true,
+                                tradeUi = st.tradeUi?.takeIf { it.outpostKey == outpostKey }?.copy(
+                                    stockByOfferId = com.backrooms.vhs.game.TradeSystem.getStockSnapshot(outpostKey),
+                                    playerItemCounts = com.backrooms.vhs.game.TradeSystem.playerCountsMap(nextInv),
+                                    statusMessage = res.message
+                                )
+                            )
+                        }
+                        syncLocalHeldItem()
+                        audioEngine.triggerTradeSound()
+                        showToast(res.message)
+                    } else {
+                        showToast(res.message)
+                    }
+                } else {
+                    _uiState.update { st ->
+                        st.copy(
+                            tradeUi = st.tradeUi?.takeIf { it.outpostKey == outpostKey }?.copy(
+                                stockByOfferId = com.backrooms.vhs.game.TradeSystem.getStockSnapshot(outpostKey),
+                                statusMessage = message.ifBlank { "Trueque rechazado" }
+                            )
+                        )
+                    }
+                    showToast(message.ifBlank { "Trueque rechazado" })
+                }
+            }
+
+            override fun onServerTradeStockSync(
+                outpostKey: String,
+                cycleId: Int,
+                stockJson: org.json.JSONObject?
+            ) {
+                com.backrooms.vhs.game.TradeSystem.applyServerStock(outpostKey, cycleId, stockJson)
+                _uiState.update { st ->
+                    st.copy(
+                        tradeUi = st.tradeUi?.takeIf { it.outpostKey == outpostKey }?.copy(
+                            stockByOfferId = com.backrooms.vhs.game.TradeSystem.getStockSnapshot(outpostKey)
+                        )
+                    )
+                }
+            }
+
+            override fun onServerBarricadeState(
+                structureId: String,
+                hp: Float,
+                maxHp: Float,
+                destroyed: Boolean
+            ) {
+                chunkManager.applyRemoteBarricadeState(structureId, hp, maxHp, destroyed)
+            }
+
             override fun onNavGridUploadNeeded(level: LevelType) {
                 if (chunkManager.currentLevel == level) {
                     uploadCloudNavGridsAround(playerState.x, playerState.z, force = false)
@@ -610,6 +720,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 audioEngine.enabled = saved.audioEnabled
                 audioEngine.masterVolume = saved.audioVolume
                 multiplayer.applyMicSettings(saved)
+                renderer.applyGraphicsSettings(saved.graphics, notifyScaleChange = false)
                 _uiState.update { state ->
                     val seedText = if (state.mode == GameScreenMode.TITLE) saved.seed.toString() else state.seedInput
                     state.copy(settings = saved, seedInput = seedText)
@@ -958,6 +1069,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             )
         }
         audioEngine.triggerCraftSound()
+        if (chunkManager.currentLevel == LevelType.LEVEL_1) {
+            val discoveredStairs = chunkManager.revealCrtMapArea(playerState.x, playerState.z, 3)
+            refreshMapSnapshot(LevelType.LEVEL_1)
+            val stairMsg = if (discoveredStairs.isNotEmpty()) {
+                "${discoveredStairs.size} escalera(s) reveladas"
+            } else {
+                "3–4 chunks revelados"
+            }
+            showToast("Cinta CRT analizada · $stairMsg")
+        }
     }
 
     fun openSettings(initialTab: SettingsTab = SettingsTab.AUDIO) {
@@ -1796,6 +1917,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         viewModelScope.launch { prefsRepo.updateAudio(enabled, volume) }
     }
 
+    fun updateGraphicsSettings(graphics: GraphicsSettings) {
+        renderer.applyGraphicsSettings(graphics, notifyScaleChange = true)
+        _uiState.update { it.copy(settings = it.settings.copy(graphics = graphics)) }
+        viewModelScope.launch { prefsRepo.updateGraphics(graphics) }
+    }
+
     fun updateSensitivity(value: Float) {
         viewModelScope.launch { prefsRepo.updateSensitivity(value) }
     }
@@ -2058,9 +2185,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             chunkManager.requestChunksAround(sx, sz)
 
             renderer.isCreativeMode = false
+            renderer.perfMonitorEnabled = false
             renderer.isTitleMode = false
             renderer.isPaused = false
             renderer.isGameOver = false
+            _uiState.update { it.copy(perfMonitorEnabled = false) }
             audioEngine.isPaused = false
             cloudInventoryVersion = cloudState.inventoryVersion
             val cx = kotlin.math.floor(playerState.x / Chunk.CHUNK_WORLD_SIZE).toInt()
@@ -2275,6 +2404,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         audioEngine.start()
         val mode = _uiState.value.mode
         audioEngine.isPaused = (mode == GameScreenMode.INVENTORY || mode == GameScreenMode.CRAFTING || mode == GameScreenMode.STORAGE || mode == GameScreenMode.PAUSED || mode == GameScreenMode.CRT)
+        multiplayer.onAppForegrounded()
     }
 
     fun onHostPause() {
@@ -2283,6 +2413,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         renderer.moveInputY = 0f
         renderer.isHoldingDismantle = false
         renderer.isHoldingSprint = false
+        multiplayer.onAppBackgrounded()
+    }
+
+    fun onHostStop() {
+        audioEngine.isPaused = true
+        renderer.moveInputX = 0f
+        renderer.moveInputY = 0f
+        renderer.isHoldingDismantle = false
+        renderer.isHoldingSprint = false
+        multiplayer.onAppBackgrounded()
     }
 
     override fun onCleared() {
@@ -2291,6 +2431,53 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         disconnectCloudOnlineSession()
         audioEngine.stop()
         chunkManager.shutdown()
+    }
+
+    // --- Performance Monitor & Battery Telemetry ---
+
+    fun togglePerfMonitor() {
+        if (!isLocalDebugAllowed()) {
+            renderer.perfMonitorEnabled = false
+            _uiState.update { it.copy(perfMonitorEnabled = false) }
+            return
+        }
+        val next = !_uiState.value.perfMonitorEnabled
+        renderer.perfMonitorEnabled = next
+        _uiState.update {
+            it.copy(
+                perfMonitorEnabled = next,
+                perfMetrics = if (next) it.perfMetrics else PerfMetricsSnapshot()
+            )
+        }
+        showToast(if (next) "Monitor de rendimiento ACTIVADO" else "Monitor de rendimiento OCULTO")
+    }
+
+    private fun readBatteryTemperatureC(): Float {
+        return try {
+            val intent = getApplication<Application>().registerReceiver(
+                null,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+            )
+            val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+                ?: return -1f
+            if (tenths == Int.MIN_VALUE || tenths <= 0) -1f else tenths / 10f
+        } catch (_: Throwable) {
+            -1f
+        }
+    }
+
+    override fun onPerfMetrics(metrics: PerfMetricsSnapshot) {
+        val state = _uiState.value
+        if (!state.perfMonitorEnabled || state.isCloudOnlineMode) return
+        val tempC = readBatteryTemperatureC()
+        _uiState.update { cur ->
+            if (!cur.perfMonitorEnabled || cur.isCloudOnlineMode) cur
+            else cur.copy(perfMetrics = metrics.copy(batteryTempC = tempC))
+        }
+    }
+
+    override fun onFboScaleApplied(scale: Float) {
+        showToast("Resolución interna: ${String.format(java.util.Locale.US, "%.2f", scale)}×")
     }
 
     // --- GameRenderCallbacks (invoked from GL thread) ---
@@ -2309,13 +2496,24 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
         _uiState.update { state ->
             if (state.mode == GameScreenMode.PLAYING || state.mode == GameScreenMode.TITLE) {
+                val updatedDebug = if (state.debugPanel.isOpen && !state.isCloudOnlineMode && snapshot.creativeMode) {
+                    state.debugPanel.copy(
+                        entities = renderer.getDebugEntitiesSnapshot(),
+                        canReturnToPrevious = renderer.canReturnToPreviousPosition()
+                    )
+                } else if (state.isCloudOnlineMode && state.debugPanel.isOpen) {
+                    state.debugPanel.copy(isOpen = false)
+                } else {
+                    state.debugPanel
+                }
                 state.copy(
                     hud = snapshot,
                     visitedCells = visited ?: state.visitedCells,
                     mapMarkers = markers ?: state.mapMarkers,
                     mapStickers = stickers ?: state.mapStickers,
                     mapStrokes = strokes ?: state.mapStrokes,
-                    canUndoMapAnnotation = canUndo ?: state.canUndoMapAnnotation
+                    canUndoMapAnnotation = canUndo ?: state.canUndoMapAnnotation,
+                    debugPanel = updatedDebug
                 )
             } else {
                 state
@@ -2358,6 +2556,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 mapManager.setWorldContainerSlots(level, cid, it)
             }
         } else {
+            val chunk = chunkManager.getChunkAtWorld(prop.aabb.centerX, prop.aabb.centerZ)
             val rollResult = LootTable.rollContainer(
                 worldSeed = chunkManager.currentSeed,
                 level = level,
@@ -2365,9 +2564,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 cx = prop.containerCx,
                 cz = prop.containerCz,
                 propIndex = prop.containerPropIndex,
-                isDeskOrOffice = (prop.type == PropType.OFFICE_DESK || prop.type == PropType.FILING_CABINET)
+                isDeskOrOffice = (prop.type == PropType.OFFICE_DESK || prop.type == PropType.FILING_CABINET),
+                level1Zone = chunk?.level1Zone,
+                roomTag = prop.l1RoomTag
             )
-            if (level == LevelType.LEVEL_0 && rollResult.entries.isEmpty()) {
+            if ((level == LevelType.LEVEL_0 || level == LevelType.LEVEL_1) && rollResult.entries.isEmpty()) {
                 // Fast diegetic empty-container feedback: NO blank modal!
                 audioEngine.triggerEmptyContainerSound()
                 chunkManager.markContainerInspectedEmptyById(level, cid)
@@ -2763,15 +2964,38 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             "No detecto escaleras activas cerca de este piso."
         }
 
-        val dialogue = when {
-            npc.role.contains("Comerciante", ignoreCase = true) ->
-                "Mantente cerca de las balizas cálidas. Si se corta la luz, no mires a los Smilers."
-            else ->
-                "Este refugio es estable por ahora. Te marco la salida vertical más cercana si necesitas moverte."
+        val isTrader = npc.role.contains("Comerciante", ignoreCase = true) ||
+            npc.id.contains("trader", ignoreCase = true)
+        if (isTrader) {
+            val outpostKey = npc.id
+            val dialogue = "Puesto seguro. Aquí no entra el apagón. Cambia chatarra, cables o cintas por suministros."
+            val isOnline = _uiState.value.isCloudOnlineMode
+            _uiState.update { st ->
+                st.copy(
+                    npcDialog = null,
+                    tradeUi = TradeUiState(
+                        outpostKey = outpostKey,
+                        traderName = npc.role,
+                        dialogue = dialogue,
+                        stairHint = stairHint,
+                        stockByOfferId = com.backrooms.vhs.game.TradeSystem.getStockSnapshot(outpostKey),
+                        playerItemCounts = com.backrooms.vhs.game.TradeSystem.playerCountsMap(st.inventory),
+                        statusMessage = "",
+                        isOnline = isOnline
+                    )
+                )
+            }
+            if (isOnline) {
+                cloudOnlineSession.sendTradeStockQuery(outpostKey)
+            }
+            return
         }
+
+        val dialogue = "Este refugio es estable por ahora. Te marco la salida vertical más cercana si necesitas moverte."
 
         _uiState.update {
             it.copy(
+                tradeUi = null,
                 npcDialog = NpcDialogState(
                     npcId = npc.id,
                     role = npc.role,
@@ -2781,6 +3005,75 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     cooldownText = if (canClaim) "" else "ESPERA ${remainingSec}s"
                 )
             )
+        }
+    }
+
+    fun executeTrade(offer: com.backrooms.vhs.game.TradeOffer) {
+        val state = _uiState.value
+        val activeTrade = state.tradeUi ?: return
+        if (state.isCloudOnlineMode) {
+            if (!com.backrooms.vhs.game.TradeSystem.canAfford(state.inventory, offer)) {
+                _uiState.update { st ->
+                    st.copy(tradeUi = st.tradeUi?.copy(statusMessage = "Materiales insuficientes"))
+                }
+                return
+            }
+            _uiState.update { st ->
+                st.copy(tradeUi = st.tradeUi?.copy(statusMessage = "Validando trueque en servidor..."))
+            }
+            cloudOnlineSession.sendTradeRequest(activeTrade.outpostKey, offer.id)
+            return
+        }
+        val result = com.backrooms.vhs.game.TradeSystem.executeLocalTrade(
+            outpostId = activeTrade.outpostKey,
+            offerId = offer.id,
+            inventory = state.inventory
+        )
+        if (result.ok && result.updatedInventory != null) {
+            val nextInv = result.updatedInventory
+            _uiState.update { st ->
+                st.copy(
+                    inventory = nextInv,
+                    hasUnsavedChanges = true,
+                    tradeUi = st.tradeUi?.copy(
+                        stockByOfferId = com.backrooms.vhs.game.TradeSystem.getStockSnapshot(activeTrade.outpostKey),
+                        playerItemCounts = com.backrooms.vhs.game.TradeSystem.playerCountsMap(nextInv),
+                        statusMessage = result.message
+                    )
+                )
+            }
+            syncLocalHeldItem()
+            audioEngine.triggerTradeSound()
+            showToast(result.message)
+        } else {
+            _uiState.update { st ->
+                st.copy(tradeUi = st.tradeUi?.copy(statusMessage = result.message))
+            }
+        }
+    }
+
+    fun dismissTradeOverlay() {
+        _uiState.update { it.copy(tradeUi = null) }
+    }
+
+    override fun onBarricadeRepairRequested(prop: WorldProp): Boolean {
+        if (renderer.isCreativeMode) return true
+        val inv = _uiState.value.inventory
+        if (inv.itemCount(ItemType.WOOD_PLANK) < 1 || inv.itemCount(ItemType.DUCT_TAPE) < 1) {
+            showToast("Necesitas 1× Tabla de madera + 1× Cinta americana")
+            return false
+        }
+        val nextInv = inv
+            .consumeItem(ItemType.WOOD_PLANK, 1)
+            .consumeItem(ItemType.DUCT_TAPE, 1)
+        _uiState.update { it.copy(inventory = nextInv, hasUnsavedChanges = true) }
+        syncLocalHeldItem()
+        return true
+    }
+
+    override fun onBarricadeStateSync(structureId: String, hp: Float, maxHp: Float, destroyed: Boolean) {
+        if (_uiState.value.isCloudOnlineMode) {
+            cloudOnlineSession.sendBarricadeState(structureId, hp, maxHp, destroyed)
         }
     }
 
@@ -2811,17 +3104,277 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     }
 
     fun switchLevelFloor(level: LevelType, floor: Int) {
-        _uiState.update { it.copy(npcDialog = null) }
+        if (_uiState.value.isCloudOnlineMode) return
+        _uiState.update { it.copy(npcDialog = null, tradeUi = null) }
         renderer.requestSwitchLevelFloor = Pair(level, floor)
     }
 
     fun teleportToNearestStair() {
-        _uiState.update { it.copy(npcDialog = null) }
+        if (_uiState.value.isCloudOnlineMode) return
+        _uiState.update { it.copy(npcDialog = null, tradeUi = null) }
         renderer.requestTeleportToNearestStair = true
     }
 
     fun cycleLevel1PowerState() {
+        if (_uiState.value.isCloudOnlineMode) return
         renderer.requestCyclePowerState = true
+    }
+
+    // --- In-Game Debug Side Panel (strictly disabled in global Online) ---
+
+    private fun isLocalDebugAllowed(): Boolean = !_uiState.value.isCloudOnlineMode && renderer.isCreativeMode
+
+    fun toggleDebugPanel() {
+        if (!isLocalDebugAllowed()) {
+            _uiState.update { it.copy(debugPanel = it.debugPanel.copy(isOpen = false)) }
+            return
+        }
+        _uiState.update { st ->
+            val nextOpen = !st.debugPanel.isOpen
+            st.copy(
+                debugPanel = st.debugPanel.copy(
+                    isOpen = nextOpen,
+                    entities = if (nextOpen) renderer.getDebugEntitiesSnapshot() else st.debugPanel.entities,
+                    canReturnToPrevious = renderer.canReturnToPreviousPosition()
+                )
+            )
+        }
+    }
+
+    fun spawnDebugLevel1Entity(kind: com.backrooms.vhs.world.Level1EntityKind) {
+        if (!isLocalDebugAllowed()) return
+        renderer.enqueueGlAction {
+            if (chunkManager.currentLevel != LevelType.LEVEL_1) {
+                chunkManager.setLevelAndFloor(LevelType.LEVEL_1, 0, null)
+                audioEngine.baseHumFreq = LevelType.LEVEL_1.baseHumFreq
+                onLevelChanged(LevelType.LEVEL_1)
+            }
+            val fwdX = kotlin.math.sin(playerState.yawRad)
+            val fwdZ = -kotlin.math.cos(playerState.yawRad)
+            val tx = playerState.x + fwdX * 7.0f
+            val tz = playerState.z + fwdZ * 7.0f
+            val (sx, sz) = chunkManager.findSafePositionNear(tx, tz, 0.55f, 1.9f)
+            val facePlayerYaw = kotlin.math.atan2(playerState.x - sx, -(playerState.z - sz))
+            renderer.level1Entities.spawnDebugEntity(
+                kind = kind,
+                floor = chunkManager.currentFloor,
+                x = sx,
+                z = sz,
+                facingYawRad = facePlayerYaw
+            )
+            val snap = renderer.getDebugEntitiesSnapshot()
+            _uiState.update { it.copy(debugPanel = it.debugPanel.copy(entities = snap, statusNote = "${kind.displayName} invocado")) }
+            showToast("Debug: ${kind.displayName} invocado")
+        }
+    }
+
+    fun spawnDebugOutpost() {
+        if (!isLocalDebugAllowed()) return
+        renderer.enqueueGlAction {
+            if (chunkManager.currentLevel != LevelType.LEVEL_1) {
+                chunkManager.setLevelAndFloor(LevelType.LEVEL_1, 0, null)
+                audioEngine.baseHumFreq = LevelType.LEVEL_1.baseHumFreq
+                onLevelChanged(LevelType.LEVEL_1)
+            }
+            val npc = chunkManager.spawnDebugTraderOutpostNear(playerState.x, playerState.z, playerState.yawRad)
+            val msg = if (npc != null) "Puesto Comerciante invocado frente a ti" else "No se pudo colocar puesto aquí"
+            _uiState.update { it.copy(debugPanel = it.debugPanel.copy(statusNote = msg)) }
+            showToast(msg)
+        }
+    }
+
+    fun toggleDebugFreezeAi() {
+        if (!isLocalDebugAllowed()) return
+        val next = !_uiState.value.debugPanel.freezeAi
+        renderer.level1Entities.freezeAi = next
+        _uiState.update { it.copy(debugPanel = it.debugPanel.copy(freezeAi = next, statusNote = if (next) "IA congelada" else "IA activa")) }
+    }
+
+    fun toggleDebugGhostImmortal() {
+        if (!isLocalDebugAllowed()) return
+        val next = !_uiState.value.debugPanel.ghostImmortal
+        renderer.level1Entities.ghostImmortal = next
+        _uiState.update { it.copy(debugPanel = it.debugPanel.copy(ghostImmortal = next, statusNote = if (next) "Modo Fantasma ON" else "Modo Fantasma OFF")) }
+    }
+
+    fun bringDebugEntity(entityId: String) {
+        if (!isLocalDebugAllowed()) return
+        renderer.enqueueGlAction {
+            val fwdX = kotlin.math.sin(playerState.yawRad)
+            val fwdZ = -kotlin.math.cos(playerState.yawRad)
+            val (sx, sz) = chunkManager.findSafePositionNear(playerState.x + fwdX * 6.0f, playerState.z + fwdZ * 6.0f, 0.55f, 1.9f)
+            val yaw = kotlin.math.atan2(playerState.x - sx, -(playerState.z - sz))
+            if (howlerAI.active && howlerAI.id == entityId) {
+                howlerAI.x = sx; howlerAI.z = sz; howlerAI.yawRad = yaw
+            } else {
+                renderer.level1Entities.bringEntityHere(entityId, sx, sz, chunkManager.currentFloor, yaw)
+            }
+            val snap = renderer.getDebugEntitiesSnapshot()
+            _uiState.update { it.copy(debugPanel = it.debugPanel.copy(entities = snap, statusNote = "Entidad traída frente a ti")) }
+        }
+    }
+
+    fun forceDebugEntityState(entityId: String, stateCmd: String) {
+        if (!isLocalDebugAllowed()) return
+        renderer.enqueueGlAction {
+            if (howlerAI.active && howlerAI.id == entityId) {
+                when (stateCmd.uppercase()) {
+                    "PATROL", "IDLE" -> howlerAI.state = com.backrooms.vhs.game.HowlerState.PATROL
+                    "INVESTIGATE" -> howlerAI.state = com.backrooms.vhs.game.HowlerState.INVESTIGATE_NOISE
+                    "CHASE" -> howlerAI.state = com.backrooms.vhs.game.HowlerState.CHASE
+                    "BLINDED" -> howlerAI.applyExtinguisherBlind(com.backrooms.vhs.game.HOWLER_CONFIG.BLIND_DURATION_SEC)
+                }
+            } else {
+                renderer.level1Entities.forceEntityState(entityId, stateCmd)
+            }
+            val snap = renderer.getDebugEntitiesSnapshot()
+            _uiState.update { it.copy(debugPanel = it.debugPanel.copy(entities = snap, statusNote = "Estado → $stateCmd")) }
+        }
+    }
+
+    fun removeDebugEntity(entityId: String) {
+        if (!isLocalDebugAllowed()) return
+        renderer.enqueueGlAction {
+            if (howlerAI.active && howlerAI.id == entityId) {
+                howlerAI.resetAll()
+            } else {
+                renderer.level1Entities.removeEntity(entityId)
+            }
+            val snap = renderer.getDebugEntitiesSnapshot()
+            _uiState.update { it.copy(debugPanel = it.debugPanel.copy(entities = snap, statusNote = "Entidad eliminada")) }
+        }
+    }
+
+    fun clearDebugEntities() {
+        if (!isLocalDebugAllowed()) return
+        renderer.enqueueGlAction {
+            if (howlerAI.isDebugSpawned) howlerAI.resetAll()
+            val removed = renderer.level1Entities.clearDebugEntities()
+            val snap = renderer.getDebugEntitiesSnapshot()
+            _uiState.update { it.copy(debugPanel = it.debugPanel.copy(entities = snap, statusNote = "$removed entidad(es) debug limpiadas")) }
+        }
+    }
+
+    fun selectDebugTeleportGroup(group: com.backrooms.vhs.world.TeleportGroup) {
+        if (!isLocalDebugAllowed()) return
+        val firstCat = com.backrooms.vhs.world.TeleportCategory.entries.first { it.group == group }
+        _uiState.update {
+            it.copy(
+                debugPanel = it.debugPanel.copy(
+                    selectedTeleportGroup = group,
+                    selectedTeleportCategory = firstCat
+                )
+            )
+        }
+        selectDebugTeleportCategory(firstCat)
+    }
+
+    fun selectDebugTeleportCategory(category: com.backrooms.vhs.world.TeleportCategory) {
+        if (!isLocalDebugAllowed()) return
+        _uiState.update {
+            it.copy(
+                debugPanel = it.debugPanel.copy(
+                    selectedTeleportGroup = category.group,
+                    selectedTeleportCategory = category,
+                    searchingTeleport = true,
+                    teleportResults = emptyList(),
+                    selectedResultIndex = 0,
+                    statusNote = "Buscando ${category.label}..."
+                )
+            )
+        }
+        viewModelScope.launch {
+            val found = com.backrooms.vhs.world.DebugTeleportFinder.findTargets(
+                category = category,
+                currentLevel = chunkManager.currentLevel,
+                currentFloor = chunkManager.currentFloor,
+                playerX = playerState.x,
+                playerZ = playerState.z,
+                chunkManager = chunkManager,
+                mapManager = mapManager
+            )
+            _uiState.update { st ->
+                if (st.debugPanel.selectedTeleportCategory != category) {
+                    st
+                } else {
+                    st.copy(
+                        debugPanel = st.debugPanel.copy(
+                            searchingTeleport = false,
+                            teleportResults = found,
+                            selectedResultIndex = 0,
+                            statusNote = if (found.isEmpty()) "Sin resultados cercanos para ${category.label}" else "${found.size} destino(s) encontrado(s)"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun stepDebugTeleportResult(delta: Int) {
+        if (!isLocalDebugAllowed()) return
+        _uiState.update { st ->
+            val list = st.debugPanel.teleportResults
+            if (list.isEmpty()) return@update st
+            val nextIdx = (st.debugPanel.selectedResultIndex + delta).mod(list.size)
+            st.copy(debugPanel = st.debugPanel.copy(selectedResultIndex = nextIdx))
+        }
+    }
+
+    fun teleportToSelectedDebugTarget() {
+        if (!isLocalDebugAllowed()) return
+        val panel = _uiState.value.debugPanel
+        val target = panel.teleportResults.getOrNull(panel.selectedResultIndex) ?: return
+        _uiState.update { it.copy(npcDialog = null, tradeUi = null) }
+        renderer.teleportToDebugTarget(target) { msg ->
+            _uiState.update {
+                it.copy(
+                    debugPanel = it.debugPanel.copy(
+                        canReturnToPrevious = renderer.canReturnToPreviousPosition(),
+                        statusNote = msg
+                    )
+                )
+            }
+        }
+    }
+
+    fun teleportToManualChunk(floor: Int, cx: Int, cz: Int) {
+        if (!isLocalDebugAllowed()) return
+        _uiState.update { it.copy(npcDialog = null, tradeUi = null) }
+        renderer.teleportToManualChunk(floor, cx, cz)
+        _uiState.update { it.copy(debugPanel = it.debugPanel.copy(canReturnToPrevious = true)) }
+    }
+
+    fun returnToPreviousDebugPosition() {
+        if (!isLocalDebugAllowed()) return
+        renderer.returnToPreviousDebugPosition()
+        _uiState.update { it.copy(debugPanel = it.debugPanel.copy(canReturnToPrevious = renderer.canReturnToPreviousPosition())) }
+    }
+
+    fun forceLevel1PowerState(state: com.backrooms.vhs.world.Level1PowerState) {
+        if (!isLocalDebugAllowed()) return
+        renderer.enqueueGlAction {
+            val prev = chunkManager.powerState
+            chunkManager.setPowerState(state, playerState.x, playerState.z)
+            audioEngine.triggerPowerTransition(state.ordinal)
+            if (prev == com.backrooms.vhs.world.Level1PowerState.BLACKOUT && state == com.backrooms.vhs.world.Level1PowerState.LIGHT_ON) {
+                com.backrooms.vhs.game.TradeSystem.forceRestockAll()
+            }
+            showToast("Energía Nivel 1 → ${state.label}")
+        }
+    }
+
+    fun restockAllTraders() {
+        if (!isLocalDebugAllowed()) return
+        com.backrooms.vhs.game.TradeSystem.forceRestockAll()
+        _uiState.update { st ->
+            st.copy(
+                tradeUi = st.tradeUi?.let { t ->
+                    t.copy(stockByOfferId = com.backrooms.vhs.game.TradeSystem.getStockSnapshot(t.outpostKey))
+                },
+                debugPanel = st.debugPanel.copy(statusNote = "Comerciantes reabastecidos")
+            )
+        }
+        showToast("Stock de todos los comerciantes reabastecido")
     }
 
     override fun onToast(message: String) {

@@ -310,6 +310,11 @@ internal object Level1MeshBuilder {
                         buildOpenShaftStaircase(bufs, d.x, d.z, d.rotY, d.isUpStair, hole)
                     }
                 }
+                Level1DecoKind.TRADER_TARP -> buildTraderTarp(bufs, d.x, d.y, d.z, d.sx, d.sz)
+                Level1DecoKind.TRADER_SIGN -> buildTraderSign(bufs, d.x, d.y, d.z, d.rotY)
+                Level1DecoKind.TRADER_BACKPACK -> buildTraderBackpack(bufs, d.x, d.z, d.rotY)
+                Level1DecoKind.TRADER_BARRICADE -> buildTraderBarricade(bufs, d.x, d.z, d.rotY)
+                Level1DecoKind.LEVEL2_HATCH -> buildLevel2ServiceHatch(bufs, d.x, d.z, d.rotY)
             }
         }
 
@@ -788,5 +793,98 @@ internal object Level1MeshBuilder {
             riserBuf.boxRot(bp.first, 0.06f, bp.second, 0.26f, 0.12f, 0.26f, 0f, 0.86f)
             stripeBuf.boxRot(bp.first, 0.48f, bp.second, 0.16f, 0.72f, 0.16f, 0f, 0.98f)
         }
+    }
+
+    /** Overhead suspended plastic/canvas tarp canopy anchored by 4 steel poles over the trader outpost. */
+    private fun buildTraderTarp(bufs: EnumMap<MaterialId, VBuf>, cx: Float, y: Float, cz: Float, sx: Float, sz: Float) {
+        fun buf(mat: MaterialId) = bufs.getOrPut(mat) { VBuf(256) }
+        val tarp = buf(MaterialId.CRATE_BLUE)
+        val steel = buf(MaterialId.METAL)
+        val stripe = buf(MaterialId.PARK_STRIPE)
+        // Overhead tarp sheet with slight pitched center ridge
+        tarp.boxRot(cx, y, cz, sx, 0.04f, sz, 0f, 0.88f)
+        tarp.boxRot(cx, y + 0.06f, cz, sx * 0.65f, 0.04f, sz * 0.50f, 0f, 0.94f)
+        // Corner support poles
+        val hx = sx * 0.46f; val hz = sz * 0.46f
+        for (ox in listOf(-hx, hx)) {
+            for (oz in listOf(-hz, hz)) {
+                steel.boxRot(cx + ox, y * 0.5f, cz + oz, 0.06f, y, 0.06f, 0f, 0.82f)
+            }
+        }
+        // Hanging amber duct-tape pennants along front lip
+        for (i in -2..2) {
+            stripe.boxRot(cx + i * 0.85f, y - 0.12f, cz - hz, 0.22f, 0.18f, 0.03f, 0f, 0.98f)
+        }
+    }
+
+    /** Hand-painted wooden outpost sign ("TRUEQUE - SEGURO") with orange marker beacon above the counter. */
+    private fun buildTraderSign(bufs: EnumMap<MaterialId, VBuf>, wx: Float, y: Float, wz: Float, rotY: Float) {
+        fun buf(mat: MaterialId) = bufs.getOrPut(mat) { VBuf(256) }
+        val wood = buf(MaterialId.BARRICADE_WOOD)
+        val yellow = buf(MaterialId.PARK_STRIPE)
+        val glow = buf(MaterialId.BEACON_GLOW)
+        val steel = buf(MaterialId.METAL)
+        // Signboard backing & safety trim
+        wood.boxRot(wx, y, wz, 1.95f, 0.44f, 0.06f, rotY, 0.94f)
+        yellow.boxRot(wx, y + 0.19f, wz - 0.035f, 1.84f, 0.05f, 0.02f, rotY, 1.0f)
+        yellow.boxRot(wx, y - 0.19f, wz - 0.035f, 1.84f, 0.05f, 0.02f, rotY, 1.0f)
+        // Symbolic bar lettering + double trade chevrons
+        yellow.boxRot(wx - 0.55f, y, wz - 0.038f, 0.52f, 0.11f, 0.02f, rotY, 1.0f)
+        yellow.boxRot(wx + 0.42f, y, wz - 0.038f, 0.62f, 0.11f, 0.02f, rotY, 1.0f)
+        // Hanging steel chains & small orange beacon lamp above sign
+        steel.boxRot(wx - 0.80f, y + 0.36f, wz, 0.03f, 0.32f, 0.03f, rotY, 0.85f)
+        steel.boxRot(wx + 0.80f, y + 0.36f, wz, 0.03f, 0.32f, 0.03f, rotY, 0.85f)
+        glow.boxRot(wx, y + 0.30f, wz - 0.06f, 0.18f, 0.14f, 0.14f, rotY, 1.0f)
+    }
+
+    /** Cutout timber airlock barricade framing the front of the trade counter. */
+    private fun buildTraderBarricade(bufs: EnumMap<MaterialId, VBuf>, wx: Float, wz: Float, rotY: Float) {
+        fun buf(mat: MaterialId) = bufs.getOrPut(mat) { VBuf(256) }
+        val wood = buf(MaterialId.BARRICADE_WOOD)
+        val steel = buf(MaterialId.METAL)
+        val stripe = buf(MaterialId.PARK_STRIPE)
+        // Left & right flank barricade walls leaving a trade window above the table
+        for (side in listOf(-1.38f, 1.38f)) {
+            wood.boxRot(wx + side, 0.92f, wz, 0.72f, 1.84f, 0.14f, rotY, 0.88f)
+            steel.boxRot(wx + side, 0.92f, wz, 0.76f, 0.08f, 0.18f, rotY, 0.85f)
+        }
+        // Lower front kickboard below trade window
+        wood.boxRot(wx, 0.42f, wz, 2.04f, 0.84f, 0.12f, rotY, 0.90f)
+        stripe.boxRot(wx, 0.80f, wz - 0.07f, 1.98f, 0.06f, 0.02f, rotY, 1.0f)
+        // Upper lintel beam framing the trade window
+        wood.boxRot(wx, 1.72f, wz, 3.48f, 0.14f, 0.16f, rotY, 0.88f)
+    }
+
+    /** Heavy expedition canvas backpack with bedroll & side pouches resting behind the trader. */
+    private fun buildTraderBackpack(bufs: EnumMap<MaterialId, VBuf>, wx: Float, wz: Float, rotY: Float) {
+        fun buf(mat: MaterialId) = bufs.getOrPut(mat) { VBuf(192) }
+        val canvas = buf(MaterialId.NPC_SUIT)
+        val dark = buf(MaterialId.HAZMAT_DARK)
+        val red = buf(MaterialId.TOOLBOX_RED)
+        canvas.boxRot(wx, 0.34f, wz, 0.48f, 0.64f, 0.32f, rotY, 0.90f)
+        dark.boxRot(wx, 0.68f, wz, 0.50f, 0.14f, 0.24f, rotY, 0.88f) // rolled tarp on top
+        dark.boxRot(wx, 0.34f, wz + 0.17f, 0.32f, 0.26f, 0.08f, rotY, 0.86f) // front pocket
+        red.boxRot(wx + 0.26f, 0.28f, wz, 0.10f, 0.24f, 0.18f, rotY, 0.92f) // red pouch/medkit
+    }
+
+    /** Industrial sealed service hatch & hazard bulkhead for future Level 2 transition hook. */
+    private fun buildLevel2ServiceHatch(bufs: EnumMap<MaterialId, VBuf>, wx: Float, wz: Float, rotY: Float) {
+        fun buf(mat: MaterialId) = bufs.getOrPut(mat) { VBuf(384) }
+        val steel = buf(MaterialId.METAL)
+        val dark = buf(MaterialId.HAZMAT_DARK)
+        val rust = buf(MaterialId.PIPE_RUST)
+        val stripe = buf(MaterialId.PARK_STRIPE)
+        val glow = buf(MaterialId.BEACON_GLOW)
+        // Heavy bulkhead frame
+        dark.boxRot(wx, 1.15f, wz, 2.35f, 2.30f, 0.36f, rotY, 0.84f)
+        steel.boxRot(wx, 1.12f, wz + 0.06f, 1.82f, 2.02f, 0.28f, rotY, 0.90f)
+        // Locking valve wheel + crowbar seam
+        rust.boxRot(wx + 0.28f, 1.12f, wz + 0.24f, 0.42f, 0.42f, 0.08f, rotY, 0.92f)
+        // Industrial hazard stripes along lintel & sides
+        stripe.boxRot(wx, 2.24f, wz + 0.20f, 2.30f, 0.16f, 0.04f, rotY, 1.0f)
+        stripe.boxRot(wx - 1.06f, 1.12f, wz + 0.20f, 0.14f, 2.00f, 0.04f, rotY, 0.96f)
+        stripe.boxRot(wx + 1.06f, 1.12f, wz + 0.20f, 0.14f, 2.00f, 0.04f, rotY, 0.96f)
+        // Amber status beacon above hatch
+        glow.boxRot(wx, 2.46f, wz + 0.22f, 0.24f, 0.16f, 0.16f, rotY, 1.0f)
     }
 }

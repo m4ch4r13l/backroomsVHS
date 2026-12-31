@@ -35,55 +35,65 @@ void main() {
 """
 
     const val SCENE_FRAGMENT = """#version 300 es
-precision highp float;
+precision mediump float;
 
-const int MAX_LIGHTS = 16;
+const int MAX_LIGHTS = 8;
 
-in vec3 vWorldPos;
-in vec3 vNormal;
-in vec2 vUv;
-in float vAo;
+in highp vec3 vWorldPos;
+in mediump vec3 vNormal;
+in mediump vec2 vUv;
+in mediump float vAo;
 
 uniform sampler2D uTex;
-uniform vec3 uCamPos;
-uniform vec3 uFlashDir;
-uniform float uFlashOn;
-uniform float uFlashBattery;
-uniform vec3 uFogColor;
-uniform float uFogDensity;
-uniform vec3 uAmbientColor;
+uniform highp vec3 uCamPos;
+uniform mediump vec3 uFlashDir;
+uniform mediump float uFlashOn;
+uniform mediump float uFlashBattery;
+uniform mediump vec3 uFogColor;
+uniform mediump float uFogDensity;
+uniform mediump vec3 uAmbientColor;
 uniform highp float uTime;
 uniform int uIsEmissive;
 uniform highp int uIsGlitch;
 uniform int uLightCount;
-uniform vec4 uLightPosRadius[MAX_LIGHTS];
-uniform vec4 uLightColorIntensity[MAX_LIGHTS];
+uniform highp vec4 uLightPosRadius[MAX_LIGHTS];
+uniform mediump vec4 uLightColorIntensity[MAX_LIGHTS];
 
 out vec4 fragColor;
 
 vec3 safeNormalize(vec3 v, vec3 fallbackDir) {
     float lenSq = dot(v, v);
-    if (lenSq <= 0.000001) {
+    if (lenSq <= 0.00001) {
         return fallbackDir;
     }
-    return v / max(sqrt(max(lenSq, 0.0001)), 0.0001);
+    return v * inversesqrt(max(lenSq, 0.00001));
 }
 
 void main() {
-    vec2 uv = vUv;
-    vec3 texColor = max(texture(uTex, uv).rgb, vec3(0.0));
-    vec3 toFrag = vWorldPos - uCamPos;
-    float viewDistSq = max(dot(toFrag, toFrag), 0.0);
-    float viewDist = sqrt(max(viewDistSq, 0.0001));
-    vec3 viewDir = toFrag / max(viewDist, 0.0001);
+    highp vec3 toFrag = vWorldPos - uCamPos;
+    highp float viewDistSq = max(dot(toFrag, toFrag), 0.0);
+    highp float viewDist = sqrt(max(viewDistSq, 0.0001));
+
+    // Compute atmospheric fog first so fragments fully swallowed by fog skip lighting entirely
+    float fogArg = clamp(float(viewDist) * max(uFogDensity, 0.0), 0.0001, 16.0);
+    float fogExp = clamp(pow(fogArg, 1.55), 0.0, 16.0);
+    float fogAmount = clamp(1.0 - exp(-fogExp), 0.0, 1.0);
+    vec3 safeFog = clamp(uFogColor, 0.0, 1.0);
+
+    if (fogAmount >= 0.985 && uIsEmissive == 0) {
+        fragColor = vec4(safeFog, 1.0);
+        return;
+    }
+
+    vec3 texColor = max(texture(uTex, vUv).rgb, vec3(0.0));
+    vec3 viewDir = vec3(toFrag / max(viewDist, 0.0001));
     float safeAo = clamp(vAo, 0.0, 1.0);
 
     vec3 color;
     if (uIsEmissive == 1) {
         color = texColor * 1.38;
     } else if (uIsGlitch == 1) {
-        // Subtle dark damp anomaly wall with faint red fissure flicker (no rainbow glitch)
-        float flicker = 0.72 + 0.28 * sin(uTime * 5.2 + sin(uTime * 13.7));
+        float flicker = 0.72 + 0.28 * sin(float(uTime) * 5.2 + sin(float(uTime) * 13.7));
         float crackGlow = smoothstep(0.08, 0.0, texColor.g - texColor.r * 0.25);
         color = texColor * 0.78 + vec3(0.40, 0.05, 0.04) * (crackGlow * flicker * 0.55);
     } else {
@@ -92,25 +102,26 @@ void main() {
         // Very low global ambient so DARK zones & lamp-less areas stay genuinely dark
         vec3 totalLight = max(uAmbientColor, vec3(0.0)) * safeAo;
 
-        // Broad fluorescent Point Lights with indirect bounce wrap (adds zero light where no lamps exist)
+        // Capped dynamic Point Lights (4 / 6 / 8 nearest sorted on CPU)
         for (int i = 0; i < MAX_LIGHTS; i++) {
             if (i >= uLightCount) break;
-            vec4 pr = uLightPosRadius[i];
+            highp vec4 pr = uLightPosRadius[i];
             vec4 ci = uLightColorIntensity[i];
             float intensity = max(ci.w, 0.0);
-            float radius = max(pr.w, 0.001);
+            highp float radius = max(pr.w, 0.001);
             if (intensity <= 0.01) continue;
 
-            vec3 lVec = pr.xyz - vWorldPos;
-            float dSq = max(dot(lVec, lVec), 0.0);
+            highp vec3 lVec = pr.xyz - vWorldPos;
+            highp float dSq = max(dot(lVec, lVec), 0.0);
             if (dSq > radius * radius) continue;
 
-            float d = sqrt(max(dSq, 0.0001));
-            vec3 lDir = lVec / max(d, 0.0001);
+            highp float d = sqrt(max(dSq, 0.0001));
+            vec3 lDir = vec3(lVec / max(d, 0.0001));
             float nDotL = max(dot(n, lDir), 0.0);
             float bounceWrap = nDotL * 0.72 + 0.28;
-            float atten = 1.0 / max(1.0 + 0.08 * d + 0.024 * d * d, 0.0001);
-            float nd = clamp(d / radius, 0.0, 1.0);
+            float df = float(d);
+            float atten = 1.0 / max(1.0 + 0.08 * df + 0.024 * df * df, 0.0001);
+            float nd = clamp(float(d / radius), 0.0, 1.0);
             float smoothCutoff = clamp(1.0 - nd * nd, 0.0, 1.0);
             smoothCutoff *= smoothCutoff;
             totalLight += max(ci.rgb, vec3(0.0)) * (intensity * bounceWrap * atten * smoothCutoff * mix(0.72, 1.0, safeAo));
@@ -121,24 +132,21 @@ void main() {
             vec3 flashDir = safeNormalize(uFlashDir, vec3(0.0, 0.0, -1.0));
             float spotCos = dot(viewDir, flashDir);
             float cone = smoothstep(0.74, 0.94, spotCos);
-            float atten = 1.0 / max(1.0 + viewDist * 0.12 + viewDist * viewDist * 0.042, 0.0001);
-            float nDotL = max(dot(n, -viewDir), 0.20);
-            float batFactor = mix(0.32, 1.0, clamp(uFlashBattery / 25.0, 0.0, 1.0));
-            totalLight += vec3(0.98, 0.96, 0.90) * (cone * atten * nDotL * 2.05 * batFactor);
+            if (cone > 0.001) {
+                float vd = float(viewDist);
+                float atten = 1.0 / max(1.0 + vd * 0.12 + vd * vd * 0.042, 0.0001);
+                float nDotL = max(dot(n, -viewDir), 0.20);
+                float batFactor = mix(0.32, 1.0, clamp(uFlashBattery / 25.0, 0.0, 1.0));
+                totalLight += vec3(0.98, 0.96, 0.90) * (cone * atten * nDotL * 2.05 * batFactor);
+            }
         }
 
         color = texColor * totalLight;
-        // Soft highlight compression so overlapping fluorescent lamps stay rich and textured
         vec3 denom = max(vec3(1.0) + max(color - vec3(0.84), vec3(0.0)) * 0.58, vec3(0.0001));
         color = color / denom;
     }
 
-    // Smooth atmospheric fog fading distant corridors naturally
-    float fogArg = clamp(viewDist * max(uFogDensity, 0.0), 0.0001, 16.0);
-    float fogExp = clamp(pow(fogArg, 1.55), 0.0, 16.0);
-    float fogAmount = clamp(1.0 - exp(-fogExp), 0.0, 1.0);
-    color = mix(color, clamp(uFogColor, 0.0, 1.0), fogAmount);
-
+    color = mix(color, safeFog, fogAmount);
     fragColor = vec4(clamp(color, 0.0, 4.0), 1.0);
 }
 """
@@ -165,7 +173,7 @@ void main() {
 """
 
     const val FLARE_FRAGMENT = """#version 300 es
-precision highp float;
+precision mediump float;
 in vec2 vUv;
 uniform sampler2D uFlareTex;
 uniform vec4 uFlareColorAlpha;
@@ -187,7 +195,7 @@ void main() {
 """
 
     const val LINE_FRAGMENT = """#version 300 es
-precision highp float;
+precision mediump float;
 uniform vec4 uColor;
 out vec4 fragColor;
 void main() {
@@ -206,9 +214,9 @@ void main() {
 """
 
     const val VHS_FRAGMENT = """#version 300 es
-precision highp float;
+precision mediump float;
 
-in vec2 vUv;
+in highp vec2 vUv;
 uniform sampler2D uSceneTex;
 uniform highp float uTime;
 uniform float uDistortion;      // 0..1 driven by ANOMALY zone / entity dread (0 in calm zones)
@@ -219,27 +227,54 @@ uniform float uVignette;        // ~0.14 calm, ~0.24 liminal, up to ~0.46 danger
 uniform float uDamageFlash;
 uniform float uTransitionNoise;
 uniform vec2 uTexelSize;
+uniform int uVhsLite;           // 1 = single-tap Lite VHS, 0 = full VHS pass
 
 out vec4 fragColor;
 
-float rand(vec2 co) {
-    vec2 wrapped = mod(co, 1024.0);
+float rand(highp vec2 co) {
+    highp vec2 wrapped = mod(co, 1024.0);
     return fract(sin(dot(wrapped, vec2(12.9898, 78.233))) * 43758.5453);
 }
 
 void main() {
-    vec2 baseUv = clamp(vUv, 0.001, 0.999);
-    vec2 cc = baseUv - 0.5;
+    highp vec2 baseUv = clamp(vUv, 0.001, 0.999);
+    vec2 cc = vec2(baseUv) - 0.5;
     float distSq = max(dot(cc, cc), 0.0);
     float distLen = sqrt(max(distSq, 0.0001));
     float safeDistortion = clamp(uDistortion, 0.0, 1.0);
-    vec2 uv = 0.5 + cc * (1.0 + distSq * (0.032 + safeDistortion * 0.036));
+
+    // Lite single-pass VHS: 1 texture read total, cheap grain + vignette + damage/transition
+    if (uVhsLite == 1) {
+        highp vec2 uv = baseUv;
+        if (safeDistortion > 0.08) {
+            float jitter = (rand(vec2(floor(uv.y * 64.0), floor(uTime * 14.0))) - 0.5);
+            uv.x = clamp(uv.x + jitter * (safeDistortion * 0.012), 0.001, 0.999);
+        }
+        vec3 color = max(texture(uSceneTex, uv).rgb, vec3(0.0));
+        float grain = (rand(baseUv * 320.0 + uTime * 11.3) - 0.5);
+        color += vec3(grain * clamp(uGrain, 0.0, 0.22));
+        float vig = smoothstep(0.96, 0.24, distLen);
+        color *= mix(1.0 - clamp(uVignette, 0.0, 0.56), 1.0, vig);
+        float safeDamage = clamp(uDamageFlash, 0.0, 1.0);
+        if (safeDamage > 0.01) {
+            color = mix(color, vec3(0.75, 0.06, 0.05), safeDamage * 0.55);
+        }
+        float safeNoise = clamp(uTransitionNoise, 0.0, 1.0);
+        if (safeNoise > 0.01) {
+            float snow = rand(baseUv * 220.0 + uTime * 53.1);
+            color = mix(color, vec3(snow * 0.82), safeNoise);
+        }
+        fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+        return;
+    }
+
+    highp vec2 uv = 0.5 + cc * (1.0 + distSq * (0.032 + safeDistortion * 0.036));
     uv = clamp(uv, 0.001, 0.999);
 
     // Tracking band & horizontal VHS slices strictly gated by uDistortion (zero in calm rooms)
     float band = 0.0;
     if (safeDistortion > 0.015) {
-        band = smoothstep(0.90, 0.99, sin(uv.y * 8.0 - uTime * 2.1));
+        band = smoothstep(0.90, 0.99, sin(float(uv.y) * 8.0 - float(uTime) * 2.1));
         float jitter = (rand(vec2(floor(uv.y * 92.0), floor(uTime * 18.0))) - 0.5);
         float sliceCut = step(0.965 - safeDistortion * 0.05, rand(vec2(floor(uv.y * 28.0), floor(uTime * 14.0))));
         float horizOffset = jitter * (safeDistortion * 0.014)
@@ -252,9 +287,9 @@ void main() {
     float chroma = clamp(uChroma * (0.55 + distSq * 2.2), 0.0, 0.0046);
     vec2 dir = cc / max(distLen, 0.0001);
     vec3 color;
-    if (chroma > 0.00005) {
-        vec2 uvR = clamp(uv + dir * chroma, 0.001, 0.999);
-        vec2 uvB = clamp(uv - dir * chroma, 0.001, 0.999);
+    if (chroma > 0.0002) {
+        highp vec2 uvR = clamp(uv + dir * chroma, 0.001, 0.999);
+        highp vec2 uvB = clamp(uv - dir * chroma, 0.001, 0.999);
         color = vec3(
             texture(uSceneTex, uvR).r,
             texture(uSceneTex, uv).g,
@@ -274,7 +309,7 @@ void main() {
     color += (s0 + s1 + s2 + s3) * 0.14;
 
     // Subtle dynamic scanlines
-    float scanWave = 0.5 + 0.5 * sin(baseUv.y * 270.0 * 3.14159);
+    float scanWave = 0.5 + 0.5 * sin(float(baseUv.y) * 270.0 * 3.14159);
     color *= (1.0 - clamp(uScanline, 0.0, 0.25) * scanWave);
 
     // Subtle analog grain

@@ -304,6 +304,14 @@ class MultiplayerSessionManager(
 
     fun getMicInputLevel(): Float = voiceManager.lastInputLevel
 
+    fun onAppBackgrounded() {
+        voiceManager.pauseCaptureForBackground()
+    }
+
+    fun onAppForegrounded() {
+        voiceManager.resumeCaptureFromBackground(_uiState.value.hasMicPermission)
+    }
+
     // --- Room Lifecycle ---
 
     fun startHostRoom(

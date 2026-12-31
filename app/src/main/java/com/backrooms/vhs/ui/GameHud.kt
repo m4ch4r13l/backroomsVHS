@@ -330,6 +330,26 @@ fun ActiveGameHud(
     onCyclePowerState: () -> Unit = {},
     onDebugRemotePlayerChanged: (Boolean) -> Unit = {},
     onToggleDebugHowler: () -> Unit = {},
+    onToggleDebugPanel: () -> Unit = {},
+    onSpawnDebugLevel1Entity: (com.backrooms.vhs.world.Level1EntityKind) -> Unit = {},
+    onSpawnDebugOutpost: () -> Unit = {},
+    onToggleDebugFreezeAi: () -> Unit = {},
+    onToggleDebugGhostImmortal: () -> Unit = {},
+    onBringDebugEntity: (String) -> Unit = {},
+    onForceDebugEntityState: (String, String) -> Unit = { _, _ -> },
+    onRemoveDebugEntity: (String) -> Unit = {},
+    onClearDebugEntities: () -> Unit = {},
+    onSelectDebugTeleportGroup: (com.backrooms.vhs.world.TeleportGroup) -> Unit = {},
+    onSelectDebugTeleportCategory: (com.backrooms.vhs.world.TeleportCategory) -> Unit = {},
+    onStepDebugTeleportResult: (Int) -> Unit = {},
+    onTeleportToSelectedDebugTarget: () -> Unit = {},
+    onTeleportToManualCoords: (Int, Int, Int) -> Unit = { _, _, _ -> },
+    onReturnPreviousDebugPosition: () -> Unit = {},
+    onForceLevel1PowerState: (com.backrooms.vhs.world.Level1PowerState) -> Unit = {},
+    onRestockAllTraders: () -> Unit = {},
+    onTogglePerfMonitor: () -> Unit = {},
+    onExecuteTrade: (com.backrooms.vhs.game.TradeOffer) -> Unit = {},
+    onDismissTrade: () -> Unit = {},
     onClaimNpcSupplies: () -> Unit = {},
     onDismissNpcDialog: () -> Unit = {},
     onMouseCaptureRequest: () -> Unit = {}
@@ -780,16 +800,27 @@ fun ActiveGameHud(
                     }
                 }
 
-                MiniMapRadar(
-                    visitedCells = uiState.visitedCells,
-                    markers = uiState.mapMarkers,
-                    stickers = uiState.mapStickers,
-                    strokes = uiState.mapStrokes,
-                    playerX = hud.playerX,
-                    playerZ = hud.playerZ,
-                    playerYawRad = hud.playerYawRad,
-                    onExpand = onOpenMap
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    if (uiState.perfMonitorEnabled && !uiState.isCloudOnlineMode) {
+                        PerfMonitorChip(
+                            metrics = uiState.perfMetrics,
+                            fpsCap = uiState.settings.graphics.fpsCap.fps
+                        )
+                    }
+                    MiniMapRadar(
+                        visitedCells = uiState.visitedCells,
+                        markers = uiState.mapMarkers,
+                        stickers = uiState.mapStickers,
+                        strokes = uiState.mapStrokes,
+                        playerX = hud.playerX,
+                        playerZ = hud.playerZ,
+                        playerYawRad = hud.playerYawRad,
+                        onExpand = onOpenMap
+                    )
+                }
             }
 
             // Center minimal crosshair + floating context prompt (tap-right-to-interact)
@@ -905,19 +936,43 @@ fun ActiveGameHud(
                 )
             }
 
-            // Collapsible Creative Mode dev panel (Level 0 / Level 1 floors, nearest stair, blackout cycle, 3P debug player)
-            if (hud.creativeMode) {
-                CreativeDebugPanel(
+            // 3-tab Side Debug Drawer (Entidades / Teletransporte / Mundo) — strictly hidden in global Online
+            if (hud.creativeMode && !uiState.isCloudOnlineMode) {
+                DebugSidePanel(
                     hud = hud,
+                    state = uiState.debugPanel,
                     debugRemotePlayer = uiState.debugRemotePlayer,
+                    onToggleOpen = onToggleDebugPanel,
+                    onSpawnHowler = onToggleDebugHowler,
+                    onSpawnLevel1Entity = onSpawnDebugLevel1Entity,
+                    onSpawnDebugOutpost = onSpawnDebugOutpost,
+                    onToggleFreezeAi = onToggleDebugFreezeAi,
+                    onToggleGhostImmortal = onToggleDebugGhostImmortal,
+                    onBringEntity = onBringDebugEntity,
+                    onForceEntityState = onForceDebugEntityState,
+                    onRemoveEntity = onRemoveDebugEntity,
+                    onClearDebugEntities = onClearDebugEntities,
+                    onSelectTeleportGroup = onSelectDebugTeleportGroup,
+                    onSelectTeleportCategory = onSelectDebugTeleportCategory,
+                    onStepTeleportResult = onStepDebugTeleportResult,
+                    onTeleportToSelected = onTeleportToSelectedDebugTarget,
+                    onTeleportToManualCoords = onTeleportToManualCoords,
+                    onReturnPreviousPosition = onReturnPreviousDebugPosition,
                     onSwitchLevelFloor = onSwitchLevelFloor,
-                    onTeleportToNearestStair = onTeleportToNearestStair,
-                    onCyclePowerState = onCyclePowerState,
+                    onForcePowerState = onForceLevel1PowerState,
+                    onRestockTraders = onRestockAllTraders,
                     onDebugRemotePlayerChanged = onDebugRemotePlayerChanged,
-                    onToggleDebugHowler = onToggleDebugHowler,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = if (build.active || uiState.toastMessage != null) 44.dp else 4.dp)
+                    perfMonitorEnabled = uiState.perfMonitorEnabled,
+                    onTogglePerfMonitor = onTogglePerfMonitor,
+                    modifier = if (uiState.debugPanel.isOpen) {
+                        Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(vertical = 8.dp)
+                    } else {
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = if (build.active || uiState.toastMessage != null) 44.dp else 4.dp)
+                    }
                 )
             }
 
@@ -1251,6 +1306,16 @@ fun ActiveGameHud(
             }
         }
 
+        // Level 1 Trader Outpost 2-panel barter overlay
+        val activeTradeUi = uiState.tradeUi
+        if (activeTradeUi != null) {
+            TradeOverlay(
+                state = activeTradeUi,
+                onExecuteTrade = onExecuteTrade,
+                onClose = onDismissTrade
+            )
+        }
+
         // Settlement merchant/guide NPC dialog card
         val activeNpcDialog = uiState.npcDialog
         if (activeNpcDialog != null) {
@@ -1552,6 +1617,81 @@ private fun CamcorderBrackets() {
         // Bottom-right
         drawLine(c, Offset(size.width, size.height), Offset(size.width - len, size.height), stroke)
         drawLine(c, Offset(size.width, size.height), Offset(size.width, size.height - len), stroke)
+    }
+}
+
+@Composable
+private fun PerfMonitorChip(
+    metrics: com.backrooms.vhs.game.PerfMetricsSnapshot,
+    fpsCap: Int,
+    modifier: Modifier = Modifier
+) {
+    val tempC = metrics.batteryTempC
+    val hasTemp = tempC >= 0f
+    val isCriticalTemp = hasTemp && tempC >= 44.0f
+    val isWarnTemp = hasTemp && tempC >= 41.0f && !isCriticalTemp
+
+    val borderCol = when {
+        isCriticalTemp -> BackroomsUiTheme.AccentRed
+        isWarnTemp -> BackroomsUiTheme.AccentAmber
+        else -> BackroomsUiTheme.BorderBright.copy(alpha = 0.65f)
+    }
+    val tempCol = when {
+        isCriticalTemp -> BackroomsUiTheme.AccentRed
+        isWarnTemp -> BackroomsUiTheme.AccentAmber
+        hasTemp -> BackroomsUiTheme.AccentMint
+        else -> BackroomsUiTheme.TextMuted
+    }
+    val tempLabel = when {
+        !hasTemp -> "BAT N/D"
+        isCriticalTemp || isWarnTemp -> "⚠ %.1f°C".format(Locale.US, tempC)
+        else -> "%.1f°C".format(Locale.US, tempC)
+    }
+    val fpsCapTag = if (fpsCap > 0) "/$fpsCap" else ""
+
+    Column(
+        modifier = modifier
+            .background(BackroomsUiTheme.PanelSolid.copy(alpha = 0.80f), BackroomsUiTheme.SlotShape)
+            .border(if (isCriticalTemp || isWarnTemp) 1.5.dp else 1.dp, borderCol, BackroomsUiTheme.SlotShape)
+            .padding(horizontal = 7.dp, vertical = 4.dp)
+            .testTag("hud_perf_monitor_chip"),
+        verticalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        Text(
+            text = "FPS ${metrics.fps}$fpsCapTag · ${"%.1f".format(Locale.US, metrics.frameMs)}ms",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+            color = BackroomsUiTheme.AccentMustard,
+            maxLines = 1
+        )
+        Text(
+            text = "ESC ${"%.2f".format(Locale.US, metrics.renderScale)}× · LUZ ${metrics.activeLights}/${metrics.maxLights}",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+            color = BackroomsUiTheme.TextPrimary,
+            maxLines = 1
+        )
+        Text(
+            text = "CHK ${metrics.loadedChunks} · PTL ${if (metrics.portalPreviewActive) "ON" else "OFF"}",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+            color = if (metrics.portalPreviewActive) BackroomsUiTheme.AccentMint else BackroomsUiTheme.TextMuted,
+            maxLines = 1
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "DC ${metrics.drawCalls}",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                color = BackroomsUiTheme.TextMuted,
+                maxLines = 1
+            )
+            Text(
+                text = tempLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                color = tempCol,
+                maxLines = 1
+            )
+        }
     }
 }
 

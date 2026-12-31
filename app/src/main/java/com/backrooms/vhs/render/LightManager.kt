@@ -7,37 +7,105 @@ import com.backrooms.vhs.world.Level1PowerState
 import com.backrooms.vhs.world.LevelType
 import kotlin.math.abs
 import kotlin.math.sin
+import kotlin.math.sqrt
 
-data class ActiveFlare(
-    val x: Float,
-    val y: Float,
-    val z: Float,
-    val r: Float,
-    val g: Float,
-    val b: Float,
-    val size: Float,
-    val alpha: Float
+class ActiveFlare(
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var z: Float = 0f,
+    var r: Float = 1f,
+    var g: Float = 1f,
+    var b: Float = 1f,
+    var size: Float = 0.5f,
+    var alpha: Float = 0.25f
 )
 
 /**
- * Selects up to MAX_LIGHTS (16) nearest active dynamic Point Lights across loaded chunks,
- * modulates flickering fluorescent/anomaly bulbs in real time, and produces additive
- * glow flare descriptors for the billboard pass.
+ * Zero-allocation per-frame LightManager.
+ * Selects up to [requestedMaxLights] (4, 6, or 8; hard shader cap MAX_SHADER_LIGHTS = 8)
+ * nearest active dynamic Point Lights within the effective fog/visibility range,
+ * modulates flickering bulbs in real time, and populates a reusable pool of additive
+ * glow flares without allocating objects on the GL thread.
  */
 class LightManager {
-    val maxLights = 16
+    companion object {
+        const val MAX_SHADER_LIGHTS = 8
+    }
+
+    val maxLights: Int = MAX_SHADER_LIGHTS
 
     // Packed vec4 uniform arrays: (x, y, z, radius) and (r, g, b, currentIntensity)
-    val lightPosRadius = FloatArray(maxLights * 4)
-    val lightColorIntensity = FloatArray(maxLights * 4)
+    val lightPosRadius = FloatArray(MAX_SHADER_LIGHTS * 4)
+    val lightColorIntensity = FloatArray(MAX_SHADER_LIGHTS * 4)
+
     var activeLightCount: Int = 0
         private set
 
-    val activeFlares: MutableList<ActiveFlare> = ArrayList(maxLights)
+    var lastBudgetMaxLights: Int = 6
+        private set
 
-    private class ScoredLight(val node: LampNode, val distSq: Float, val yOffset: Float, val isLevel1: Boolean)
+    // Pre-allocated flare pool + active count (exposed as list view for callers)
+    private val flarePool = Array(MAX_SHADER_LIGHTS) { ActiveFlare() }
+    val activeFlares: MutableList<ActiveFlare> = ArrayList(MAX_SHADER_LIGHTS)
 
-    private val candidates = ArrayList<ScoredLight>(128)
+    // Pre-allocated top-K insertion arrays (zero allocations per frame)
+    private val topNodes = arrayOfNulls<LampNode>(MAX_SHADER_LIGHTS)
+    private val topScoreSq = FloatArray(MAX_SHADER_LIGHTS)
+    private val topActualDistSq = FloatArray(MAX_SHADER_LIGHTS)
+    private val topYOffset = FloatArray(MAX_SHADER_LIGHTS)
+    private val topIsLevel1 = BooleanArray(MAX_SHADER_LIGHTS)
+    private val topOverrideIntensity = FloatArray(MAX_SHADER_LIGHTS)
+    private val topOverrideX = FloatArray(MAX_SHADER_LIGHTS)
+    private val topOverrideY = FloatArray(MAX_SHADER_LIGHTS)
+    private val topOverrideZ = FloatArray(MAX_SHADER_LIGHTS)
+    private var topCount = 0
+
+    // Reusable sentinel LampNode for dynamic thrown flares (0 allocations per frame)
+    private val flareTemplateNode = LampNode(
+        x = 0f, y = 0f, z = 0f,
+        r = 1.0f, g = 0.34f, b = 0.14f,
+        radius = 14.5f, intensity = 1.85f,
+        phase = 0f, speed = 0f,
+        isRedAnomaly = true, isStableRefuge = false,
+        flareScale = 0.72f
+    )
+
+    private fun tryInsertCandidate(
+        node: LampNode,
+        scoreSq: Float,
+        actualDistSq: Float,
+        yOffset: Float,
+        isLevel1: Boolean,
+        limit: Int,
+        overrideIntensity: Float = -1f,
+        ox: Float = node.x,
+        oy: Float = node.y,
+        oz: Float = node.z
+    ) {
+        if (topCount >= limit && scoreSq >= topScoreSq[limit - 1]) return
+        var pos = if (topCount < limit) topCount++ else limit - 1
+        while (pos > 0 && scoreSq < topScoreSq[pos - 1]) {
+            topNodes[pos] = topNodes[pos - 1]
+            topScoreSq[pos] = topScoreSq[pos - 1]
+            topActualDistSq[pos] = topActualDistSq[pos - 1]
+            topYOffset[pos] = topYOffset[pos - 1]
+            topIsLevel1[pos] = topIsLevel1[pos - 1]
+            topOverrideIntensity[pos] = topOverrideIntensity[pos - 1]
+            topOverrideX[pos] = topOverrideX[pos - 1]
+            topOverrideY[pos] = topOverrideY[pos - 1]
+            topOverrideZ[pos] = topOverrideZ[pos - 1]
+            pos--
+        }
+        topNodes[pos] = node
+        topScoreSq[pos] = scoreSq
+        topActualDistSq[pos] = actualDistSq
+        topYOffset[pos] = yOffset
+        topIsLevel1[pos] = isLevel1
+        topOverrideIntensity[pos] = overrideIntensity
+        topOverrideX[pos] = ox
+        topOverrideY[pos] = oy
+        topOverrideZ[pos] = oz
+    }
 
     fun update(
         playerX: Float,
@@ -45,66 +113,109 @@ class LightManager {
         timeSec: Float,
         chunks: Collection<Chunk>,
         extraLamps: List<LampNode> = emptyList(),
+        thrownFlares: List<com.backrooms.vhs.game.ThrownFlare> = emptyList(),
         activeFloor: Int = 0,
-        powerState: Level1PowerState = Level1PowerState.LIGHT_ON
+        powerState: Level1PowerState = Level1PowerState.LIGHT_ON,
+        requestedMaxLights: Int = 6,
+        maxVisibleRange: Float = 38f,
+        includePortalPreview: Boolean = true
     ): Float {
-        candidates.clear()
+        val limit = requestedMaxLights.coerceIn(1, MAX_SHADER_LIGHTS)
+        lastBudgetMaxLights = limit
+        topCount = 0
         activeFlares.clear()
+
+        val maxRange = maxVisibleRange.coerceIn(14f, 44f)
+
+        for (i in thrownFlares.indices) {
+            val fl = thrownFlares[i]
+            val dx = fl.x - playerX
+            val dz = fl.z - playerZ
+            val dSq = dx * dx + dz * dz
+            val cutoff = maxRange + 14.5f
+            if (dSq < cutoff * cutoff) {
+                val pulse = 0.85f + 0.15f * sin(timeSec * 14f + i * 2.1f)
+                val fade = (fl.lifeLeft / 5f).coerceIn(0f, 1f)
+                tryInsertCandidate(
+                    node = flareTemplateNode,
+                    scoreSq = dSq * 0.25f,
+                    actualDistSq = dSq,
+                    yOffset = 0f,
+                    isLevel1 = false,
+                    limit = limit,
+                    overrideIntensity = 1.85f * pulse * fade,
+                    ox = fl.x,
+                    oy = fl.y + 0.16f,
+                    oz = fl.z
+                )
+            }
+        }
 
         for (i in extraLamps.indices) {
             val node = extraLamps[i]
             val dx = node.x - playerX
             val dz = node.z - playerZ
             val dSq = dx * dx + dz * dz
-            if (dSq < 42f * 42f) {
-                candidates.add(ScoredLight(node, dSq * 0.25f, 0f, false)) // Prioritize player flares in light pool
+            val cutoff = maxRange + node.radius
+            if (dSq < cutoff * cutoff) {
+                tryInsertCandidate(node, dSq * 0.25f, dSq, 0f, false, limit)
             }
         }
 
+        val isBlackout = powerState == Level1PowerState.BLACKOUT
         for (chunk in chunks) {
             val isL1 = chunk.level == LevelType.LEVEL_1
-            val yOff = if (isL1 && chunk.isPortalPreview) {
+            val isPreview = isL1 && chunk.isPortalPreview
+            if (isPreview && !includePortalPreview) continue
+            val yOff = if (isPreview) {
                 (chunk.floor - activeFloor) * Level1FloorProfile.FLOOR_STEP_Y
             } else 0f
             val lamps = chunk.lamps
-            val isPreview = isL1 && chunk.isPortalPreview
             for (i in lamps.indices) {
                 val node = lamps[i]
                 if (isPreview && node.isBeacon && !node.isRedAnomaly) continue
+                // In Level 1 BLACKOUT, skip standard ceiling fluorescents entirely on CPU
+                if (isL1 && isBlackout && !node.isBeacon && !node.isStableRefuge) continue
                 val dx = node.x - playerX
                 val dz = node.z - playerZ
                 val dSq = dx * dx + dz * dz
-                if (dSq < 42f * 42f) {
+                val cutoff = maxRange + node.radius
+                if (dSq < cutoff * cutoff) {
                     val sortKey = if (isPreview) dSq + 24f else dSq
-                    candidates.add(ScoredLight(node, sortKey, yOff, isL1))
+                    tryInsertCandidate(node, sortKey, dSq, yOff, isL1, limit)
                 }
             }
         }
 
-        candidates.sortBy { it.distSq }
-        val count = candidates.size.coerceAtMost(maxLights)
-        activeLightCount = count
+        activeLightCount = topCount
 
         var nearestFlicker = 1.0f
-        for (i in 0 until count) {
-            val scored = candidates[i]
-            val node = scored.node
-            var flicker = if (scored.isLevel1 && !node.isBeacon && !node.isStableRefuge) {
+        var flareIdx = 0
+        for (i in 0 until topCount) {
+            val node = topNodes[i] ?: continue
+            val yOffset = topYOffset[i]
+            val isLevel1 = topIsLevel1[i]
+            val flicker = if (isLevel1 && !node.isBeacon && !node.isStableRefuge) {
                 when (powerState) {
                     Level1PowerState.BLACKOUT -> 0f
-                    Level1PowerState.FLICKER -> computeFlicker(node, timeSec) * (if (sin(timeSec * 16f + node.phase) > -0.25f) 0.92f else 0.08f)
-                    Level1PowerState.LIGHT_ON -> 1.0f // Strictly steady outside FLICKER event
+                    Level1PowerState.FLICKER -> computeFlicker(node, timeSec) *
+                        (if (sin(timeSec * 16f + node.phase) > -0.25f) 0.92f else 0.08f)
+                    Level1PowerState.LIGHT_ON -> 1.0f
                 }
             } else {
                 computeFlicker(node, timeSec)
             }
             if (i == 0) nearestFlicker = flicker
 
-            val effectiveIntensity = node.intensity * flicker
+            val overrideInt = topOverrideIntensity[i]
+            val effectiveIntensity = if (overrideInt >= 0f) overrideInt else node.intensity * flicker
+            val lx = topOverrideX[i]
+            val ly = topOverrideY[i] + yOffset
+            val lz = topOverrideZ[i]
             val base = i * 4
-            lightPosRadius[base] = node.x
-            lightPosRadius[base + 1] = node.y + scored.yOffset
-            lightPosRadius[base + 2] = node.z
+            lightPosRadius[base] = lx
+            lightPosRadius[base + 1] = ly
+            lightPosRadius[base + 2] = lz
             lightPosRadius[base + 3] = node.radius
 
             lightColorIntensity[base] = node.r
@@ -112,22 +223,21 @@ class LightManager {
             lightColorIntensity[base + 2] = node.b
             lightColorIntensity[base + 3] = effectiveIntensity
 
-            if (effectiveIntensity > 0.08f) {
-                val dist = kotlin.math.sqrt(scored.distSq)
+            if (effectiveIntensity > 0.08f && flareIdx < MAX_SHADER_LIGHTS) {
+                val dist = sqrt(topActualDistSq[i].coerceAtLeast(0f))
                 val distBoost = (1.0f + (dist / 18f) * 0.35f).coerceAtMost(1.55f)
                 val baseSize = if (node.isBeacon) 0.45f else 0.92f * node.flareScale
-                activeFlares.add(
-                    ActiveFlare(
-                        x = node.x,
-                        y = node.y,
-                        z = node.z,
-                        r = node.r,
-                        g = node.g,
-                        b = node.b,
-                        size = baseSize * distBoost * (0.82f + 0.18f * flicker),
-                        alpha = (0.28f * flicker + if (node.isRedAnomaly) 0.10f else if (node.isStableRefuge) 0.06f else 0.0f).coerceIn(0f, 0.50f)
-                    )
-                )
+                val f = flarePool[flareIdx++]
+                f.x = lx
+                f.y = ly
+                f.z = lz
+                f.r = node.r
+                f.g = node.g
+                f.b = node.b
+                f.size = baseSize * distBoost * (0.82f + 0.18f * flicker)
+                f.alpha = (0.28f * flicker + if (node.isRedAnomaly) 0.10f else if (node.isStableRefuge) 0.06f else 0.0f)
+                    .coerceIn(0f, 0.50f)
+                activeFlares.add(f)
             }
         }
         return nearestFlicker

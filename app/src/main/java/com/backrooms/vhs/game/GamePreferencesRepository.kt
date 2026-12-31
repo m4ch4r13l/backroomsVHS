@@ -28,7 +28,8 @@ data class SavedSettings(
     val voicePlaybackGain: Float = 2.8f, // 1.0x..6.0x incoming voice boost
     val micVadThreshold: Float = 0.014f, // 0.002..0.04 RMS trigger threshold
     val micAlwaysTransmit: Boolean = false,
-    val micEchoCancel: Boolean = true  // Hardware AEC + NS + voice bandpass + adaptive gate
+    val micEchoCancel: Boolean = true, // Hardware AEC + NS + voice bandpass + adaptive gate
+    val graphics: GraphicsSettings = GraphicsSettings()
 )
 
 class GamePreferencesRepository(private val context: Context) {
@@ -47,9 +48,22 @@ class GamePreferencesRepository(private val context: Context) {
         val MIC_VAD_THRESHOLD = floatPreferencesKey("mic_vad_threshold")
         val MIC_ALWAYS_TRANSMIT = booleanPreferencesKey("mic_always_transmit")
         val MIC_ECHO_CANCEL = booleanPreferencesKey("mic_echo_cancel")
+        val GFX_FPS_CAP = intPreferencesKey("gfx_fps_cap")
+        val GFX_RENDER_SCALE = floatPreferencesKey("gfx_render_scale")
+        val GFX_MAX_LIGHTS = intPreferencesKey("gfx_max_lights")
+        val GFX_VHS_LITE = booleanPreferencesKey("gfx_vhs_lite")
+        val GFX_MENU_POWER_SAVE = booleanPreferencesKey("gfx_menu_power_save")
     }
 
     val settingsFlow: Flow<SavedSettings> = context.backroomsDataStore.data.map { prefs ->
+        val graphics = GraphicsSettings(
+            fpsCap = FpsCapMode.fromFps(prefs[Keys.GFX_FPS_CAP] ?: 60),
+            renderScale = prefs[Keys.GFX_RENDER_SCALE] ?: 0.85f,
+            maxLights = prefs[Keys.GFX_MAX_LIGHTS] ?: 6,
+            vhsQuality = VhsQualityMode.fromLite(prefs[Keys.GFX_VHS_LITE] ?: false),
+            menuPowerSave = prefs[Keys.GFX_MENU_POWER_SAVE] ?: true
+        ).sanitized()
+
         SavedSettings(
             bestTimeSec = prefs[Keys.BEST_TIME_SEC] ?: 0,
             bestLevelId = prefs[Keys.BEST_LEVEL_ID] ?: 0,
@@ -64,7 +78,8 @@ class GamePreferencesRepository(private val context: Context) {
             voicePlaybackGain = (prefs[Keys.VOICE_PLAYBACK_GAIN] ?: 2.8f).coerceIn(1.0f, 6.0f),
             micVadThreshold = (prefs[Keys.MIC_VAD_THRESHOLD] ?: 0.014f).coerceIn(0.002f, 0.04f),
             micAlwaysTransmit = prefs[Keys.MIC_ALWAYS_TRANSMIT] ?: false,
-            micEchoCancel = prefs[Keys.MIC_ECHO_CANCEL] ?: true
+            micEchoCancel = prefs[Keys.MIC_ECHO_CANCEL] ?: true,
+            graphics = graphics
         )
     }
 
@@ -127,6 +142,17 @@ class GamePreferencesRepository(private val context: Context) {
             prefs[Keys.MIC_VAD_THRESHOLD] = vadThreshold.coerceIn(0.002f, 0.04f)
             prefs[Keys.MIC_ALWAYS_TRANSMIT] = alwaysTransmit
             prefs[Keys.MIC_ECHO_CANCEL] = echoCancel
+        }
+    }
+
+    suspend fun updateGraphics(graphics: GraphicsSettings) {
+        val clean = graphics.sanitized()
+        context.backroomsDataStore.edit { prefs ->
+            prefs[Keys.GFX_FPS_CAP] = clean.fpsCap.fps
+            prefs[Keys.GFX_RENDER_SCALE] = clean.renderScale
+            prefs[Keys.GFX_MAX_LIGHTS] = clean.maxLights
+            prefs[Keys.GFX_VHS_LITE] = clean.vhsQuality.isLite
+            prefs[Keys.GFX_MENU_POWER_SAVE] = clean.menuPowerSave
         }
     }
 }

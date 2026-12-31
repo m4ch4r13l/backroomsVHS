@@ -34,8 +34,13 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
+import com.backrooms.vhs.game.FpsCapMode
+import com.backrooms.vhs.game.GraphicsPreset
+import com.backrooms.vhs.game.GraphicsSettings
+import com.backrooms.vhs.game.VhsQualityMode
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -86,8 +91,8 @@ private enum class VadPreset(val label: String, val threshold: Float) {
 }
 
 /**
- * Compact 2-panel / 4-tab Settings modal designed for landscape phones with zero long vertical scrolling.
- * Tabs: AUDIO | VOZ | CONTROLES | CUENTA / APP
+ * Compact 2-panel / 5-tab Settings modal designed for landscape phones with zero long vertical scrolling.
+ * Tabs: AUDIO | VOZ | CONTROLES | GRÁFICOS | CUENTA / APP
  */
 @Composable
 fun SettingsOverlay(
@@ -96,6 +101,7 @@ fun SettingsOverlay(
     onAudioChanged: (Boolean, Float) -> Unit,
     onSensitivityChanged: (Float) -> Unit,
     onMicSettingsChanged: (Int, Float, Float, Float, Boolean, Boolean) -> Unit,
+    onGraphicsChanged: (GraphicsSettings) -> Unit,
     onMicPermissionResult: (Boolean) -> Unit,
     onStartMicTest: (Boolean) -> Unit,
     onStopMicTest: () -> Unit,
@@ -186,15 +192,16 @@ fun SettingsOverlay(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Left sidebar with 4 tabs
+                // Left sidebar with 5 tabs
                 Column(
                     modifier = Modifier
                         .width(164.dp)
                         .fillMaxHeight()
                         .background(VhsColors.BgVoid.copy(alpha = 0.60f), RoundedCornerShape(4.dp))
                         .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
+                        .verticalScroll(rememberScrollState())
                         .padding(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     SettingsTab.entries.forEach { tab ->
                         val selected = activeTab == tab
@@ -202,6 +209,7 @@ fun SettingsOverlay(
                             SettingsTab.AUDIO -> Icons.Filled.VolumeUp
                             SettingsTab.VOICE -> Icons.Filled.Mic
                             SettingsTab.CONTROLS -> Icons.Filled.Gamepad
+                            SettingsTab.GRAPHICS -> Icons.Filled.Tune
                             SettingsTab.ACCOUNT -> Icons.Filled.AccountCircle
                         }
                         Row(
@@ -343,6 +351,11 @@ fun SettingsOverlay(
                         SettingsTab.CONTROLS -> ControlsSettingsPane(
                             lookSensitivity = s.lookSensitivity,
                             onSensitivityChanged = onSensitivityChanged
+                        )
+
+                        SettingsTab.GRAPHICS -> GraphicsSettingsPane(
+                            graphics = s.graphics,
+                            onGraphicsChanged = onGraphicsChanged
                         )
 
                         SettingsTab.ACCOUNT -> AccountAppSettingsPane(
@@ -1081,3 +1094,280 @@ private fun AccountAppSettingsPane(
         }
     }
 }
+
+@Composable
+private fun GraphicsSettingsPane(
+    graphics: GraphicsSettings,
+    onGraphicsChanged: (GraphicsSettings) -> Unit
+) {
+    val activePreset = graphics.preset
+    val scaleOptions = listOf(0.70f to "0.70×", 0.85f to "0.85×", 1.00f to "1.00×")
+    val lightOptions = listOf(4 to "4", 6 to "6", 8 to "8")
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Row 1: Quick Quality Preset (BAJA / MEDIA / ALTA + PERSONALIZADO badge)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "PERFIL GRÁFICO",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = VhsColors.MustardYellow
+                )
+                if (activePreset == GraphicsPreset.CUSTOM) {
+                    Text(
+                        text = "PERSONALIZADO",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        color = VhsColors.AmberWarn,
+                        modifier = Modifier
+                            .background(VhsColors.AmberWarn.copy(alpha = 0.16f), RoundedCornerShape(3.dp))
+                            .border(1.dp, VhsColors.AmberWarn.copy(alpha = 0.7f), RoundedCornerShape(3.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    GraphicsPreset.LOW to "BAJA · BATERÍA",
+                    GraphicsPreset.MEDIUM to "MEDIA · EQUIL.",
+                    GraphicsPreset.HIGH to "ALTA"
+                ).forEach { (preset, label) ->
+                    GraphicsSegmentButton(
+                        label = label,
+                        selected = activePreset == preset,
+                        accent = if (preset == GraphicsPreset.LOW) VhsColors.GlitchMint else VhsColors.MustardYellow,
+                        testTag = "gfx_preset_${preset.name.lowercase()}",
+                        onClick = {
+                            onGraphicsChanged(
+                                GraphicsSettings.forPreset(
+                                    preset = preset,
+                                    menuPowerSave = graphics.menuPowerSave
+                                )
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Row 2: FPS Cap + Internal Render Scale side-by-side
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "LÍMITE DE FPS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VhsColors.PhosphorWhite
+                    )
+                    if (graphics.fpsCap == FpsCapMode.MAX) {
+                        Text(
+                            text = "⚠ +Calor / batería",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = VhsColors.AmberWarn,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FpsCapMode.entries.forEach { mode ->
+                        GraphicsSegmentButton(
+                            label = mode.label,
+                            selected = graphics.fpsCap == mode,
+                            accent = if (mode == FpsCapMode.MAX) VhsColors.AmberWarn else VhsColors.MustardYellow,
+                            testTag = "gfx_fps_${mode.name.lowercase()}",
+                            onClick = { onGraphicsChanged(graphics.copy(fpsCap = mode)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "RESOLUCIÓN INTERNA",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VhsColors.PhosphorWhite
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    scaleOptions.forEach { (scaleVal, label) ->
+                        val isSel = kotlin.math.abs(graphics.renderScale - scaleVal) < 0.02f
+                        GraphicsSegmentButton(
+                            label = label,
+                            selected = isSel,
+                            accent = VhsColors.MustardYellow,
+                            testTag = "gfx_scale_${(scaleVal * 100).toInt()}",
+                            onClick = { onGraphicsChanged(graphics.copy(renderScale = scaleVal)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Row 3: Dynamic Lights + VHS Post-Process side-by-side
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "LUCES DINÁMICAS MÁX.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VhsColors.PhosphorWhite
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    lightOptions.forEach { (count, label) ->
+                        GraphicsSegmentButton(
+                            label = label,
+                            selected = graphics.maxLights == count,
+                            accent = VhsColors.MustardYellow,
+                            testTag = "gfx_lights_$count",
+                            onClick = { onGraphicsChanged(graphics.copy(maxLights = count)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "EFECTOS VHS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VhsColors.PhosphorWhite
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    VhsQualityMode.entries.forEach { vhsMode ->
+                        GraphicsSegmentButton(
+                            label = vhsMode.label.uppercase(),
+                            selected = graphics.vhsQuality == vhsMode,
+                            accent = if (vhsMode == VhsQualityMode.LITE) VhsColors.GlitchMint else VhsColors.MustardYellow,
+                            testTag = "gfx_vhs_${vhsMode.name.lowercase()}",
+                            onClick = { onGraphicsChanged(graphics.copy(vhsQuality = vhsMode)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Row 4: Main Menu Power Save Toggle
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(VhsColors.PanelBg.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                .border(1.dp, VhsColors.BorderMuted, RoundedCornerShape(4.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Ahorro en menú principal",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = VhsColors.PhosphorWhite
+                )
+                Text(
+                    text = "Limita el fondo 3D del menú a 30 FPS y 0.70×",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    color = VhsColors.MutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Switch(
+                checked = graphics.menuPowerSave,
+                onCheckedChange = { enabled ->
+                    onGraphicsChanged(graphics.copy(menuPowerSave = enabled))
+                },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = VhsColors.BgVoid,
+                    checkedTrackColor = VhsColors.GlitchMint,
+                    uncheckedThumbColor = VhsColors.MutedText,
+                    uncheckedTrackColor = VhsColors.PanelSolid
+                ),
+                modifier = Modifier.testTag("gfx_menu_power_save_switch")
+            )
+        }
+    }
+}
+
+@Composable
+private fun GraphicsSegmentButton(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(
+                if (selected) accent.copy(alpha = 0.22f)
+                else VhsColors.PanelBg.copy(alpha = 0.65f)
+            )
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) accent else VhsColors.BorderMuted,
+                shape = RoundedCornerShape(4.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = if (selected) accent else VhsColors.PhosphorWhite,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+

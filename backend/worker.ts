@@ -148,6 +148,70 @@ interface StorageBoxRow {
 const TOTAL_PLAYER_SLOTS = 20;
 const STORAGE_CRATE_SLOTS = 15;
 const REGION_CHUNKS = 4; // 4x4 chunks por Durable Object SectorRoom
+const SERVER_APP_VERSION = "1.8.2";
+const GLOBAL_EXIT_CHUNK_DISTANCE = 100;
+
+type L1PowerState = "LIGHT_ON" | "FLICKER" | "BLACKOUT";
+type L1Species = "FACELING" | "SKIN_STEALER" | "HOUND" | "SMILER";
+
+interface L1TradeOfferDef {
+  id: string;
+  inputs: Record<string, number>;
+  outputs: Record<string, number>;
+  stockPerCycle: number;
+}
+
+const LEVEL1_TRADE_OFFERS: Record<string, L1TradeOfferDef> = {
+  trade_almond_water: {
+    id: "trade_almond_water",
+    inputs: { SCRAP_METAL: 3 },
+    outputs: { ALMOND_WATER: 1 },
+    stockPerCycle: 3,
+  },
+  trade_bandage: {
+    id: "trade_bandage",
+    inputs: { EMPTY_CAN: 2, DUCT_TAPE: 1 },
+    outputs: { BANDAGE: 1 },
+    stockPerCycle: 3,
+  },
+  trade_battery: {
+    id: "trade_battery",
+    inputs: { WIRE_PART: 2 },
+    outputs: { BATTERY_CELL: 1 },
+    stockPerCycle: 4,
+  },
+  trade_flare: {
+    id: "trade_flare",
+    inputs: { WOOD_PLANK: 2, SCRAP_METAL: 1 },
+    outputs: { FLARE: 2 },
+    stockPerCycle: 3,
+  },
+  trade_vhs_bundle: {
+    id: "trade_vhs_bundle",
+    inputs: { VHS_TAPE: 1 },
+    outputs: { ALMOND_WATER: 1, BATTERY_CELL: 1 },
+    stockPerCycle: 2,
+  },
+};
+
+interface ServerL1Entity {
+  id: string;
+  kind: L1Species;
+  floor: number;
+  x: number;
+  z: number;
+  yaw: number;
+  state: string;
+  speed: number;
+  targetX: number;
+  targetZ: number;
+  stateTimer: number;
+  attackCooldown: number;
+  blindedUntilMs: number;
+  stunnedUntilMs: number;
+  noLosTimer: number;
+  doorBreak: number;
+}
 
 // Versión mínima por nivel (permite añadir niveles futuros sin migrar D1)
 const LEVEL_MIN_VERSION: Record<string, string> = {
@@ -591,9 +655,10 @@ function rollServerLoot(
   level: string,
   chunkX: number,
   chunkZ: number,
-  propId: string
+  propId: string,
+  floor = 0
 ): Array<{ type: string; amount: number; batteryPct?: number }> {
-  let state = hash32(`${seed}|${level}|${chunkX}|${chunkZ}|${propId}`) || 1;
+  let state = hash32(`${seed}|${level}|${floor}|${chunkX}|${chunkZ}|${propId}`) || 1;
   const nextInt = (max: number) => {
     state ^= state << 13;
     state ^= state >>> 17;
@@ -604,23 +669,41 @@ function rollServerLoot(
   const p = nextInt(100);
   const b = nextInt(100);
   if (level === "1") {
-    if (p < 22) out.push({ type: "SCRAP_METAL", amount: 2 + nextInt(2) });
-    else if (p < 40) out.push({ type: "WOOD_PLANK", amount: 1 + nextInt(2) });
-    else if (p < 56) out.push({ type: "DUCT_TAPE", amount: 1 + nextInt(2) });
-    else if (p < 70) out.push({ type: "WIRE_PART", amount: 1 + nextInt(2) });
-    else if (p < 82) out.push({ type: "OLD_CELL", amount: 1 + nextInt(2) });
-    else if (p < 92) out.push({ type: "CHEM_TUBE", amount: 1 + nextInt(2) });
-    else out.push({ type: "RAG_CLEAN", amount: 1 + nextInt(2) });
+    const emptyPct = floor >= 1 ? 45 : floor <= -1 ? 30 : 40;
+    if (nextInt(100) < emptyPct) return out;
+    if (floor <= -1) {
+      // Sótano -1: mayor probabilidad de electrónica, químicos, linterna, extintor y VHS
+      if (p < 20) out.push({ type: "OLD_CELL", amount: 1 + nextInt(2) });
+      else if (p < 38) out.push({ type: "WIRE_PART", amount: 1 + nextInt(2) });
+      else if (p < 54) out.push({ type: "CHEM_TUBE", amount: 1 + nextInt(2) });
+      else if (p < 72) out.push({ type: "SCRAP_METAL", amount: 2 + nextInt(2) });
+      else if (p < 86) out.push({ type: "DUCT_TAPE", amount: 1 + nextInt(2) });
+      else out.push({ type: "RAG_CLEAN", amount: 1 + nextInt(2) });
 
-    if (b < 18) out.push({ type: "FLARE", amount: 1 });
-    else if (b < 34) out.push({ type: "BATTERY_CELL", amount: 1 });
-    else if (b < 48) out.push({ type: "ALMOND_WATER", amount: 1 });
-    else if (b < 58) out.push({ type: "EXTINGUISHER", amount: 1 });
-    else if (b < 66) out.push({ type: "EMPTY_CAN", amount: 1 });
-    else if (b < 73) out.push({ type: "BANDAGE", amount: 1 });
-    else if (b < 79) out.push({ type: "FLASHLIGHT", amount: 1, batteryPct: 30 + nextInt(60) });
-    else if (b < 84) out.push({ type: "WALKIE_RADIO", amount: 1 });
-    else if (b < 93) out.push({ type: "PAPER_SHEET", amount: 1 + nextInt(2) });
+      if (b < 16) out.push({ type: "FLASHLIGHT", amount: 1, batteryPct: 40 + nextInt(55) });
+      else if (b < 30) out.push({ type: "EXTINGUISHER", amount: 1 });
+      else if (b < 42) out.push({ type: "VHS_TAPE", amount: 1 });
+      else if (b < 58) out.push({ type: "BATTERY_CELL", amount: 1 });
+      else if (b < 72) out.push({ type: "FLARE", amount: 1 });
+      else if (b < 84) out.push({ type: "ALMOND_WATER", amount: 1 });
+    } else {
+      if (p < (floor >= 1 ? 30 : 20)) out.push({ type: "WOOD_PLANK", amount: 2 + nextInt(2) });
+      else if (p < 46) out.push({ type: "SCRAP_METAL", amount: 2 + nextInt(2) });
+      else if (p < 62) out.push({ type: "DUCT_TAPE", amount: 1 + nextInt(2) });
+      else if (p < 75) out.push({ type: "WIRE_PART", amount: 1 + nextInt(2) });
+      else if (p < 86) out.push({ type: "OLD_CELL", amount: 1 + nextInt(2) });
+      else out.push({ type: "RAG_CLEAN", amount: 1 + nextInt(2) });
+
+      if (b < 18) out.push({ type: "FLARE", amount: 1 });
+      else if (b < 34) out.push({ type: "BATTERY_CELL", amount: 1 });
+      else if (b < 48) out.push({ type: "ALMOND_WATER", amount: 1 });
+      else if (b < 58) out.push({ type: "EXTINGUISHER", amount: 1 });
+      else if (b < 66) out.push({ type: "EMPTY_CAN", amount: 1 });
+      else if (b < 73) out.push({ type: "BANDAGE", amount: 1 });
+      else if (b < 79) out.push({ type: "FLASHLIGHT", amount: 1, batteryPct: 30 + nextInt(60) });
+      else if (b < 84) out.push({ type: "WALKIE_RADIO", amount: 1 });
+      else if (b < 93) out.push({ type: "PAPER_SHEET", amount: 1 + nextInt(2) });
+    }
   } else if (level === "2") {
     if (p < 24) out.push({ type: "WIRE_PART", amount: 2 + nextInt(2) });
     else if (p < 46) out.push({ type: "OLD_CELL", amount: 1 + nextInt(2) });
@@ -768,13 +851,25 @@ async function loadChunkDelta(
   env: Env,
   level: string,
   chunkX: number,
-  chunkZ: number
+  chunkZ: number,
+  floor = 0
 ): Promise<ChunkDeltaData> {
-  const row = await env.DB.prepare(
-    "SELECT data_json FROM chunk_deltas WHERE level = ? AND chunk_x = ? AND chunk_z = ?"
-  )
-    .bind(level, chunkX, chunkZ)
-    .first<{ data_json: string }>();
+  const safeFloor = Number.isFinite(floor) ? Math.trunc(floor) : 0;
+  let row: { data_json: string } | null = null;
+  try {
+    row = await env.DB.prepare(
+      "SELECT data_json FROM chunk_deltas WHERE level = ? AND floor = ? AND chunk_x = ? AND chunk_z = ?"
+    )
+      .bind(level, safeFloor, chunkX, chunkZ)
+      .first<{ data_json: string }>();
+  } catch {
+    // Compatibilidad hacia atrás si la base D1 aún no ejecutó la migración de columna `floor`
+    row = await env.DB.prepare(
+      "SELECT data_json FROM chunk_deltas WHERE level = ? AND chunk_x = ? AND chunk_z = ?"
+    )
+      .bind(level, chunkX, chunkZ)
+      .first<{ data_json: string }>();
+  }
   if (!row) {
     return { structures: [], doors: {}, lootedProps: [], stickers: [], chalkMarks: [], worldNotes: [] };
   }
@@ -790,6 +885,38 @@ async function loadChunkDelta(
     };
   } catch {
     return { structures: [], doors: {}, lootedProps: [], stickers: [], chalkMarks: [], worldNotes: [] };
+  }
+}
+
+async function saveChunkDelta(
+  env: Env,
+  level: string,
+  chunkX: number,
+  chunkZ: number,
+  delta: ChunkDeltaData,
+  now: number,
+  floor = 0
+): Promise<void> {
+  const safeFloor = Number.isFinite(floor) ? Math.trunc(floor) : 0;
+  const serialized = JSON.stringify(delta);
+  try {
+    await env.DB.prepare(
+      `INSERT INTO chunk_deltas (level, floor, chunk_x, chunk_z, data_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(level, floor, chunk_x, chunk_z)
+       DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at`
+    )
+      .bind(level, safeFloor, chunkX, chunkZ, serialized, now)
+      .run();
+  } catch {
+    await env.DB.prepare(
+      `INSERT INTO chunk_deltas (level, chunk_x, chunk_z, data_json, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(level, chunk_x, chunk_z)
+       DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at`
+    )
+      .bind(level, chunkX, chunkZ, serialized, now)
+      .run();
   }
 }
 
@@ -827,7 +954,12 @@ export default {
     try {
       // 1. Salud del servicio
       if (request.method === "GET" && path === "/health") {
-        return json({ ok: true, seed: env.GLOBAL_SEED ?? "199807" });
+        return json({
+          ok: true,
+          version: SERVER_APP_VERSION,
+          seed: env.GLOBAL_SEED ?? "199807",
+          globalExitChunkDistance: GLOBAL_EXIT_CHUNK_DISTANCE,
+        });
       }
 
       // 2. Autenticación sin fricción (Invitado)
@@ -969,23 +1101,34 @@ export default {
         return json({ ok: true, state: refreshed ? formatUserState(refreshed) : null });
       }
 
-      // 5. Leer o actualizar delta de un chunk (estructuras, puertas, props saqueados, cajas propias)
+      // 5. Leer o actualizar delta de un chunk (clave compuesta level, floor, chunkX, chunkZ)
       if (request.method === "GET" && path === "/chunk/delta") {
         const level = url.searchParams.get("level") ?? "0";
         const gateErr = checkLevelVersionGate(level, appVersion);
         if (gateErr) return json({ error: gateErr, code: "UPDATE_REQUIRED" }, 426);
+        const floor = parseInt(url.searchParams.get("floor") ?? "0", 10) || 0;
         const chunkX = parseInt(url.searchParams.get("chunkX") ?? "0", 10);
         const chunkZ = parseInt(url.searchParams.get("chunkZ") ?? "0", 10);
         if (!Number.isFinite(chunkX) || !Number.isFinite(chunkZ)) {
           return json({ error: "Coordenadas de chunk inválidas" }, 400);
         }
-        const delta = await loadChunkDelta(env, level, chunkX, chunkZ);
-        const boxesRes = await env.DB.prepare(
-          `SELECT box_id, owner_id, slots_json, version FROM storage_boxes
-           WHERE level = ? AND chunk_x = ? AND chunk_z = ? AND owner_id = ?`
-        )
-          .bind(level, chunkX, chunkZ, session.sub)
-          .all<{ box_id: string; owner_id: string; slots_json: string; version: number }>();
+        const delta = await loadChunkDelta(env, level, chunkX, chunkZ, floor);
+        let boxesRes: { results?: Array<{ box_id: string; owner_id: string; slots_json: string; version: number }> };
+        try {
+          boxesRes = await env.DB.prepare(
+            `SELECT box_id, owner_id, slots_json, version FROM storage_boxes
+             WHERE level = ? AND floor = ? AND chunk_x = ? AND chunk_z = ? AND owner_id = ?`
+          )
+            .bind(level, floor, chunkX, chunkZ, session.sub)
+            .all<{ box_id: string; owner_id: string; slots_json: string; version: number }>();
+        } catch {
+          boxesRes = await env.DB.prepare(
+            `SELECT box_id, owner_id, slots_json, version FROM storage_boxes
+             WHERE level = ? AND chunk_x = ? AND chunk_z = ? AND owner_id = ?`
+          )
+            .bind(level, chunkX, chunkZ, session.sub)
+            .all<{ box_id: string; owner_id: string; slots_json: string; version: number }>();
+        }
 
         const storageBoxes = (boxesRes.results ?? []).map((b) => ({
           boxId: b.box_id,
@@ -993,12 +1136,13 @@ export default {
           slots: sanitizeSlots(JSON.parse(b.slots_json), STORAGE_CRATE_SLOTS),
           version: b.version,
         }));
-        return json({ level, chunkX, chunkZ, delta, storageBoxes });
+        return json({ level, floor, chunkX, chunkZ, delta, storageBoxes });
       }
 
       if (request.method === "POST" && path === "/chunk/delta") {
         const body = (await request.json().catch(() => ({}))) as {
           level?: string | number;
+          floor?: number;
           chunkX?: number;
           chunkZ?: number;
           doorId?: string;
@@ -1007,25 +1151,18 @@ export default {
         const level = String(body.level ?? "0");
         const gateErr = checkLevelVersionGate(level, appVersion);
         if (gateErr) return json({ error: gateErr, code: "UPDATE_REQUIRED" }, 426);
+        const floor = Math.trunc(Number(body.floor ?? 0) || 0);
         const chunkX = Number(body.chunkX ?? 0);
         const chunkZ = Number(body.chunkZ ?? 0);
         if (!Number.isFinite(chunkX) || !Number.isFinite(chunkZ)) {
           return json({ error: "Coordenadas de chunk inválidas" }, 400);
         }
-        const delta = await loadChunkDelta(env, level, chunkX, chunkZ);
+        const delta = await loadChunkDelta(env, level, chunkX, chunkZ, floor);
         if (typeof body.doorId === "string" && body.doorId.length > 0 && typeof body.isOpen === "boolean") {
           delta.doors[body.doorId] = body.isOpen;
         }
-        const now = Date.now();
-        await env.DB.prepare(
-          `INSERT INTO chunk_deltas (level, chunk_x, chunk_z, data_json, updated_at)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(level, chunk_x, chunk_z)
-           DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at`
-        )
-          .bind(level, chunkX, chunkZ, JSON.stringify(delta), now)
-          .run();
-        return json({ ok: true, level, chunkX, chunkZ });
+        await saveChunkDelta(env, level, chunkX, chunkZ, delta, Date.now(), floor);
+        return json({ ok: true, level, floor, chunkX, chunkZ });
       }
 
       // 6. Acciones de inventario autoritativas (anti-cheat)
@@ -1804,7 +1941,17 @@ export class SectorRoom {
   private sectorSpawnTrackers = new Map<string, SectorSpawnTracker>();
   private peerHighNoiseMs = new Map<string, number>();
   private peerLastHowlerActive = new WeakMap<WebSocket, boolean>();
-  // Nivel 1: entidad autoritativa existente (intacta)
+  // Nivel 1: Ciclo de energía autoritativo + 4 entidades independientes por piso + trueque por ciclo
+  private l1PowerState: L1PowerState = "LIGHT_ON";
+  private l1PowerCycleId = 1;
+  private l1PowerRemainingSec = 360;
+  private l1PowerBroadcastAccum = 0;
+  private l1Entities: ServerL1Entity[] = [];
+  private l1EntitySeq = 1;
+  private l1SpawnEvalAccum = 0;
+  private traderStockByOutpost = new Map<string, { cycleId: number; stock: Record<string, number> }>();
+
+  // Nivel 1: entidad legacy de respaldo (compatibilidad clientes anteriores)
   private entity: ServerEntityState = {
     levelId: 0,
     floor: 0,
@@ -2525,14 +2672,21 @@ export class SectorRoom {
       if (s.lifeLeft <= 0) this.activeSmoke.splice(i, 1);
     }
 
-    // 4 & 5. Simulación autoritativa: Nivel 0 usa exclusivamente Howler por sector 4x4; Nivel 1 conserva su entidad intacta
+    // 4 & 5. Simulación autoritativa: Nivel 0 usa exclusivamente Howler por sector 4x4; Nivel 1 usa ciclo de apagón + 4 especies
     if (this.roomLevelId === 0) {
       this.noiseEvents.length = 0;
       this.tickServerHowlers(dt);
       return;
     }
 
-    // Ruidos → entidad autoritativa (Nivel 1)
+    if (this.roomLevelId === 1) {
+      this.tickLevel1PowerCycle(dt);
+      this.tickLevel1Entities(dt);
+      this.noiseEvents.length = 0;
+      return;
+    }
+
+    // Ruidos → entidad autoritativa (otros niveles)
     for (let i = this.noiseEvents.length - 1; i >= 0; i--) {
       const nv = this.noiseEvents[i];
       const e = this.entity;
@@ -2556,11 +2710,389 @@ export class SectorRoom {
       if (nv.ttl <= 0) this.noiseEvents.splice(i, 1);
     }
 
-    // Simulación autoritativa de la entidad (Nivel 1)
+    // Simulación autoritativa de la entidad (otros niveles)
     this.tickServerEntity(dt);
-
-    // Difusión autoritativa de estado de la entidad (Nivel 1, 10 Hz)
     this.broadcast(this.formatEntityPayload());
+  }
+
+  private rollL1PowerDuration(state: L1PowerState): number {
+    if (state === "LIGHT_ON") return 300 + Math.random() * 180; // 5-8 min
+    if (state === "FLICKER") return 40 + Math.random() * 20; // 40-60 s
+    return 120 + Math.random() * 90; // 2-3.5 min
+  }
+
+  private tickLevel1PowerCycle(dt: number) {
+    this.l1PowerRemainingSec -= dt;
+    this.l1PowerBroadcastAccum += dt;
+    if (this.l1PowerRemainingSec <= 0) {
+      const prev = this.l1PowerState;
+      this.l1PowerState = prev === "LIGHT_ON" ? "FLICKER" : prev === "FLICKER" ? "BLACKOUT" : "LIGHT_ON";
+      this.l1PowerRemainingSec = this.rollL1PowerDuration(this.l1PowerState);
+      if (prev === "BLACKOUT" && this.l1PowerState === "LIGHT_ON") {
+        this.l1PowerCycleId += 1;
+        this.traderStockByOutpost.clear();
+      }
+      this.l1PowerBroadcastAccum = 0;
+      this.broadcast({
+        type: "power_cycle",
+        state: this.l1PowerState,
+        cycleId: this.l1PowerCycleId,
+        remainingSec: Math.round(this.l1PowerRemainingSec),
+      });
+    } else if (this.l1PowerBroadcastAccum >= 10) {
+      this.l1PowerBroadcastAccum = 0;
+      this.broadcast({
+        type: "power_cycle",
+        state: this.l1PowerState,
+        cycleId: this.l1PowerCycleId,
+        remainingSec: Math.round(this.l1PowerRemainingSec),
+      });
+    }
+  }
+
+  private pickL1SpeciesByPower(): L1Species {
+    const r = Math.random();
+    if (this.l1PowerState === "LIGHT_ON") {
+      return r < 0.45 ? "FACELING" : r < 0.75 ? "SKIN_STEALER" : r < 0.90 ? "HOUND" : "SMILER";
+    }
+    if (this.l1PowerState === "FLICKER") {
+      return r < 0.15 ? "FACELING" : r < 0.50 ? "SKIN_STEALER" : r < 0.75 ? "HOUND" : "SMILER";
+    }
+    return r < 0.05 ? "FACELING" : r < 0.20 ? "SKIN_STEALER" : r < 0.55 ? "HOUND" : "SMILER";
+  }
+
+  private floorCapL1(floor: number): number {
+    if (floor >= 1) return 2;
+    if (floor <= -1) return 4;
+    return 3;
+  }
+
+  private tickLevel1Entities(dt: number) {
+    const nowMs = Date.now();
+    const peers = Array.from(this.sessions.values()).filter(
+      (p) => p.levelId === 1 && p.lastPose !== undefined && !p.creative
+    );
+
+    // Evaluar spawns por piso respetando caps (+1:2, 0:3, -1:4) y anillo seguro inicial (<2 chunks en piso 0)
+    this.l1SpawnEvalAccum += dt;
+    if (this.l1SpawnEvalAccum >= 12 && peers.length > 0) {
+      this.l1SpawnEvalAccum = 0;
+      const floorsActive = new Set(peers.map((p) => p.floor));
+      for (const flr of floorsActive) {
+        const cap = this.floorCapL1(flr);
+        const onFloor = this.l1Entities.filter((e) => e.floor === flr);
+        if (onFloor.length >= cap) continue;
+        const floorPeers = peers.filter((p) => p.floor === flr);
+        const anchor = floorPeers[Math.floor(Math.random() * floorPeers.length)];
+        if (!anchor) continue;
+        const angle = Math.random() * Math.PI * 2;
+        const dist = 18 + Math.random() * 14;
+        const sx = anchor.x + Math.cos(angle) * dist;
+        const sz = anchor.z + Math.sin(angle) * dist;
+        // Respetar anillo seguro de llegada (<2 chunks en piso 0) y zonas SAFE (lámparas / puestos de comerciante)
+        if (flr === 0 && Math.hypot(worldToChunk(sx), worldToChunk(sz)) < 2) continue;
+        if (this.isSafeCellFor(1, flr, sx, sz)) continue;
+        const kind = this.pickL1SpeciesByPower();
+        const defState =
+          kind === "FACELING" ? "PASSIVE" : kind === "SKIN_STEALER" ? "STALK" : kind === "HOUND" ? "PATROL" : "LURK_DARK";
+        this.l1Entities.push({
+          id: `l1_${kind.toLowerCase()}_${this.l1EntitySeq++}`,
+          kind,
+          floor: flr,
+          x: sx,
+          z: sz,
+          yaw: Math.random() * Math.PI * 2,
+          state: defState,
+          speed: 0,
+          targetX: sx,
+          targetZ: sz,
+          stateTimer: 0,
+          attackCooldown: 1.0,
+          blindedUntilMs: 0,
+          stunnedUntilMs: 0,
+          noLosTimer: 0,
+          doorBreak: 0,
+        });
+      }
+    }
+
+    // Reacción a nubes de extintor en Nivel 1
+    for (const s of this.activeSmoke) {
+      for (const e of this.l1Entities) {
+        if (Math.hypot(e.x - s.x, e.z - s.z) < s.radius + 0.75) {
+          e.blindedUntilMs = Math.max(e.blindedUntilMs, nowMs + 4500);
+          e.state = e.kind === "HOUND" ? "STUNNED" : e.kind === "SMILER" ? "RETREAT_LIGHT" : "PATROL";
+        }
+      }
+    }
+
+    // Ruidos → Hound / Skin-Stealer
+    for (const nv of this.noiseEvents) {
+      for (const e of this.l1Entities) {
+        if (e.kind === "FACELING" || e.kind === "SMILER") continue;
+        if (nowMs < e.blindedUntilMs || nowMs < e.stunnedUntilMs) continue;
+        const d = Math.hypot(nv.x - e.x, nv.z - e.z);
+        if (d <= nv.radius) {
+          e.targetX = nv.x;
+          e.targetZ = nv.z;
+          if (e.kind === "HOUND" && e.state !== "CHARGE") e.state = "INVESTIGATE_NOISE";
+          if (e.kind === "SKIN_STEALER" && e.state !== "CHASE") e.state = "STALK";
+        }
+      }
+    }
+
+    // Avanzar cada entidad de Nivel 1
+    for (let i = this.l1Entities.length - 1; i >= 0; i--) {
+      const e = this.l1Entities[i];
+      e.stateTimer += dt;
+      if (e.attackCooldown > 0) e.attackCooldown = Math.max(0, e.attackCooldown - dt);
+
+      const floorPeers = peers.filter((p) => p.floor === e.floor && !p.hidden && !this.isSafeCellFor(1, e.floor, p.x, p.z));
+      let nearest: PeerMeta | null = null;
+      let nearestDist = Infinity;
+      for (const p of floorPeers) {
+        const d = Math.hypot(p.x - e.x, p.z - e.z);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearest = p;
+        }
+      }
+
+      if (!nearest || nearestDist > 64) {
+        if (e.stateTimer > 45) {
+          this.l1Entities.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (nowMs < e.blindedUntilMs || nowMs < e.stunnedUntilMs) {
+        e.speed = 0.4;
+        continue;
+      }
+
+      const hasLos = nearestDist <= 17 && this.hasGridLineOfSightFor(1, e.floor, e.x, e.z, nearest.x, nearest.z);
+      const flashOn = (nearest.flags & 1) !== 0;
+
+      let moveSpeed = 1.6;
+      if (e.kind === "FACELING") {
+        if (nearestDist < 2.2) {
+          e.state = "DEFENSIVE_CHASE";
+          e.targetX = nearest.x;
+          e.targetZ = nearest.z;
+          moveSpeed = 3.2;
+        } else if (nearestDist < 9.5 && hasLos) {
+          e.state = "STARE";
+          moveSpeed = 0;
+        } else {
+          e.state = "PASSIVE";
+          moveSpeed = 1.4;
+        }
+      } else if (e.kind === "SKIN_STEALER") {
+        if (hasLos && nearestDist < 12.5) {
+          e.state = "CHASE";
+          e.targetX = nearest.x;
+          e.targetZ = nearest.z;
+          moveSpeed = 3.6;
+        } else if (nearestDist < 18) {
+          e.state = "STALK";
+          e.targetX = nearest.x;
+          e.targetZ = nearest.z;
+          moveSpeed = 2.1;
+        } else {
+          e.state = "IMITATE";
+          moveSpeed = 1.7;
+        }
+      } else if (e.kind === "HOUND") {
+        if (hasLos && nearestDist < 14) {
+          if (flashOn && nearestDist < 6.5) {
+            e.stunnedUntilMs = nowMs + 2800;
+            e.state = "STUNNED";
+            moveSpeed = 0;
+          } else {
+            e.state = "CHARGE";
+            e.targetX = nearest.x;
+            e.targetZ = nearest.z;
+            moveSpeed = 4.6;
+          }
+        } else if (e.state === "INVESTIGATE_NOISE") {
+          moveSpeed = 3.1;
+        } else {
+          e.state = "PATROL";
+          moveSpeed = 2.0;
+        }
+      } else {
+        // SMILER
+        const darkEnv = this.l1PowerState === "BLACKOUT" || nearest.inDark;
+        if (!darkEnv && !hasLos) {
+          e.state = "LURK_DARK";
+          moveSpeed = 0;
+        } else if (hasLos && nearestDist < 12 && (darkEnv || flashOn)) {
+          e.state = "LUNGE";
+          e.targetX = nearest.x;
+          e.targetZ = nearest.z;
+          moveSpeed = 4.1;
+        } else {
+          e.state = "TRACK_LIGHT";
+          e.targetX = nearest.x;
+          e.targetZ = nearest.z;
+          moveSpeed = 2.4;
+        }
+      }
+
+      const dx = e.targetX - e.x;
+      const dz = e.targetZ - e.z;
+      const distGoal = Math.hypot(dx, dz);
+      if (moveSpeed > 0.05 && distGoal > 0.35) {
+        const nx = e.x + (dx / distGoal) * moveSpeed * dt;
+        const nz = e.z + (dz / distGoal) * moveSpeed * dt;
+        if (!this.isSafeCellFor(1, e.floor, nx, nz)) {
+          e.x = nx;
+          e.z = nz;
+        }
+        e.yaw = Math.atan2(dx, -dz);
+        e.speed = moveSpeed;
+      } else {
+        e.speed = 0;
+        if (distGoal <= 0.6) {
+          const ang = Math.random() * Math.PI * 2;
+          e.targetX = e.x + Math.cos(ang) * 7.5;
+          e.targetZ = e.z + Math.sin(ang) * 7.5;
+        }
+      }
+
+      // Contacto / daño autoritativo
+      const hitDist = Math.hypot(nearest.x - e.x, nearest.z - e.z);
+      if (hitDist < 1.35 && e.attackCooldown <= 0 && e.state !== "PASSIVE" && e.state !== "STARE") {
+        e.attackCooldown = 1.65;
+        const damage = e.kind === "FACELING" ? 18 : e.kind === "HOUND" ? 30 : e.kind === "SMILER" ? 32 : 34;
+        const sanityDrain = e.kind === "SMILER" ? 16 : 8;
+        this.broadcast({
+          type: "l1_hit",
+          targetUserId: nearest.userId,
+          kind: e.kind,
+          damage,
+          sanityDrain,
+          x: e.x,
+          z: e.z,
+        });
+      }
+    }
+
+    this.broadcast({
+      type: "l1_entities",
+      entities: this.formatL1EntitiesPayload(),
+    });
+  }
+
+  private formatL1EntitiesPayload() {
+    return this.l1Entities.map((e) => ({
+      id: e.id,
+      kind: e.kind,
+      floor: e.floor,
+      x: Math.round(e.x * 100) / 100,
+      z: Math.round(e.z * 100) / 100,
+      yaw: Math.round(e.yaw * 100) / 100,
+      state: e.state,
+      speed: Math.round(e.speed * 100) / 100,
+      blindedUntilMs: e.blindedUntilMs,
+      stunnedUntilMs: e.stunnedUntilMs,
+      doorBreak: Math.round(e.doorBreak * 100) / 100,
+    }));
+  }
+
+  private getOrInitOutpostStock(outpostKey: string): Record<string, number> {
+    const existing = this.traderStockByOutpost.get(outpostKey);
+    if (existing && existing.cycleId === this.l1PowerCycleId) {
+      return existing.stock;
+    }
+    const fresh: Record<string, number> = {};
+    for (const [id, def] of Object.entries(LEVEL1_TRADE_OFFERS)) {
+      fresh[id] = def.stockPerCycle;
+    }
+    this.traderStockByOutpost.set(outpostKey, { cycleId: this.l1PowerCycleId, stock: fresh });
+    return fresh;
+  }
+
+  private async handleTradeRequest(ws: WebSocket, meta: PeerMeta, msg: Record<string, unknown>) {
+    const outpostKey = sanitizeId(msg.outpostKey, 80);
+    const offerId = sanitizeId(msg.offerId, 48);
+    const offer = LEVEL1_TRADE_OFFERS[offerId];
+    if (!outpostKey || !offer) {
+      ws.send(JSON.stringify({ type: "trade_result", outpostKey, offerId, ok: false, message: "Oferta inválida", remainingStock: 0, cycleId: this.l1PowerCycleId }));
+      return;
+    }
+    const stock = this.getOrInitOutpostStock(outpostKey);
+    const rem = stock[offerId] ?? 0;
+    if (rem <= 0) {
+      ws.send(JSON.stringify({
+        type: "trade_result",
+        outpostKey,
+        offerId,
+        ok: false,
+        message: "Sin stock hasta el próximo ciclo de apagón",
+        remainingStock: 0,
+        cycleId: this.l1PowerCycleId,
+        stock,
+      }));
+      return;
+    }
+
+    // Validar y aplicar el intercambio en D1 si existe registro del usuario
+    try {
+      const user = await getUserRow(this.env, meta.userId);
+      if (user) {
+        const inv = sanitizeInventory(JSON.parse(user.inventory_json));
+        if (!canAfford(inv.slots, offer.inputs)) {
+          ws.send(JSON.stringify({
+            type: "trade_result",
+            outpostKey,
+            offerId,
+            ok: false,
+            message: "Materiales insuficientes en servidor",
+            remainingStock: rem,
+            cycleId: this.l1PowerCycleId,
+            stock,
+          }));
+          return;
+        }
+        let nextSlots = consumeCost(inv.slots, offer.inputs);
+        for (const [outType, outAmt] of Object.entries(offer.outputs)) {
+          nextSlots = insertStackFirst(nextSlots, outType, outAmt, undefined, false);
+        }
+        const nextInv: InventoryState = {
+          ...inv,
+          slots: nextSlots,
+          hasCrowbar: nextSlots.some((s) => s.item?.type === "CROWBAR"),
+        };
+        const nextVersion = user.inventory_version + 1;
+        await this.env.DB.prepare(
+          "UPDATE users SET inventory_json = ?, inventory_version = ?, updated_at = ? WHERE id = ?"
+        )
+          .bind(JSON.stringify(nextInv), nextVersion, Date.now(), user.id)
+          .run();
+      }
+    } catch {
+      // Continuar con validación de stock si D1 falla transitoriamente
+    }
+
+    const nextRem = Math.max(0, rem - 1);
+    stock[offerId] = nextRem;
+    ws.send(JSON.stringify({
+      type: "trade_result",
+      outpostKey,
+      offerId,
+      ok: true,
+      message: "Trueque validado por el servidor",
+      remainingStock: nextRem,
+      cycleId: this.l1PowerCycleId,
+      stock,
+    }));
+    this.broadcast({
+      type: "trade_stock_sync",
+      outpostKey,
+      cycleId: this.l1PowerCycleId,
+      stock,
+    }, ws);
   }
 
   private tickServerEntity(dt: number) {
@@ -3797,6 +4329,15 @@ export class SectorRoom {
                 ? this.formatHowlerPayload(initialHowler)
                 : { type: "howler_state", serverAuth: true, active: false, levelId: 0 },
             }
+          : this.roomLevelId === 1
+          ? {
+              powerCycle: {
+                state: this.l1PowerState,
+                cycleId: this.l1PowerCycleId,
+                remainingSec: Math.round(this.l1PowerRemainingSec),
+              },
+              l1Entities: this.formatL1EntitiesPayload(),
+            }
           : { entity: this.formatEntityPayload() }),
         chalkMarks: this.chalkMarks.map((m) => ({
           eventKind: "chalk",
@@ -3826,8 +4367,33 @@ export class SectorRoom {
         if (raw.length > MAX_WS_RAW_LEN) return;
         const msg = JSON.parse(raw) as Record<string, unknown>;
         const msgType = String(msg.type ?? "");
+        // Seguridad: rechazar estrictamente cualquier comando debug en servidor global Online
+        if (msgType.startsWith("debug_") || msgType === "force_power" || msgType === "spawn_entity") {
+          return;
+        }
         if (msgType === "ping") {
           server.send(JSON.stringify({ type: "pong" }));
+        } else if (msgType === "trade_stock_query") {
+          const outpostKey = sanitizeId(msg.outpostKey, 80);
+          if (outpostKey) {
+            const stock = this.getOrInitOutpostStock(outpostKey);
+            server.send(JSON.stringify({
+              type: "trade_stock_sync",
+              outpostKey,
+              cycleId: this.l1PowerCycleId,
+              stock,
+            }));
+          }
+        } else if (msgType === "trade_request") {
+          void this.handleTradeRequest(server, meta, msg);
+        } else if (msgType === "barricade_state") {
+          const structureId = sanitizeId(msg.structureId, 80);
+          if (structureId) {
+            const hp = clampNum(msg.hp, 100, 0, 200);
+            const maxHp = clampNum(msg.maxHp, 100, 20, 200);
+            const destroyed = Boolean(msg.destroyed) || hp <= 0.1;
+            this.broadcast({ type: "barricade_state", structureId, hp, maxHp, destroyed, userId }, server);
+          }
         } else if (msgType === "radio_stats") {
           server.send(JSON.stringify({ type: "radio_stats", ...this.stats }));
         } else if (msgType === "radio_tune") {

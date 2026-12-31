@@ -170,6 +170,10 @@ interface GameRenderCallbacks {
     fun onEntityBlindedSync(durationSec: Float) {}
     fun onHowlerBlindSync(entityId: String, x: Float, z: Float, dirX: Float, dirZ: Float) {}
     fun onInteractNpc(npc: com.backrooms.vhs.world.Level1Npc) {}
+    fun onBarricadeRepairRequested(prop: WorldProp): Boolean = false
+    fun onBarricadeStateSync(structureId: String, hp: Float, maxHp: Float, destroyed: Boolean) {}
+    fun onPerfMetrics(metrics: com.backrooms.vhs.game.PerfMetricsSnapshot) {}
+    fun onFboScaleApplied(scale: Float) {}
 }
 
 class BackroomsRenderer(
@@ -240,6 +244,7 @@ class BackroomsRenderer(
     private var uVhsDamage = 0
     private var uVhsTransition = 0
     private var uVhsTexelSize = -1
+    private var uVhsLite = -1
 
     // Smoothed VHS post-process state (starts clean/calm)
     private var vhsSmoothedDistortion = 0.0f
@@ -256,6 +261,7 @@ class BackroomsRenderer(
     private val howlerModel = HowlerModel()
     private val howlerAnimator = HowlerAnimator()
     private val hallucinationSystem = SanityHallucinationSystem()
+    val level1Entities = com.backrooms.vhs.game.Level1EntityManager()
     private val level1EntityModels = Level1EntityModels()
     private val level1NpcModel = Level1NpcModel()
     private val entityAnimator = EntityAnimator()
@@ -300,18 +306,31 @@ class BackroomsRenderer(
     private val pendingRemoteCans = ConcurrentLinkedQueue<ThrownCan>()
     private val pendingRemoteSmokeClouds = ConcurrentLinkedQueue<SmokeCloud>()
     private val pendingServerDoorBangs = ConcurrentLinkedQueue<Pair<Float, Float>>()
+    private val pendingGlActions = ConcurrentLinkedQueue<() -> Unit>()
+    private val puddleRipples = ArrayList<com.backrooms.vhs.world.PuddleRipple>(16)
+    private var puddleSplashTimer = 0f
+    private var powerCycleId = 1
+    private var powerPhaseDurationSec = 360f
+    @Volatile var serverPowerAuthoritative: Boolean = false
+    @Volatile private var pendingServerL1Entities: List<com.backrooms.vhs.game.Level1EntityManager.ServerL1EntitySnap>? = null
+    private val savedPositions = ArrayDeque<com.backrooms.vhs.world.SavedPlayerPosition>()
     @Volatile private var pendingServerCaught: Boolean = false
     @Volatile private var pendingServerHowlerHitDamage: Float = 0f
     @Volatile private var pendingRemoteBlindSec: Float = 0f
     private val noiseEvents = ArrayList<NoiseEvent>(16)
-    private val flareLamps = ArrayList<LampNode>(8)
     private class HandFlare(
-        val x: Float, val y: Float, val z: Float,
-        val r: Float, val g: Float, val b: Float,
-        val size: Float, val alpha: Float
+        var x: Float = 0f, var y: Float = 0f, var z: Float = 0f,
+        var r: Float = 1f, var g: Float = 1f, var b: Float = 1f,
+        var size: Float = 0.24f, var alpha: Float = 0.55f
     )
-    private val handFlares = ArrayList<HandFlare>(8)
+    private val handFlarePool = Array(8) { HandFlare() }
+    private var handFlareCount = 0
     private val remoteTipScratch = FloatArray(3)
+    private val glIdScratch = IntArray(1)
+    private val frustumPlanes = FloatArray(24) // 6 planes * (a, b, c, d)
+    private val throwOriginScratch = FloatArray(3)
+    private val throwVelScratch = FloatArray(3)
+    private val scratchFlarePoints = ArrayList<Pair<Float, Float>>(8)
     private var localVisualState = PlayerVisualState(id = "local")
     private var eyeWorldX = 0f
     private var eyeWorldY = 0f
@@ -342,6 +361,80 @@ class BackroomsRenderer(
     private var lockerReturnX = 0f
     private var lockerReturnZ = 0f
     private var stepNoiseTimer = 0f
+
+    // Graphics settings, thermal pacing, culling & performance telemetry state
+    @Volatile var graphicsSettings: com.backrooms.vhs.game.GraphicsSettings = com.backrooms.vhs.game.GraphicsSettings()
+    @Volatile var perfMonitorEnabled: Boolean = false
+    @Volatile private var pendingFboScaleNotify: Boolean = false
+    private var appliedFboScale: Float = -1f
+    private var currentFarPlane: Float = -1f
+    private var portalPreviewRenderedThisFrame: Boolean = false
+    private var frameDrawCalls: Int = 0
+    private var aiTickAccumSec: Float = 0f
+    private var perfFrameCount: Int = 0
+    private var perfAccumWorkMs: Float = 0f
+    private var perfLastEmitNs: Long = System.nanoTime()
+
+    // Cached HUD change-detection signature (limits Compose recompositions to ~7 Hz + visible diffs)
+    private var lastHudSigHealth: Int = -1
+    private var lastHudSigSanity: Int = -1
+    private var lastHudSigBattery: Int = -1
+    private var lastHudSigStamina: Int = -1
+    private var lastHudSigFloor: Int = -99
+    private var lastHudSigPower: Int = -1
+    private var lastHudSigMapVer: Int = -1
+    private var lastHudSigLabel: String? = null
+    private var lastHudSigFlags: Int = -1
+    private var lastHudForceSec: Float = 0f
+
+    private val cachedL1EntityCallbacks = com.backrooms.vhs.game.Level1EntityCallbacks(
+        onPlayerDamaged = { kind, dmg, sanityDrain, ex, ez ->
+            if (!isCreativeMode && !level1Entities.ghostImmortal) {
+                player.health = (player.health - dmg).coerceAtLeast(0f)
+                player.sanity = (player.sanity - sanityDrain).coerceAtLeast(0f)
+                player.damageFlash = 1.0f
+                player.vhsSpike = maxOf(player.vhsSpike, 0.72f)
+                audioEngine.triggerDamageSound()
+                audioEngine.triggerLevel1EntityCue(kind.ordinal, true, computeStereoPan(ex, ez), 0.9f)
+                if (player.health > 0f) {
+                    callbacks.onToast("¡Ataque de ${kind.displayName}!")
+                }
+            }
+        },
+        onDoorBang = { door, brokenOpen ->
+            val mx = if (door.horizontal) door.hingeX + 0.55f else door.hingeX
+            val mz = if (door.horizontal) door.hingeZ else door.hingeZ + 0.55f
+            val bd = kotlin.math.hypot(player.x - mx, player.z - mz)
+            val gain = ((20f - bd) / 20f).coerceIn(0.15f, 0.95f)
+            audioEngine.triggerDoorBangSound()
+            player.vhsSpike = maxOf(player.vhsSpike, 0.34f * gain)
+            if (brokenOpen) {
+                chunkManager.forceOpenDoor(door)
+                callbacks.onDoorToggledSync(door.id, chunkManager.currentLevel, true)
+                callbacks.onToast("¡Un Skin-Stealer forzó una puerta!")
+            }
+        },
+        onBarricadeHit = { bar, dmg ->
+            val destroyed = chunkManager.damageBarricade(bar, dmg)
+            audioEngine.triggerDoorBangSound()
+            bar.structureId?.let { sid ->
+                callbacks.onBarricadeStateSync(sid, bar.durabilityHp, bar.maxDurabilityHp, destroyed)
+                if (destroyed) callbacks.onStructureRemovedSync(sid, chunkManager.currentLevel)
+            }
+            if (destroyed) {
+                callbacks.onToast("¡Una barricada se rompió!")
+            } else if (bar.durabilityHp <= bar.maxDurabilityHp * 0.55f) {
+                callbacks.onToast("Una barricada está agrietada — repárala")
+            }
+        },
+        onEntitySound = { kind, st, ex, ez ->
+            val d = kotlin.math.hypot(ex - player.x, ez - player.z)
+            if (d < 30f) {
+                val isUrgent = st.isHostileChase || st.isIncapacitated
+                audioEngine.triggerLevel1EntityCue(kind.ordinal, isUrgent, computeStereoPan(ex, ez), ((30f - d) / 30f).coerceIn(0.18f, 0.88f))
+            }
+        }
+    )
 
     private var viewportWidth = 1280
     private var viewportHeight = 720
@@ -376,6 +469,35 @@ class BackroomsRenderer(
     @Volatile var radioReceiving: Boolean = false
     @Volatile var onMultiplayerTick: ((dt: Float, localState: PlayerVisualState, level: LevelType, inAnomaly: Boolean) -> List<PlayerVisualState>)? = null
     @Volatile var onLocalNoiseSync: ((type: NoiseType, x: Float, z: Float, radius: Float, priority: Int, ts: Long) -> Unit)? = null
+
+    fun applyGraphicsSettings(settings: com.backrooms.vhs.game.GraphicsSettings, notifyScaleChange: Boolean = false) {
+        val clean = settings.sanitized()
+        val scaleChanged = kotlin.math.abs(clean.renderScale - graphicsSettings.renderScale) > 0.01f
+        graphicsSettings = clean
+        if (notifyScaleChange && scaleChanged) {
+            pendingFboScaleNotify = true
+        }
+    }
+
+    fun effectiveRenderScale(): Float {
+        val s = graphicsSettings
+        return if (isTitleMode && s.menuPowerSave) 0.70f else s.renderScale
+    }
+
+    fun effectiveFpsCap(): Int {
+        val s = graphicsSettings
+        return if (isTitleMode && s.menuPowerSave) 30 else s.fpsCap.fps
+    }
+
+    fun effectiveMaxLights(): Int {
+        val s = graphicsSettings
+        return if (isTitleMode && s.menuPowerSave) minOf(4, s.maxLights) else s.maxLights
+    }
+
+    fun effectiveVhsLite(): Boolean {
+        val s = graphicsSettings
+        return if (isTitleMode && s.menuPowerSave) true else s.vhsQuality.isLite
+    }
 
     fun emitNoiseEvent(x: Float, z: Float, radius: Float, type: NoiseType = NoiseType.WALK) {
         val ev = NoiseEvent(
@@ -471,6 +593,169 @@ class BackroomsRenderer(
         pendingServerHowlerHitDamage = maxOf(pendingServerHowlerHitDamage, damage.coerceIn(10f, 100f))
     }
 
+    fun enqueueGlAction(action: () -> Unit) {
+        pendingGlActions.add(action)
+    }
+
+    fun applyServerPowerCycle(state: com.backrooms.vhs.world.Level1PowerState, cycleId: Int, remainingSec: Float) {
+        enqueueGlAction {
+            serverPowerAuthoritative = true
+            val prevState = chunkManager.powerState
+            if (cycleId > 0 && cycleId != powerCycleId) {
+                powerCycleId = cycleId
+                com.backrooms.vhs.game.TradeSystem.onPowerCycleAdvanced(cycleId)
+            }
+            if (prevState != state) {
+                chunkManager.setPowerState(state, player.x, player.z)
+                audioEngine.triggerPowerTransition(state.ordinal)
+                callbacks.onToast("Energía Nivel 1: ${state.label}")
+            }
+            powerPhaseDurationSec = remainingSec.coerceAtLeast(10f)
+            powerCycleTimerSec = 0f
+        }
+    }
+
+    fun applyServerLevel1Entities(list: List<com.backrooms.vhs.game.Level1EntityManager.ServerL1EntitySnap>) {
+        pendingServerL1Entities = list
+    }
+
+    fun triggerServerLevel1Hit(kind: com.backrooms.vhs.world.Level1EntityKind, damage: Float, sanityDrain: Float, x: Float, z: Float) {
+        enqueueGlAction {
+            if (!isCreativeMode && !level1Entities.ghostImmortal) {
+                player.health = (player.health - damage).coerceAtLeast(0f)
+                player.sanity = (player.sanity - sanityDrain).coerceAtLeast(0f)
+                player.damageFlash = 1.0f
+                player.vhsSpike = maxOf(player.vhsSpike, 0.72f)
+                audioEngine.triggerDamageSound()
+                audioEngine.triggerLevel1EntityCue(kind.ordinal, true, computeStereoPan(x, z), 0.9f)
+            }
+        }
+    }
+
+    fun canReturnToPreviousPosition(): Boolean = synchronized(savedPositions) { savedPositions.isNotEmpty() }
+
+    private fun pushCurrentPositionForReturn() {
+        synchronized(savedPositions) {
+            if (savedPositions.size >= 12) savedPositions.removeFirst()
+            savedPositions.addLast(
+                com.backrooms.vhs.world.SavedPlayerPosition(
+                    level = chunkManager.currentLevel,
+                    floor = chunkManager.currentFloor,
+                    x = player.x,
+                    z = player.z,
+                    yawRad = player.yawRad
+                )
+            )
+        }
+    }
+
+    fun teleportToDebugTarget(target: com.backrooms.vhs.world.DebugTeleportTarget, onDone: (String) -> Unit = {}) {
+        enqueueGlAction {
+            pushCurrentPositionForReturn()
+            if (chunkManager.currentLevel != target.level || (target.level == LevelType.LEVEL_1 && chunkManager.currentFloor != target.floor)) {
+                chunkManager.setLevelAndFloor(target.level, target.floor, null)
+                audioEngine.baseHumFreq = target.level.baseHumFreq
+                callbacks.onLevelChanged(target.level)
+            }
+            chunkManager.requestChunksAround(target.landX, target.landZ)
+            val (sx, sz) = chunkManager.findSafePositionNear(target.landX, target.landZ, player.radius, player.height)
+            player.x = sx
+            player.z = sz
+            player.y = 0f
+            player.vy = 0f
+            player.isHiddenInLocker = false
+            player.posture = FurniturePosture.NONE
+            val dx = target.lookAtX - sx
+            val dz = target.lookAtZ - sz
+            if (kotlin.math.hypot(dx, dz) > 0.1f) {
+                player.yawRad = kotlin.math.atan2(dx, -dz)
+            }
+            player.pitchRad = -0.05f
+            stairCooldownSec = 1.4f
+            chunkManager.requestChunksAround(sx, sz)
+            val flrLbl = if (target.level == LevelType.LEVEL_1) " P${if (target.floor > 0) "+${target.floor}" else "${target.floor}"}" else ""
+            val msg = "TP → ${target.label}$flrLbl (${target.cx}, ${target.cz})"
+            callbacks.onToast(msg)
+            onDone(msg)
+        }
+    }
+
+    fun teleportToManualChunk(floor: Int, cx: Int, cz: Int) {
+        enqueueGlAction {
+            pushCurrentPositionForReturn()
+            val clampedFloor = floor.coerceIn(-1, 1)
+            val targetLevel = if (chunkManager.currentLevel == LevelType.LEVEL_0 && clampedFloor == 0) LevelType.LEVEL_0 else LevelType.LEVEL_1
+            if (chunkManager.currentLevel != targetLevel || (targetLevel == LevelType.LEVEL_1 && chunkManager.currentFloor != clampedFloor)) {
+                chunkManager.setLevelAndFloor(targetLevel, clampedFloor, null)
+                audioEngine.baseHumFreq = targetLevel.baseHumFreq
+                callbacks.onLevelChanged(targetLevel)
+            }
+            val wx = (cx + 0.5f) * Chunk.CHUNK_WORLD_SIZE
+            val wz = (cz + 0.5f) * Chunk.CHUNK_WORLD_SIZE
+            chunkManager.requestChunksAround(wx, wz)
+            val (sx, sz) = chunkManager.findSafePositionNear(wx, wz, player.radius, player.height)
+            player.x = sx; player.z = sz; player.y = 0f; player.vy = 0f
+            stairCooldownSec = 1.4f
+            chunkManager.requestChunksAround(sx, sz)
+            callbacks.onToast("TP manual → P${if (clampedFloor > 0) "+$clampedFloor" else "$clampedFloor"} ($cx, $cz)")
+        }
+    }
+
+    fun returnToPreviousDebugPosition() {
+        enqueueGlAction {
+            val prev = synchronized(savedPositions) {
+                if (savedPositions.isNotEmpty()) savedPositions.removeLast() else null
+            }
+            if (prev == null) {
+                callbacks.onToast("Sin posición previa guardada")
+                return@enqueueGlAction
+            }
+            if (chunkManager.currentLevel != prev.level || (prev.level == LevelType.LEVEL_1 && chunkManager.currentFloor != prev.floor)) {
+                chunkManager.setLevelAndFloor(prev.level, prev.floor, null)
+                audioEngine.baseHumFreq = prev.level.baseHumFreq
+                callbacks.onLevelChanged(prev.level)
+            }
+            chunkManager.requestChunksAround(prev.x, prev.z)
+            player.x = prev.x; player.z = prev.z; player.y = 0f; player.vy = 0f
+            player.yawRad = prev.yawRad
+            stairCooldownSec = 1.2f
+            callbacks.onToast("Posición restaurada")
+        }
+    }
+
+    fun getDebugEntitiesSnapshot(): List<com.backrooms.vhs.ui.DebugEntityInspectionItem> {
+        val list = ArrayList<com.backrooms.vhs.ui.DebugEntityInspectionItem>()
+        if (chunkManager.currentLevel == LevelType.LEVEL_0 && howler.active) {
+            list.add(
+                com.backrooms.vhs.ui.DebugEntityInspectionItem(
+                    id = howler.id,
+                    label = "Howler (Bacteria)",
+                    kindName = "HOWLER",
+                    stateName = howler.state.name,
+                    floor = 0,
+                    distanceMeters = howler.distanceTo(player.x, player.z),
+                    statusTimerSec = ((howler.blindedUntilMs - System.currentTimeMillis()).coerceAtLeast(0L) / 1000f),
+                    isDebug = howler.isDebugSpawned
+                )
+            )
+        }
+        for (e in level1Entities.getEntitiesSnapshot()) {
+            list.add(
+                com.backrooms.vhs.ui.DebugEntityInspectionItem(
+                    id = e.id,
+                    label = e.kind.displayName,
+                    kindName = e.kind.name,
+                    stateName = e.state.label,
+                    floor = e.floor,
+                    distanceMeters = e.distanceTo(player.x, player.z),
+                    statusTimerSec = e.remainingStatusSec(),
+                    isDebug = e.isDebug
+                )
+            )
+        }
+        return list.sortedBy { it.distanceMeters }
+    }
+
     @Volatile var requestPlaceStructure: PropType? = null
     @Volatile var requestInteractProp = false
     @Volatile var requestResetSeed: Long? = null
@@ -533,6 +818,9 @@ class BackroomsRenderer(
         lineProgram = 0
         vhsProgram = 0
         uVhsTexelSize = -1
+        uVhsLite = -1
+        appliedFboScale = -1f
+        currentFarPlane = -1f
         quadVbo = 0
         flareVbo = 0
         highlightVbo = 0
@@ -559,10 +847,101 @@ class BackroomsRenderer(
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         viewportWidth = width.coerceAtLeast(1)
         viewportHeight = height.coerceAtLeast(1)
-        Matrix.perspectiveM(projMatrix, 0, 72f, viewportWidth.toFloat() / viewportHeight.toFloat(), 0.08f, 52f)
+        currentFarPlane = -1f
+        ensureDynamicProjection(46f)
         if (glAssetsReady) {
-            recreateVhsFbo(viewportWidth, viewportHeight)
+            ensureScaledVhsFbo()
         }
+    }
+
+    private fun ensureScaledVhsFbo() {
+        val scale = effectiveRenderScale()
+        val targetW = (viewportWidth * scale).toInt().coerceAtLeast(240)
+        val targetH = (viewportHeight * scale).toInt().coerceAtLeast(135)
+        if (!fboReady || fboId == 0 || fboWidth != targetW || fboHeight != targetH || kotlin.math.abs(appliedFboScale - scale) > 0.005f) {
+            recreateVhsFbo(targetW, targetH)
+            appliedFboScale = scale
+            if (pendingFboScaleNotify) {
+                pendingFboScaleNotify = false
+                callbacks.onFboScaleApplied(scale)
+            }
+        }
+    }
+
+    private fun ensureDynamicProjection(desiredFar: Float) {
+        val clampedFar = desiredFar.coerceIn(18f, 52f)
+        if (currentFarPlane < 0f || kotlin.math.abs(clampedFar - currentFarPlane) > 0.6f) {
+            currentFarPlane = clampedFar
+            Matrix.perspectiveM(
+                projMatrix,
+                0,
+                72f,
+                viewportWidth.toFloat() / viewportHeight.toFloat(),
+                0.08f,
+                currentFarPlane
+            )
+        }
+    }
+
+    private fun extractFrustumPlanes(m: FloatArray) {
+        // Left: row3 + row0
+        setNormalizedPlane(0, m[3] + m[0], m[7] + m[4], m[11] + m[8], m[15] + m[12])
+        // Right: row3 - row0
+        setNormalizedPlane(4, m[3] - m[0], m[7] - m[4], m[11] - m[8], m[15] - m[12])
+        // Bottom: row3 + row1
+        setNormalizedPlane(8, m[3] + m[1], m[7] + m[5], m[11] + m[9], m[15] + m[13])
+        // Top: row3 - row1
+        setNormalizedPlane(12, m[3] - m[1], m[7] - m[5], m[11] - m[9], m[15] - m[13])
+        // Near: row3 + row2
+        setNormalizedPlane(16, m[3] + m[2], m[7] + m[6], m[11] + m[10], m[15] + m[14])
+        // Far: row3 - row2
+        setNormalizedPlane(20, m[3] - m[2], m[7] - m[6], m[11] - m[10], m[15] - m[14])
+    }
+
+    private fun setNormalizedPlane(offset: Int, a: Float, b: Float, c: Float, d: Float) {
+        val len = sqrt(a * a + b * b + c * c).coerceAtLeast(0.0001f)
+        val inv = 1f / len
+        frustumPlanes[offset] = a * inv
+        frustumPlanes[offset + 1] = b * inv
+        frustumPlanes[offset + 2] = c * inv
+        frustumPlanes[offset + 3] = d * inv
+    }
+
+    private fun isAabbInFrustum(minX: Float, minY: Float, minZ: Float, maxX: Float, maxY: Float, maxZ: Float): Boolean {
+        var i = 0
+        while (i < 24) {
+            val a = frustumPlanes[i]
+            val b = frustumPlanes[i + 1]
+            val c = frustumPlanes[i + 2]
+            val d = frustumPlanes[i + 3]
+            val px = if (a >= 0f) maxX else minX
+            val py = if (b >= 0f) maxY else minY
+            val pz = if (c >= 0f) maxZ else minZ
+            if (a * px + b * py + c * pz + d < 0f) return false
+            i += 4
+        }
+        return true
+    }
+
+    private fun computeShouldRenderPortalPreview(level: LevelType): Boolean {
+        if (level != LevelType.LEVEL_1) return false
+        val maxStairDistSq = 18f * 18f
+        val activeFloor = chunkManager.currentFloor
+        for (chunk in chunkManager.getLoadedChunks()) {
+            if (chunk.isPortalPreview || chunk.level != LevelType.LEVEL_1 || chunk.floor != activeFloor) continue
+            val portal = chunk.stairPortal ?: continue
+            val dx = portal.worldX - eyeWorldX
+            val dz = portal.worldZ - eyeWorldZ
+            if (dx * dx + dz * dz > maxStairDistSq) continue
+            if (isAabbInFrustum(
+                    portal.worldX - 5.0f, -4.5f, portal.worldZ - 5.0f,
+                    portal.worldX + 5.0f, 7.0f, portal.worldZ + 5.0f
+                )
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun wrappedTimeSec(): Float {
@@ -596,6 +975,7 @@ class BackroomsRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        val frameStartNs = System.nanoTime()
         val level = chunkManager.currentLevel
         if (!glAssetsReady) {
             // Emit fast clear frames first so Android SurfaceSyncGroup completes in < 20ms.
@@ -626,7 +1006,7 @@ class BackroomsRenderer(
                     createDoorMeshes()
                     buildPreviewRenderer.initGl()
                     chalkDecalRenderer.init()
-                    recreateVhsFbo(viewportWidth, viewportHeight)
+                    ensureScaledVhsFbo()
                     initStep = 2
                 }
 
@@ -640,17 +1020,14 @@ class BackroomsRenderer(
             return
         }
 
-        // Strict baseline reset on screen framebuffer at start of every frame
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        resetBaseGlState(viewportWidth, viewportHeight, level.fogR, level.fogG, level.fogB)
-
-        val now = System.nanoTime()
+        val now = frameStartNs
         val dt = ((now - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
         lastFrameNs = now
         simTimeSec += dt
 
         handlePendingCommands()
         disposeQueuedVbos()
+        ensureScaledVhsFbo()
 
         if (!isTitleMode && !isPaused && !isGameOver) {
             updateGameplay(dt)
@@ -668,6 +1045,7 @@ class BackroomsRenderer(
         audioEngine.level1PowerOrdinal = chunkManager.powerState.ordinal
 
         chunkManager.requestChunksAround(player.x, player.z)
+        // Strictly upload at most 1 dirty chunk VBO set per frame to avoid thermal/FPS spikes
         for (chunk in chunkManager.getLoadedChunks()) {
             if (chunk.dirtyMesh && chunk.cpuBatches.isNotEmpty()) {
                 uploadChunkBatches(chunk)
@@ -676,40 +1054,43 @@ class BackroomsRenderer(
         }
 
         val activeLevel = chunkManager.currentLevel
-        updateCameraMatrices()
-        flareLamps.clear()
-        for (i in thrownFlares.indices) {
-            val fl = thrownFlares[i]
-            val pulse = 0.85f + 0.15f * sin(simTimeSec * 14f + i * 2.1f)
-            val fade = (fl.lifeLeft / 5f).coerceIn(0f, 1f)
-            flareLamps.add(
-                LampNode(
-                    x = fl.x, y = fl.y + 0.16f, z = fl.z,
-                    r = 1.0f, g = 0.34f, b = 0.14f,
-                    radius = 14.5f, intensity = 1.85f * pulse * fade,
-                    phase = i.toFloat(), speed = 0f,
-                    isRedAnomaly = true, isStableRefuge = false,
-                    flareScale = 0.72f
-                )
-            )
-        }
-        lightManager.update(
-            player.x,
-            player.z,
-            simTimeSec,
-            chunkManager.getLoadedChunks(),
-            flareLamps,
-            activeFloor = chunkManager.currentFloor,
-            powerState = chunkManager.powerState
-        )
-
         val isL1Frame = activeLevel == LevelType.LEVEL_1
         val fpFrame = if (isL1Frame) chunkManager.getLevel1FloorProfile() else null
         val blackoutFrame = isL1Frame && chunkManager.powerState == com.backrooms.vhs.world.Level1PowerState.BLACKOUT
+        val flickerFrame = isL1Frame && chunkManager.powerState == com.backrooms.vhs.world.Level1PowerState.FLICKER
+        val fogDFrame = when {
+            blackoutFrame -> (fpFrame?.fogDensity ?: activeLevel.fogDensity) + 0.028f
+            flickerFrame && fpFrame != null -> fpFrame.fogDensity + 0.008f
+            fpFrame != null -> fpFrame.fogDensity
+            else -> activeLevel.fogDensity
+        }
+        val desiredFarPlane = when {
+            blackoutFrame -> 24f
+            isL1Frame && chunkManager.currentFloor == -1 -> 34f
+            else -> (3.6f / fogDFrame.coerceAtLeast(0.06f) + 6f).coerceIn(28f, 48f)
+        }
+        ensureDynamicProjection(desiredFarPlane)
+        updateCameraMatrices()
+        portalPreviewRenderedThisFrame = computeShouldRenderPortalPreview(activeLevel)
+
+        lightManager.update(
+            playerX = player.x,
+            playerZ = player.z,
+            timeSec = simTimeSec,
+            chunks = chunkManager.getLoadedChunks(),
+            thrownFlares = thrownFlares,
+            activeFloor = chunkManager.currentFloor,
+            powerState = chunkManager.powerState,
+            requestedMaxLights = effectiveMaxLights(),
+            maxVisibleRange = currentFarPlane,
+            includePortalPreview = portalPreviewRenderedThisFrame
+        )
+
         val clearFogR = when { blackoutFrame -> 0.008f; fpFrame != null -> fpFrame.fogR; else -> activeLevel.fogR }
         val clearFogG = when { blackoutFrame -> 0.012f; fpFrame != null -> fpFrame.fogG; else -> activeLevel.fogG }
         val clearFogB = when { blackoutFrame -> 0.018f; fpFrame != null -> fpFrame.fogB; else -> activeLevel.fogB }
 
+        frameDrawCalls = 0
         val wrappedTime = wrappedTimeSec()
         val useVhsFbo = fboReady && fboId != 0 && fboColorTexId != 0 && vhsProgram != 0
         if (useVhsFbo) {
@@ -717,6 +1098,7 @@ class BackroomsRenderer(
             resetBaseGlState(fboWidth, fboHeight, clearFogR, clearFogG, clearFogB)
             renderScene(activeLevel)
             renderChalkMarks(activeLevel)
+            renderPuddleRipples()
             renderThrowArcPreview()
             buildPreviewRenderer.render(viewProjMatrix, wrappedTime, buildMode, buildMode.targetDismantleProp)
             restoreOpaqueDepthState()
@@ -733,8 +1115,6 @@ class BackroomsRenderer(
             GLES30.glDepthMask(false)
             GLES30.glColorMask(true, true, true, true)
             GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
-            GLES30.glClearColor(clearFogR, clearFogG, clearFogB, 1.0f)
-            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
             renderVhsPostProcess(dt, wrappedTime)
             restoreOpaqueDepthState()
         } else {
@@ -742,6 +1122,7 @@ class BackroomsRenderer(
             resetBaseGlState(viewportWidth, viewportHeight, clearFogR, clearFogG, clearFogB)
             renderScene(activeLevel)
             renderChalkMarks(activeLevel)
+            renderPuddleRipples()
             renderThrowArcPreview()
             buildPreviewRenderer.render(viewProjMatrix, wrappedTime, buildMode, buildMode.targetDismantleProp)
             restoreOpaqueDepthState()
@@ -751,7 +1132,9 @@ class BackroomsRenderer(
             restoreOpaqueDepthState()
         }
 
-        if (simTimeSec - lastHudPostSec > 0.06f) {
+        // Throttle Compose HUD telemetry to ~7 Hz (2 Hz in title menu) + visible change detection
+        val hudInterval = if (isTitleMode) 0.50f else 0.14f
+        if (simTimeSec - lastHudPostSec >= hudInterval) {
             lastHudPostSec = simTimeSec
             val targetProp = currentTargetProp
             val targetDoor = currentTargetDoor
@@ -765,100 +1148,222 @@ class BackroomsRenderer(
                 targetProp != null -> targetProp.displayPrompt
                 else -> null
             }
-            val isContainer = targetNote == null && targetDoor == null && targetProp?.isContainer == true
-            val isInspectedEmpty = isContainer && targetProp?.isInspectedEmpty == true
-            val hasInteract = player.isHiddenInLocker || player.posture != FurniturePosture.NONE || targetNote != null || targetDoor != null || (targetProp != null && !isInspectedEmpty && (
-                targetProp.isTransition ||
-                    targetProp.type == PropType.CRAFTING_BENCH ||
-                    targetProp.type == PropType.STORAGE_CRATE ||
-                    targetProp.type == PropType.CORPSE_BACKPACK ||
-                    targetProp.type == PropType.DROPPED_ITEM ||
-                    targetProp.isCrtDesk ||
-                    targetProp.pickupItem != null ||
-                    targetProp.isFakeDoor ||
-                    targetProp.isNoClipRelic ||
-                    targetProp.isNpc ||
-                    (targetProp.seatPosture != FurniturePosture.NONE && !targetProp.isAnomalousFurniture) ||
-                    targetProp.isHideSpot ||
-                    isContainer
-                ))
+            val qHealth = kotlin.math.round(player.health).toInt()
+            val qSanity = kotlin.math.round(player.sanity).toInt()
+            val qBattery = kotlin.math.round(player.battery).toInt()
+            val qStamina = kotlin.math.round(player.stamina).toInt()
             val holdingFlashlight = localEquippedItem == ItemType.FLASHLIGHT
-            val isLvl0 = activeLevel == LevelType.LEVEL_0
-            val activeEntityDist = if (isLvl0) {
-                if (howler.active) howler.distanceTo(player.x, player.z) else 999f
-            } else {
-                if (isCreativeMode) 999f else entity.distanceTo(player.x, player.z)
-            }
-            val activeBlinded = if (isLvl0) howler.isBlindedNow() else (entity.behavior == EntityBehavior.STUNNED || entity.blindedTimer > 0f)
-            val activeChasing = if (isLvl0) {
-                howler.active && howler.state == HowlerState.CHASE
-            } else {
-                !isCreativeMode && (entity.behavior == EntityBehavior.CHASE || entity.behavior == EntityBehavior.BREAK_DOOR)
-            }
-            callbacks.onHudSnapshot(
-                HudSnapshot(
-                    level = activeLevel,
-                    level0Zone = chunkManager.getChunkZoneAt(player.x, player.z),
-                    zone = player.currentZone,
-                    health = player.health,
-                    sanity = player.sanity,
-                    battery = player.battery,
-                    stamina = player.stamina,
-                    flashlightOn = holdingFlashlight && player.flashlightOn,
-                    holdingFlashlight = holdingFlashlight,
-                    isCrouching = player.isCrouching,
-                    isSprinting = player.isSprinting,
-                    isHidden = player.isHidden,
-                    isHiddenInLocker = player.isHiddenInLocker,
-                    isEntityBlinded = activeBlinded,
-                    entityBehavior = if (isCreativeMode || isLvl0) EntityBehavior.PATROL else entity.behavior,
-                    elapsedTimeSec = player.elapsedTimeSec,
-                    entityDistance = activeEntityDist,
-                    entityChasing = activeChasing,
-                    targetLabel = label,
-                    targetType = if (targetDoor != null) null else targetProp?.type,
-                    targetStructureId = if (targetDoor != null) null else targetProp?.structureId,
-                    targetIsTransition = targetDoor == null && targetProp?.isTransition == true,
-                    targetIsDismantlable = targetDoor == null && targetProp?.isDismantlable == true,
-                    targetIsDoor = targetDoor != null,
-                    targetIsContainer = isContainer,
-                    targetCanLoot = isContainer && !isInspectedEmpty && (targetProp?.isHideSpot != true || targetProp.isLooted == false),
-                    targetHasInteract = hasInteract,
-                    dismantleProgress = player.dismantleProgress,
-                    playerX = player.x,
-                    playerZ = player.z,
-                    playerYawRad = player.yawRad,
-                    mapVersion = mapManager.mapVersion,
-                    inDarkZone = chunkManager.isInDarkZone(player.x, player.z),
-                    creativeMode = isCreativeMode,
-                    blindOverlayAlpha = if (smokeClouds.any { c ->
-                            val dx = player.x - c.x; val dz = player.z - c.z
-                            dx * dx + dz * dz < c.radius * c.radius * 0.45f
-                        }) 0.35f else 0f,
-                    level1Floor = chunkManager.currentFloor,
-                    level1PowerState = chunkManager.powerState,
-                    level1ZoneName = if (activeLevel == LevelType.LEVEL_1) {
-                        chunkManager.getCurrentLevel1Zone(player.x, player.z)?.displayName.orEmpty()
-                    } else "",
-                    activeChunksCount = chunkManager.getActiveChunkCount(),
-                    portalPreviewCount = chunkManager.getPortalPreviewCount(),
-                    stairFadeAlpha = stairFadeAlpha,
-                    level1EntityName = if (activeLevel == LevelType.LEVEL_1) entity.level1Kind?.displayName.orEmpty() else "",
-                    equippedItem = localEquippedItem,
-                    extinguisherChargePct = localExtinguisherChargePct,
-                    isSprayingExtinguisher = audioEngine.isSprayingExtinguisher,
-                    howlerActive = isLvl0 && howler.active,
-                    howlerState = howler.state,
-                    howlerDistance = if (isLvl0 && howler.active) howler.distanceTo(player.x, player.z) else 999f,
-                    build = buildMode.toHudSnapshot(),
-                    chalk = chalkMode.snapshot(callbacks.getChalkTapeCount()),
-                    notePlacement = notePlacementMode.snapshot(callbacks.getNoteItemCount())
+            val flags = (if (holdingFlashlight && player.flashlightOn) 1 else 0) or
+                (if (player.isCrouching) 2 else 0) or
+                (if (player.isSprinting) 4 else 0) or
+                (if (player.isHidden) 8 else 0) or
+                (if (buildMode.active) 16 else 0) or
+                (if (chalkMode.active) 32 else 0) or
+                (if (notePlacementMode.active) 64 else 0) or
+                (if (audioEngine.isSprayingExtinguisher) 128 else 0) or
+                (if (player.dismantleProgress > 0.01f) 256 else 0) or
+                ((localEquippedItem?.ordinal ?: 63) shl 10)
+            val changed = qHealth != lastHudSigHealth ||
+                qSanity != lastHudSigSanity ||
+                qBattery != lastHudSigBattery ||
+                qStamina != lastHudSigStamina ||
+                chunkManager.currentFloor != lastHudSigFloor ||
+                chunkManager.powerState.ordinal != lastHudSigPower ||
+                mapManager.mapVersion != lastHudSigMapVer ||
+                label != lastHudSigLabel ||
+                flags != lastHudSigFlags ||
+                (simTimeSec - lastHudForceSec >= 0.45f)
+
+            if (changed) {
+                lastHudSigHealth = qHealth
+                lastHudSigSanity = qSanity
+                lastHudSigBattery = qBattery
+                lastHudSigStamina = qStamina
+                lastHudSigFloor = chunkManager.currentFloor
+                lastHudSigPower = chunkManager.powerState.ordinal
+                lastHudSigMapVer = mapManager.mapVersion
+                lastHudSigLabel = label
+                lastHudSigFlags = flags
+                lastHudForceSec = simTimeSec
+
+                val isContainer = targetNote == null && targetDoor == null && targetProp?.isContainer == true
+                val isInspectedEmpty = isContainer && targetProp?.isInspectedEmpty == true
+                val hasInteract = player.isHiddenInLocker || player.posture != FurniturePosture.NONE || targetNote != null || targetDoor != null || (targetProp != null && !isInspectedEmpty && (
+                    targetProp.isTransition ||
+                        targetProp.type == PropType.CRAFTING_BENCH ||
+                        targetProp.type == PropType.STORAGE_CRATE ||
+                        targetProp.type == PropType.CORPSE_BACKPACK ||
+                        targetProp.type == PropType.DROPPED_ITEM ||
+                        targetProp.isCrtDesk ||
+                        targetProp.pickupItem != null ||
+                        targetProp.isFakeDoor ||
+                        targetProp.isNoClipRelic ||
+                        targetProp.isNpc ||
+                        targetProp.isLevel2Hook ||
+                        targetProp.isDamagedBarricade ||
+                        (targetProp.seatPosture != FurniturePosture.NONE && !targetProp.isAnomalousFurniture) ||
+                        targetProp.isHideSpot ||
+                        isContainer
+                    ))
+                val isLvl0 = activeLevel == LevelType.LEVEL_0
+                val nearestL1 = if (!isLvl0) level1Entities.nearestTo(player.x, player.z, chunkManager.currentFloor) else null
+                val activeEntityDist = if (isLvl0) {
+                    if (howler.active) howler.distanceTo(player.x, player.z) else 999f
+                } else {
+                    nearestL1?.distanceTo(player.x, player.z) ?: 999f
+                }
+                val activeBlinded = if (isLvl0) howler.isBlindedNow() else (nearestL1?.isBlindedOrStunned() == true)
+                val activeChasing = if (isLvl0) {
+                    howler.active && howler.state == HowlerState.CHASE
+                } else {
+                    nearestL1?.state?.isHostileChase == true
+                }
+                val mappedBehavior = when {
+                    isLvl0 -> EntityBehavior.PATROL
+                    nearestL1 == null -> EntityBehavior.PATROL
+                    nearestL1.state.isHostileChase -> EntityBehavior.CHASE
+                    nearestL1.state.isIncapacitated -> EntityBehavior.STUNNED
+                    nearestL1.state == com.backrooms.vhs.game.L1EntityState.INVESTIGATE_NOISE ||
+                        nearestL1.state == com.backrooms.vhs.game.L1EntityState.STALK ||
+                        nearestL1.state == com.backrooms.vhs.game.L1EntityState.TRACK_LIGHT -> EntityBehavior.INVESTIGATE
+                    else -> EntityBehavior.PATROL
+                }
+                val qEntityDist = kotlin.math.round(activeEntityDist * 2f) * 0.5f
+                val qPlayerX = kotlin.math.round(player.x * 10f) * 0.1f
+                val qPlayerZ = kotlin.math.round(player.z * 10f) * 0.1f
+                val qYaw = kotlin.math.round(player.yawRad * 50f) * 0.02f
+                val inSmoke = smokeClouds.isNotEmpty() && smokeClouds.any { c ->
+                    val dx = player.x - c.x; val dz = player.z - c.z
+                    dx * dx + dz * dz < c.radius * c.radius * 0.45f
+                }
+                callbacks.onHudSnapshot(
+                    HudSnapshot(
+                        level = activeLevel,
+                        level0Zone = chunkManager.getChunkZoneAt(player.x, player.z),
+                        zone = player.currentZone,
+                        health = qHealth.toFloat(),
+                        sanity = qSanity.toFloat(),
+                        battery = qBattery.toFloat(),
+                        stamina = qStamina.toFloat(),
+                        flashlightOn = holdingFlashlight && player.flashlightOn,
+                        holdingFlashlight = holdingFlashlight,
+                        isCrouching = player.isCrouching,
+                        isSprinting = player.isSprinting,
+                        isHidden = player.isHidden,
+                        isHiddenInLocker = player.isHiddenInLocker,
+                        isEntityBlinded = activeBlinded,
+                        entityBehavior = mappedBehavior,
+                        elapsedTimeSec = kotlin.math.floor(player.elapsedTimeSec),
+                        entityDistance = qEntityDist,
+                        entityChasing = activeChasing,
+                        targetLabel = label,
+                        targetType = if (targetDoor != null) null else targetProp?.type,
+                        targetStructureId = if (targetDoor != null) null else targetProp?.structureId,
+                        targetIsTransition = targetDoor == null && targetProp?.isTransition == true,
+                        targetIsDismantlable = targetDoor == null && targetProp?.isDismantlable == true,
+                        targetIsDoor = targetDoor != null,
+                        targetIsContainer = isContainer,
+                        targetCanLoot = isContainer && !isInspectedEmpty && (targetProp?.isHideSpot != true || targetProp.isLooted == false),
+                        targetHasInteract = hasInteract,
+                        dismantleProgress = player.dismantleProgress,
+                        playerX = qPlayerX,
+                        playerZ = qPlayerZ,
+                        playerYawRad = qYaw,
+                        mapVersion = mapManager.mapVersion,
+                        inDarkZone = chunkManager.isInDarkZone(player.x, player.z),
+                        creativeMode = isCreativeMode,
+                        blindOverlayAlpha = if (inSmoke) 0.35f else 0f,
+                        level1Floor = chunkManager.currentFloor,
+                        level1PowerState = chunkManager.powerState,
+                        level1ZoneName = if (activeLevel == LevelType.LEVEL_1) {
+                            chunkManager.getCurrentLevel1Zone(player.x, player.z)?.displayName.orEmpty()
+                        } else "",
+                        activeChunksCount = chunkManager.getActiveChunkCount(),
+                        portalPreviewCount = chunkManager.getPortalPreviewCount(),
+                        stairFadeAlpha = stairFadeAlpha,
+                        level1EntityName = if (!isLvl0) nearestL1?.kind?.displayName.orEmpty() else "",
+                        equippedItem = localEquippedItem,
+                        extinguisherChargePct = kotlin.math.round(localExtinguisherChargePct),
+                        isSprayingExtinguisher = audioEngine.isSprayingExtinguisher,
+                        howlerActive = isLvl0 && howler.active,
+                        howlerState = howler.state,
+                        howlerDistance = if (isLvl0 && howler.active) qEntityDist else 999f,
+                        build = buildMode.toHudSnapshot(),
+                        chalk = chalkMode.snapshot(callbacks.getChalkTapeCount()),
+                        notePlacement = notePlacementMode.snapshot(callbacks.getNoteItemCount())
+                    )
                 )
-            )
+            }
+        }
+
+        // Measure frame work time & emit Performance Monitor telemetry every ~0.7s when active
+        val workNs = System.nanoTime() - frameStartNs
+        if (perfMonitorEnabled) {
+            perfFrameCount++
+            perfAccumWorkMs += workNs / 1_000_000f
+            val elapsedNs = System.nanoTime() - perfLastEmitNs
+            if (elapsedNs >= 700_000_000L) {
+                val secs = (elapsedNs / 1_000_000_000f).coerceAtLeast(0.05f)
+                val avgFps = kotlin.math.round(perfFrameCount / secs).toInt().coerceAtLeast(0)
+                val avgWorkMs = if (perfFrameCount > 0) perfAccumWorkMs / perfFrameCount else 0f
+                perfFrameCount = 0
+                perfAccumWorkMs = 0f
+                perfLastEmitNs = System.nanoTime()
+                callbacks.onPerfMetrics(
+                    com.backrooms.vhs.game.PerfMetricsSnapshot(
+                        fps = avgFps,
+                        frameMs = avgWorkMs,
+                        renderScale = effectiveRenderScale(),
+                        activeLights = lightManager.activeLightCount,
+                        maxLights = lightManager.lastBudgetMaxLights,
+                        loadedChunks = chunkManager.getLoadedChunks().size,
+                        portalPreviewActive = portalPreviewRenderedThisFrame,
+                        drawCalls = frameDrawCalls
+                    )
+                )
+            }
+        }
+
+        // Efficient zero-busy-wait frame pacing (30 / 60 FPS; 0 = unlocked native refresh)
+        val targetFps = effectiveFpsCap()
+        if (targetFps > 0) {
+            val targetNs = 1_000_000_000L / targetFps
+            val remainingNs = targetNs - (System.nanoTime() - frameStartNs)
+            if (remainingNs > 1_200_000L) {
+                val sleepNs = remainingNs - 500_000L
+                try {
+                    Thread.sleep(sleepNs / 1_000_000L, (sleepNs % 1_000_000L).toInt())
+                } catch (_: InterruptedException) {
+                }
+            }
+        }
+    }
+
+    private fun rollPowerPhaseDuration(state: com.backrooms.vhs.world.Level1PowerState, floor: Int): Float {
+        val rng = kotlin.random.Random
+        return when (state) {
+            com.backrooms.vhs.world.Level1PowerState.LIGHT_ON -> {
+                val base = com.backrooms.vhs.game.LEVEL1_CONFIG.LIGHT_ON_MIN_SEC +
+                    rng.nextFloat() * (com.backrooms.vhs.game.LEVEL1_CONFIG.LIGHT_ON_MAX_SEC - com.backrooms.vhs.game.LEVEL1_CONFIG.LIGHT_ON_MIN_SEC)
+                if (floor == -1) base * com.backrooms.vhs.game.LEVEL1_CONFIG.FLOOR_BASEMENT.lightOnDurationMult else base
+            }
+            com.backrooms.vhs.world.Level1PowerState.FLICKER -> {
+                com.backrooms.vhs.game.LEVEL1_CONFIG.FLICKER_MIN_SEC +
+                    rng.nextFloat() * (com.backrooms.vhs.game.LEVEL1_CONFIG.FLICKER_MAX_SEC - com.backrooms.vhs.game.LEVEL1_CONFIG.FLICKER_MIN_SEC)
+            }
+            com.backrooms.vhs.world.Level1PowerState.BLACKOUT -> {
+                com.backrooms.vhs.game.LEVEL1_CONFIG.BLACKOUT_MIN_SEC +
+                    rng.nextFloat() * (com.backrooms.vhs.game.LEVEL1_CONFIG.BLACKOUT_MAX_SEC - com.backrooms.vhs.game.LEVEL1_CONFIG.BLACKOUT_MIN_SEC)
+            }
         }
     }
 
     private fun handlePendingCommands() {
+        while (true) {
+            val action = pendingGlActions.poll() ?: break
+            action.invoke()
+        }
+
         val newSeed = requestResetSeed
         if (newSeed != null) {
             requestResetSeed = null
@@ -868,7 +1373,12 @@ class BackroomsRenderer(
             player.reset(sx, sz, LevelType.LEVEL_0)
             entity.resetAround(sx, sz)
             howler.resetAll()
+            level1Entities.resetAll()
+            com.backrooms.vhs.game.TradeSystem.resetAll()
             hallucinationSystem.reset()
+            powerCycleId = 1
+            powerCycleTimerSec = 0f
+            powerPhaseDurationSec = rollPowerPhaseDuration(com.backrooms.vhs.world.Level1PowerState.LIGHT_ON, 0)
             audioEngine.baseHumFreq = LevelType.LEVEL_0.baseHumFreq
             lastMapCellX = Int.MIN_VALUE; lastMapCellZ = Int.MIN_VALUE
             transitionTarget = null; transitionNoise = 0f; isGameOver = false
@@ -977,11 +1487,15 @@ class BackroomsRenderer(
 
         if (requestCyclePowerState) {
             requestCyclePowerState = false
-            val next = chunkManager.powerState.next()
+            val prev = chunkManager.powerState
+            val next = prev.next()
             powerCycleTimerSec = 0f
+            powerPhaseDurationSec = rollPowerPhaseDuration(next, chunkManager.currentFloor)
             chunkManager.setPowerState(next, player.x, player.z)
-            if (chunkManager.currentLevel == LevelType.LEVEL_1) {
-                entity.level1Kind = com.backrooms.vhs.world.Level1EntityKind.pickByPower(kotlin.random.Random.nextDouble(), next)
+            audioEngine.triggerPowerTransition(next.ordinal)
+            if (prev == com.backrooms.vhs.world.Level1PowerState.BLACKOUT && next == com.backrooms.vhs.world.Level1PowerState.LIGHT_ON) {
+                powerCycleId++
+                com.backrooms.vhs.game.TradeSystem.onPowerCycleAdvanced(powerCycleId)
             }
             callbacks.onToast("Energía Nivel 1: ${next.label}")
         }
@@ -1328,21 +1842,16 @@ class BackroomsRenderer(
                     }
                 }
             } else {
-                val edx = entity.x - player.x
-                val edz = entity.z - player.z
-                val eDist = kotlin.math.hypot(edx, edz)
-                val forwardDot = (edx * dirX + edz * dirZ) / eDist.coerceAtLeast(0.001f)
-                val inSprayCone = eDist < 2.2f || (eDist < 7.4f && forwardDot > 0.42f)
-                if (inSprayCone) {
-                    if (isEntityAuthoritative) {
-                        entity.blind(3.8f)
-                    } else {
-                        callbacks.onEntityBlindedSync(3.8f)
-                    }
+                val hits = if (isEntityAuthoritative || level1Entities.getEntitiesOnFloor(chunkManager.currentFloor).any { it.isDebug }) {
+                    level1Entities.applyExtinguisherCloud(player.x, player.z, dirX, dirZ, chunkManager.currentFloor)
+                } else 0
+                if (hits > 0) {
                     if (extinguisherBlindToastCooldown <= 0f) {
                         extinguisherBlindToastCooldown = 2.6f
-                        callbacks.onToast("Entidad cegada por el humo — ¡corre!")
+                        callbacks.onToast("Humo impactó entidad — ¡corre!")
                     }
+                } else if (!isEntityAuthoritative) {
+                    callbacks.onEntityBlindedSync(4.5f)
                 }
             }
         }
@@ -1410,7 +1919,18 @@ class BackroomsRenderer(
             chunkManager.getCollidersNear(player.x, player.z, 2.5f, nearbyColliders)
         }
         val wasMounted = player.posture != FurniturePosture.NONE
-        val stepNoise = player.moveWithSliding(moveInputX, moveInputY, isHoldingSprint, isCreativeMode, dt, nearbyColliders)
+        val inPuddle = chunkManager.currentLevel == LevelType.LEVEL_1 &&
+            player.isGrounded &&
+            chunkManager.isPointInPuddle(player.x, player.z)
+        val stepNoise = player.moveWithSliding(
+            moveInputX,
+            moveInputY,
+            isHoldingSprint,
+            isCreativeMode,
+            dt,
+            nearbyColliders,
+            inPuddle = inPuddle
+        )
         if (wasMounted && player.posture == FurniturePosture.NONE && !player.isHiddenInLocker &&
             chunkManager.isPositionBlocked(player.x, player.z, player.y, player.radius, player.height, nearbyColliders)
         ) {
@@ -1426,31 +1946,74 @@ class BackroomsRenderer(
             player.z = uz
         }
         audioEngine.isWalking = player.isMoving && player.isGrounded
+        audioEngine.isWalkingInPuddle = inPuddle && player.isMoving && player.isGrounded
 
-        // Level 1: Automatic blackout cycle + walkable bidirectional stair ramp & portal transition
+        // Decoupled 12 Hz fixed accumulator for AI, LoS, hallucinations, and puddle ripple aging
+        aiTickAccumSec = (aiTickAccumSec + dt).coerceAtMost(0.25f)
+        val runAiStep = aiTickAccumSec >= (1f / 12f)
+        val aiStepDt = if (runAiStep) aiTickAccumSec else 0f
+        if (runAiStep) aiTickAccumSec = 0f
+
+        // Update & emit expanding water ripples + wet splash cues in puddles (aged at 12 Hz)
+        if (runAiStep && puddleRipples.isNotEmpty()) {
+            var ri = puddleRipples.size - 1
+            while (ri >= 0) {
+                val r = puddleRipples[ri]
+                r.ageSec += aiStepDt
+                if (r.ageSec >= r.maxAgeSec) puddleRipples.removeAt(ri)
+                ri--
+            }
+        }
+        if (inPuddle && player.isMoving && player.isGrounded) {
+            puddleSplashTimer -= dt
+            if (puddleSplashTimer <= 0f) {
+                puddleSplashTimer = when {
+                    player.isSprinting -> 0.24f
+                    player.isCrouching -> 0.56f
+                    else -> 0.38f
+                }
+                if (puddleRipples.size < 16) {
+                    puddleRipples.add(
+                        com.backrooms.vhs.world.PuddleRipple(
+                            x = player.x,
+                            z = player.z,
+                            ageSec = 0f,
+                            maxAgeSec = if (player.isSprinting) 0.85f else 0.65f,
+                            maxRadius = if (player.isSprinting) 0.95f else 0.62f
+                        )
+                    )
+                }
+                audioEngine.triggerPuddleSplash(
+                    intensity = if (player.isSprinting) 0.85f else if (player.isCrouching) 0.35f else 0.62f
+                )
+            }
+        } else {
+            puddleSplashTimer = 0f
+        }
+
+        // Level 1: Automatic blackout cycle (5-8m LIGHT_ON [-20% in -1] -> 40-60s FLICKER -> 2-3.5m BLACKOUT) + stairs
         if (chunkManager.currentLevel == LevelType.LEVEL_1) {
-            powerCycleTimerSec += dt
-            val phaseDur = when (chunkManager.powerState) {
-                com.backrooms.vhs.world.Level1PowerState.LIGHT_ON -> 120f
-                com.backrooms.vhs.world.Level1PowerState.FLICKER -> 35f
-                com.backrooms.vhs.world.Level1PowerState.BLACKOUT -> 45f
-            }
-            if (!isCreativeMode && powerCycleTimerSec >= phaseDur) {
-                powerCycleTimerSec = 0f
-                val next = chunkManager.powerState.next()
-                chunkManager.setPowerState(next, player.x, player.z)
-                entity.level1Kind = com.backrooms.vhs.world.Level1EntityKind.pickByPower(kotlin.random.Random.nextDouble(), next)
-                callbacks.onToast("Energía Nivel 1: ${next.label}")
-            }
-
-            if (simTimeSec - lastL1EntityRollSec > 18f) {
-                lastL1EntityRollSec = simTimeSec
-                val activeChunk = chunkManager.getChunkAtWorld(player.x, player.z)
-                val spawnKind = activeChunk?.level1EntitySpawn
-                if (spawnKind != null && entity.distanceTo(player.x, player.z) > 18f) {
-                    entity.level1Kind = spawnKind
-                } else if (entity.level1Kind == null) {
-                    entity.level1Kind = com.backrooms.vhs.world.Level1EntityKind.pickByPower(kotlin.random.Random.nextDouble(), chunkManager.powerState)
+            if (!serverPowerAuthoritative) {
+                powerCycleTimerSec += dt
+                if (powerPhaseDurationSec <= 1f) {
+                    powerPhaseDurationSec = rollPowerPhaseDuration(chunkManager.powerState, chunkManager.currentFloor)
+                }
+                if (!isCreativeMode && powerCycleTimerSec >= powerPhaseDurationSec) {
+                    powerCycleTimerSec = 0f
+                    val prev = chunkManager.powerState
+                    val next = prev.next()
+                    powerPhaseDurationSec = rollPowerPhaseDuration(next, chunkManager.currentFloor)
+                    chunkManager.setPowerState(next, player.x, player.z)
+                    audioEngine.triggerPowerTransition(next.ordinal)
+                    if (prev == com.backrooms.vhs.world.Level1PowerState.BLACKOUT &&
+                        next == com.backrooms.vhs.world.Level1PowerState.LIGHT_ON
+                    ) {
+                        powerCycleId++
+                        com.backrooms.vhs.game.TradeSystem.onPowerCycleAdvanced(powerCycleId)
+                        callbacks.onToast("Energía restaurada · Comerciantes reabastecidos")
+                    } else {
+                        callbacks.onToast("Energía Nivel 1: ${next.label}")
+                    }
                 }
             }
 
@@ -1501,12 +2064,25 @@ class BackroomsRenderer(
                 player.isCrouching -> NoiseType.STEALTH
                 else -> NoiseType.WALK
             }
+            val effectivePriority = if (inPuddle) (stepType.priority + 1).coerceAtMost(4) else stepType.priority
             stepNoiseTimer = when (stepType) {
                 NoiseType.SPRINT -> 0.28f
                 NoiseType.WALK -> 0.52f
                 else -> 0.72f
             }
-            pushUnifiedNoise(stepType, player.x, player.z, ttl = 0.85f, syncOnline = true)
+            val ev = NoiseEvent(
+                x = player.x,
+                z = player.z,
+                radius = stepNoise,
+                ttl = 0.85f,
+                type = stepType,
+                priority = effectivePriority,
+                ts = System.currentTimeMillis()
+            )
+            synchronized(noiseEvents) {
+                if (noiseEvents.size < 24) noiseEvents.add(ev)
+            }
+            onLocalNoiseSync?.invoke(ev.type, ev.x, ev.z, ev.radius, ev.priority, ev.ts)
         }
 
         // Update local & remote articulated player visual states and procedural animations
@@ -1538,7 +2114,7 @@ class BackroomsRenderer(
         val isLevel0 = chunkManager.currentLevel == LevelType.LEVEL_0
         val nearStableLamp = mapManager.isNearSafeLamp(chunkManager.currentLevel, player.x, player.z, 14.0f)
 
-        // Feed unified NoiseEvents to Level 0 Howler OR Level 1 EntityAI
+        // Feed unified NoiseEvents to Level 0 Howler OR Level 1 multi-entity manager
         synchronized(noiseEvents) {
             var ni = noiseEvents.size - 1
             while (ni >= 0) {
@@ -1547,8 +2123,10 @@ class BackroomsRenderer(
                     if (isEntityAuthoritative || howler.isDebugSpawned) {
                         howler.hearNoise(ev)
                     }
-                } else if (!isCreativeMode && isEntityAuthoritative) {
-                    entity.hearNoise(ev.x, ev.z, ev.radius)
+                } else {
+                    if (isEntityAuthoritative || level1Entities.getEntitiesOnFloor(chunkManager.currentFloor).any { it.isDebug }) {
+                        level1Entities.hearNoise(ev, chunkManager.currentFloor)
+                    }
                 }
                 ev.ttl -= dt
                 if (ev.ttl <= 0f) noiseEvents.removeAt(ni)
@@ -1559,8 +2137,8 @@ class BackroomsRenderer(
         if (isLevel0) {
             // Level 0: Howler (Bacteria) exclusively — legacy Level 0 entity is completely replaced
             val runLocalHowler = isEntityAuthoritative || howler.isDebugSpawned
-            val nearMisdirectionForHowler = howler.active && isNearMisdirectionOrFakeExit(howler.x, howler.z)
-            if (runLocalHowler) {
+            if (runLocalHowler && runAiStep) {
+                val nearMisdirectionForHowler = howler.active && isNearMisdirectionOrFakeExit(howler.x, howler.z)
                 if (howler.active) {
                     chunkManager.getCollidersNear(howler.x, howler.z, 2.5f, nearbyColliders)
                     chunkManager.getWallCollidersNear(howler.x, howler.z, 24f, nearbyWalls)
@@ -1576,7 +2154,7 @@ class BackroomsRenderer(
                     nearbyLosBlockers
                 )
                 howler.updateSolo(
-                    dt = dt,
+                    dt = aiStepDt,
                     player = player,
                     playerCreative = isCreativeMode,
                     chunkManager = chunkManager,
@@ -1612,7 +2190,7 @@ class BackroomsRenderer(
                         audioEngine.triggerHowlerChaseScreech(computeStereoPan(wx, wz), gain)
                     }
                 )
-            } else if (howler.active) {
+            } else if (!runLocalHowler && howler.active) {
                 // Online mode: client-side positional vocalizations + close sanity drain from interpolated Howler
                 val hDist = howler.distanceTo(player.x, player.z)
                 if (!isCreativeMode && hDist <= HOWLER_CONFIG.SANITY_DRAIN_RADIUS && howler.state != HowlerState.BLINDED) {
@@ -1654,22 +2232,24 @@ class BackroomsRenderer(
                 )
             }
 
-            // Local 100% client-only Sanity Hallucinations
-            chunkManager.getWallCollidersNear(player.x, player.z, 22f, nearbyWalls)
-            nearbyLosBlockers.clear()
-            nearbyLosBlockers.addAll(nearbyWalls)
-            chunkManager.getClosedDoorAabbsNear(player.x, player.z, 22f, nearbyLosBlockers)
-            val nearMisdirectionForPlayer = isNearMisdirectionOrFakeExit(player.x, player.z)
-            hallucinationSystem.update(
-                dt = dt,
-                player = player,
-                creativeMode = isCreativeMode,
-                chunkManager = chunkManager,
-                losBlockers = nearbyLosBlockers,
-                thrownFlares = thrownFlares,
-                nearMisdirectionMark = nearMisdirectionForPlayer,
-                audioEngine = audioEngine
-            )
+            // Local 100% client-only Sanity Hallucinations (decoupled 12 Hz tick)
+            if (runAiStep) {
+                chunkManager.getWallCollidersNear(player.x, player.z, 22f, nearbyWalls)
+                nearbyLosBlockers.clear()
+                nearbyLosBlockers.addAll(nearbyWalls)
+                chunkManager.getClosedDoorAabbsNear(player.x, player.z, 22f, nearbyLosBlockers)
+                val nearMisdirectionForPlayer = isNearMisdirectionOrFakeExit(player.x, player.z)
+                hallucinationSystem.update(
+                    dt = aiStepDt,
+                    player = player,
+                    creativeMode = isCreativeMode,
+                    chunkManager = chunkManager,
+                    losBlockers = nearbyLosBlockers,
+                    thrownFlares = thrownFlares,
+                    nearMisdirectionMark = nearMisdirectionForPlayer,
+                    audioEngine = audioEngine
+                )
+            }
 
             // Restore player-centered nearbyProps for interaction raycast below
             chunkManager.getPropsNear(player.x, player.z, 4.5f, nearbyProps)
@@ -1713,112 +2293,92 @@ class BackroomsRenderer(
                     ZoneType.ANOMALY -> (0.38f + prox * 0.62f + hallucinationSystem.vhsPulseStrength * 0.30f).coerceIn(0f, 1f)
                 }
             }
-        } else if (isCreativeMode) {
-            player.elapsedTimeSec += dt
-            player.health = 100f
-            player.sanity = 100f
-            player.battery = 100f
-            player.stamina = 100f
-            player.damageFlash = 0f
-            player.currentZone = chunkManager.getZoneAt(player.x, player.z, 999f)
-            audioEngine.entityProximity = 0f
-            audioEngine.entityPan = 0f
-            audioEngine.entityChasing = false
-            audioEngine.staticIntensity = 0.03f
         } else {
-            // Level 1 intact: Faceling, Skin-Stealer, Hound, Smiler
-            if (isEntityAuthoritative) {
-                chunkManager.getCollidersNear(entity.x, entity.z, 2.5f, nearbyColliders)
-                chunkManager.getWallCollidersNear(entity.x, entity.z, 22f, nearbyWalls)
+            // Level 1: Multi-entity FSM manager (Faceling, Skin-Stealer, Hound, Smiler) + local Sanity Hallucinations
+            val activeFloor = chunkManager.currentFloor
+            val serverSnaps = pendingServerL1Entities
+            if (!isEntityAuthoritative && serverSnaps != null) {
+                level1Entities.applyServerEntities(serverSnaps, dt)
+            }
+            if (runAiStep) {
+                if (isEntityAuthoritative || level1Entities.getEntitiesOnFloor(activeFloor).any { it.isDebug }) {
+                    chunkManager.getWallCollidersNear(player.x, player.z, 34f, nearbyWalls)
+                    scratchFlarePoints.clear()
+                    for (fi in thrownFlares.indices) {
+                        val fl = thrownFlares[fi]
+                        scratchFlarePoints.add(fl.x to fl.z)
+                    }
+                    level1Entities.updateSolo(
+                        dt = aiStepDt,
+                        player = player,
+                        chunkManager = chunkManager,
+                        powerState = chunkManager.powerState,
+                        activeFlares = scratchFlarePoints,
+                        wallBlockers = nearbyWalls,
+                        isCreativeMode = isCreativeMode,
+                        callbacks = cachedL1EntityCallbacks
+                    )
+                }
+
+                // Keep 100% local Sanity Hallucinations active in Level 1 as well (12 Hz)
+                chunkManager.getWallCollidersNear(player.x, player.z, 22f, nearbyWalls)
                 nearbyLosBlockers.clear()
                 nearbyLosBlockers.addAll(nearbyWalls)
-                chunkManager.getClosedDoorAabbsNear(entity.x, entity.z, 22f, nearbyLosBlockers)
-                chunkManager.getPropsNear(entity.x, entity.z, 4.5f, nearbyProps)
-                entity.update(
-                    dt = dt,
+                chunkManager.getClosedDoorAabbsNear(player.x, player.z, 22f, nearbyLosBlockers)
+                hallucinationSystem.update(
+                    dt = aiStepDt,
                     player = player,
-                    playerInDark = inDark,
+                    creativeMode = isCreativeMode || level1Entities.ghostImmortal,
                     chunkManager = chunkManager,
-                    colliders = nearbyColliders,
                     losBlockers = nearbyLosBlockers,
-                    nearbyProps = nearbyProps,
-                    onBarricadeBreak = { bar ->
-                        chunkManager.removeProp(bar)
-                        audioEngine.triggerDamageSound()
-                        player.vhsSpike = maxOf(player.vhsSpike, 0.45f)
-                        callbacks.onToast("¡La entidad rompió una barricada!")
-                    },
-                    onDoorBang = { bx, bz ->
-                        val bd = kotlin.math.hypot(player.x - bx, player.z - bz)
-                        val bangProx = ((18f - bd) / 18f).coerceIn(0.15f, 1f)
-                        player.vhsSpike = maxOf(player.vhsSpike, 0.36f * bangProx)
-                        audioEngine.triggerDamageSound()
-                    },
-                    onDoorForcedOpen = { door ->
-                        chunkManager.forceOpenDoor(door)
-                        callbacks.onDoorToggledSync(door.id, chunkManager.currentLevel, true)
-                        audioEngine.triggerDoorSound()
-                        player.vhsSpike = maxOf(player.vhsSpike, 0.42f)
-                        callbacks.onToast("¡La entidad forzó una puerta!")
-                    },
-                    onPlayerCaught = {
-                        player.damageFlash = 1.0f
-                        player.vhsSpike = 0.78f
-                        audioEngine.triggerDamageSound()
-                        val deathX = player.x
-                        val deathY = player.y
-                        val deathZ = player.z
-                        val deathYaw = player.yawRad
-                        val deathLevel = chunkManager.currentLevel
-                        val deathFloor = chunkManager.currentFloor
-                        player.flashlightOn = false
-                        val (rx, rz) = chunkManager.findNearestCotOrSpawn(deathX, deathZ)
-                        player.x = rx; player.z = rz; player.y = 0f; player.vy = 0f
-                        player.isHiddenInLocker = false; player.isHidden = false
-                        player.posture = FurniturePosture.NONE; player.seatY = 0f; player.mountedPropId = -1L
-                        player.health = 80f
-                        player.sanity = (player.sanity - 22f).coerceAtLeast(25f)
-                        entity.resetAround(rx, rz)
-                        callbacks.onPlayerCaught(deathX, deathY, deathZ, deathYaw, deathLevel, deathFloor)
-                    }
+                    thrownFlares = thrownFlares,
+                    nearMisdirectionMark = false,
+                    audioEngine = audioEngine
                 )
             }
+
             chunkManager.getPropsNear(player.x, player.z, 4.5f, nearbyProps)
+            val nearestL1 = level1Entities.nearestTo(player.x, player.z, activeFloor)
+            val entityDist = nearestL1?.distanceTo(player.x, player.z) ?: 999f
 
-            if (entity.attackAnimTriggerCount != lastAttackAnimCount) {
-                lastAttackAnimCount = entity.attackAnimTriggerCount
-                entityAnimator.triggerAttackSwing()
-            }
-            entityAnimator.update(
-                dt = dt,
-                behavior = entity.behavior,
-                moveSpeed = entity.currentSpeed,
-                lookTargetYawOffsetDeg = entity.headLookOffsetDeg,
-                attackProgress = entity.doorBreakProgress
-            )
-
-            val entityDist = entity.distanceTo(player.x, player.z)
-            val zone = chunkManager.getZoneAt(player.x, player.z, entityDist)
-            if (localEquippedItem != ItemType.FLASHLIGHT) {
-                player.flashlightOn = false
-            }
-            player.updateSurvival(dt, zone, inDark, entityDist, chunkManager.currentLevel, nearStableLight = nearStableLamp)
-            if (localEquippedItem == ItemType.FLASHLIGHT) {
-                val delta = kotlin.math.abs(player.battery - lastReportedBatteryPct)
-                if (delta >= 1.0f || (player.battery <= 0.01f && lastReportedBatteryPct > 0.01f)) {
-                    lastReportedBatteryPct = player.battery
-                    callbacks.onFlashlightBatteryChanged(player.battery)
+            if (isCreativeMode || level1Entities.ghostImmortal) {
+                player.elapsedTimeSec += dt
+                player.health = 100f
+                player.sanity = 100f
+                player.battery = 100f
+                player.stamina = 100f
+                player.damageFlash = 0f
+                player.currentZone = chunkManager.getZoneAt(player.x, player.z, 999f)
+                val dbgProx = if (nearestL1 != null) ((14f - entityDist) / 14f).coerceIn(0f, 1f) else 0f
+                audioEngine.entityProximity = dbgProx
+                audioEngine.entityPan = if (nearestL1 != null) computeStereoPan(nearestL1.x, nearestL1.z) else 0f
+                audioEngine.entityChasing = nearestL1?.state?.isHostileChase == true
+                audioEngine.staticIntensity = 0.03f + dbgProx * 0.22f
+            } else {
+                val zone = chunkManager.getZoneAt(player.x, player.z, entityDist)
+                if (localEquippedItem != ItemType.FLASHLIGHT) {
+                    player.flashlightOn = false
                 }
-            }
-
-            val prox = ((15f - entityDist) / 15f).coerceIn(0f, 1f)
-            audioEngine.entityProximity = prox
-            audioEngine.entityPan = computeStereoPan(entity.x, entity.z)
-            audioEngine.entityChasing = entity.behavior == EntityBehavior.CHASE || entity.behavior == EntityBehavior.BREAK_DOOR
-            audioEngine.staticIntensity = when (zone) {
-                ZoneType.SAFE -> 0.03f
-                ZoneType.LIMINAL -> (if (inDark) 0.14f else 0.08f) + prox * 0.45f
-                ZoneType.ANOMALY -> (0.38f + prox * 0.62f).coerceIn(0f, 1f)
+                val isBlackoutNow = chunkManager.powerState == com.backrooms.vhs.world.Level1PowerState.BLACKOUT
+                val effectiveDark = inDark || (isBlackoutNow && !nearStableLamp && zone != ZoneType.SAFE)
+                val underStableLight = nearStableLamp || zone == ZoneType.SAFE || (!isBlackoutNow && !inDark)
+                player.updateSurvival(dt, zone, effectiveDark, entityDist, chunkManager.currentLevel, nearStableLight = underStableLight)
+                if (localEquippedItem == ItemType.FLASHLIGHT) {
+                    val delta = kotlin.math.abs(player.battery - lastReportedBatteryPct)
+                    if (delta >= 1.0f || (player.battery <= 0.01f && lastReportedBatteryPct > 0.01f)) {
+                        lastReportedBatteryPct = player.battery
+                        callbacks.onFlashlightBatteryChanged(player.battery)
+                    }
+                }
+                val prox = if (nearestL1 != null) ((16f - entityDist) / 16f).coerceIn(0f, 1f) else 0f
+                audioEngine.entityProximity = prox
+                audioEngine.entityPan = if (nearestL1 != null) computeStereoPan(nearestL1.x, nearestL1.z) else 0f
+                audioEngine.entityChasing = nearestL1?.state?.isHostileChase == true
+                audioEngine.staticIntensity = when (zone) {
+                    ZoneType.SAFE -> 0.03f + hallucinationSystem.vhsPulseStrength * 0.20f
+                    ZoneType.LIMINAL -> (if (effectiveDark) 0.16f else 0.07f) + prox * 0.45f + hallucinationSystem.vhsPulseStrength * 0.30f
+                    ZoneType.ANOMALY -> (0.36f + prox * 0.62f + hallucinationSystem.vhsPulseStrength * 0.30f).coerceIn(0f, 1f)
+                }
             }
         }
 
@@ -2025,6 +2585,24 @@ class BackroomsRenderer(
                         if (npc != null) {
                             audioEngine.triggerDoorSound()
                             callbacks.onInteractNpc(npc)
+                        }
+                        return
+                    }
+
+                    target.isLevel2Hook -> {
+                        audioEngine.triggerDoorSound()
+                        callbacks.onToast("Compuerta sellada — Acceso Nivel 2 próximamente (requerirá palanca)")
+                        return
+                    }
+
+                    target.isDamagedBarricade -> {
+                        if (callbacks.onBarricadeRepairRequested(target)) {
+                            chunkManager.repairBarricade(target)
+                            audioEngine.triggerCraftSound()
+                            target.structureId?.let { sid ->
+                                callbacks.onBarricadeStateSync(sid, target.durabilityHp, target.maxDurabilityHp, false)
+                            }
+                            callbacks.onToast("Barricada reparada (100%)")
                         }
                         return
                     }
@@ -2471,6 +3049,7 @@ class BackroomsRenderer(
         camRight[0] = viewMatrix[0]; camRight[1] = viewMatrix[4]; camRight[2] = viewMatrix[8]
         camUp[0] = viewMatrix[1]; camUp[1] = viewMatrix[5]; camUp[2] = viewMatrix[9]
         Matrix.multiplyMM(viewProjMatrix, 0, projMatrix, 0, viewMatrix, 0)
+        extractFrustumPlanes(viewProjMatrix)
     }
 
     private fun bindSceneUniforms(level: LevelType) {
@@ -2510,17 +3089,38 @@ class BackroomsRenderer(
     }
 
     private fun renderScene(level: LevelType) {
-        handFlares.clear()
+        handFlareCount = 0
         bindSceneUniforms(level)
 
         val stride = MeshBuilder.FLOATS_PER_VERTEX * 4
         val activeFloor = chunkManager.currentFloor
-        for (chunk in chunkManager.getLoadedChunks()) {
+        val loadedChunks = chunkManager.getLoadedChunks()
+        val halfChunk = Chunk.CHUNK_WORLD_SIZE * 0.5f
+        val maxChunkDist = currentFarPlane + halfChunk * 1.45f
+        val maxChunkDistSq = maxChunkDist * maxChunkDist
+
+        // Pass 1: Solid opaque geometry with GL_CULL_FACE enabled + frustum/distance/portalPreview culling
+        GLES30.glEnable(GLES30.GL_CULL_FACE)
+        GLES30.glCullFace(GLES30.GL_BACK)
+        var hasPuddleBatches = false
+        for (chunk in loadedChunks) {
+            if (chunk.isPortalPreview && !portalPreviewRenderedThisFrame) continue
             val batches = chunk.gpuBatches
             if (batches.isEmpty()) continue
             val yOffset = if (chunk.level == LevelType.LEVEL_1 && chunk.isPortalPreview) {
                 (chunk.floor - activeFloor) * com.backrooms.vhs.world.Level1FloorProfile.FLOOR_STEP_Y
             } else 0f
+            val cxCenter = chunk.worldOriginX + halfChunk
+            val czCenter = chunk.worldOriginZ + halfChunk
+            val cdx = cxCenter - eyeWorldX
+            val cdz = czCenter - eyeWorldZ
+            if (cdx * cdx + cdz * cdz > maxChunkDistSq) continue
+            if (!isAabbInFrustum(
+                    chunk.worldOriginX, yOffset - 0.5f, chunk.worldOriginZ,
+                    chunk.worldOriginX + Chunk.CHUNK_WORLD_SIZE, yOffset + 4.8f, chunk.worldOriginZ + Chunk.CHUNK_WORLD_SIZE
+                )
+            ) continue
+
             if (yOffset != 0f) {
                 Matrix.setIdentityM(chunkModelMatrix, 0)
                 Matrix.translateM(chunkModelMatrix, 0, 0f, yOffset, 0f)
@@ -2528,7 +3128,12 @@ class BackroomsRenderer(
             } else {
                 GLES30.glUniformMatrix4fv(uModel, 1, false, identityMatrix, 0)
             }
-            for (batch in batches) {
+            for (bi in batches.indices) {
+                val batch = batches[bi]
+                if (batch.material == MaterialId.PUDDLE) {
+                    hasPuddleBatches = true
+                    continue
+                }
                 GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, batch.vboId)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.getTextureId(batch.material))
 
@@ -2548,27 +3153,78 @@ class BackroomsRenderer(
                 GLES30.glEnableVertexAttribArray(2); GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, stride, 24)
                 GLES30.glEnableVertexAttribArray(3); GLES30.glVertexAttribPointer(3, 1, GLES30.GL_FLOAT, false, stride, 32)
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, batch.vertexCount)
+                frameDrawCalls++
             }
+        }
+
+        // Pass 1b: Flat puddle decals after opaque geometry (double-sided, zero overdraw on walls)
+        if (hasPuddleBatches) {
+            GLES30.glDisable(GLES30.GL_CULL_FACE)
+            GLES30.glUniform1i(uIsEmissive, 0)
+            GLES30.glUniform1i(uIsGlitch, 0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.getTextureId(MaterialId.PUDDLE))
+            for (chunk in loadedChunks) {
+                if (chunk.isPortalPreview && !portalPreviewRenderedThisFrame) continue
+                val batches = chunk.gpuBatches
+                if (batches.isEmpty()) continue
+                val yOffset = if (chunk.level == LevelType.LEVEL_1 && chunk.isPortalPreview) {
+                    (chunk.floor - activeFloor) * com.backrooms.vhs.world.Level1FloorProfile.FLOOR_STEP_Y
+                } else 0f
+                val cdx = (chunk.worldOriginX + halfChunk) - eyeWorldX
+                val cdz = (chunk.worldOriginZ + halfChunk) - eyeWorldZ
+                if (cdx * cdx + cdz * cdz > maxChunkDistSq) continue
+                if (!isAabbInFrustum(
+                        chunk.worldOriginX, yOffset - 0.5f, chunk.worldOriginZ,
+                        chunk.worldOriginX + Chunk.CHUNK_WORLD_SIZE, yOffset + 4.8f, chunk.worldOriginZ + Chunk.CHUNK_WORLD_SIZE
+                    )
+                ) continue
+                for (bi in batches.indices) {
+                    val batch = batches[bi]
+                    if (batch.material != MaterialId.PUDDLE) continue
+                    if (yOffset != 0f) {
+                        Matrix.setIdentityM(chunkModelMatrix, 0)
+                        Matrix.translateM(chunkModelMatrix, 0, 0f, yOffset, 0f)
+                        GLES30.glUniformMatrix4fv(uModel, 1, false, chunkModelMatrix, 0)
+                    } else {
+                        GLES30.glUniformMatrix4fv(uModel, 1, false, identityMatrix, 0)
+                    }
+                    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, batch.vboId)
+                    GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, 0)
+                    GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, stride, 12)
+                    GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, stride, 24)
+                    GLES30.glVertexAttribPointer(3, 1, GLES30.GL_FLOAT, false, stride, 32)
+                    GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, batch.vertexCount)
+                    frameDrawCalls++
+                }
+            }
+            GLES30.glEnable(GLES30.GL_CULL_FACE)
         }
         GLES30.glUniformMatrix4fv(uModel, 1, false, identityMatrix, 0)
 
-        // Animated hinged door leaves
+        // Animated hinged door leaves (frustum + distance + portalPreview culled)
         if (woodDoorVbo != 0 && metalDoorVbo != 0) {
             GLES30.glUniform1i(uIsEmissive, 0)
             GLES30.glUniform1i(uIsGlitch, 0)
             GLES30.glEnableVertexAttribArray(0); GLES30.glEnableVertexAttribArray(1)
             GLES30.glEnableVertexAttribArray(2); GLES30.glEnableVertexAttribArray(3)
-            val maxDoorDistSq = 36f * 36f
-            for (chunk in chunkManager.getLoadedChunks()) {
+            val doorMaxDist = minOf(36f, currentFarPlane + 2f)
+            val maxDoorDistSq = doorMaxDist * doorMaxDist
+            for (chunk in loadedChunks) {
+                if (chunk.isPortalPreview && !portalPreviewRenderedThisFrame) continue
                 val doorYOffset = if (chunk.level == LevelType.LEVEL_1 && chunk.isPortalPreview) {
                     (chunk.floor - activeFloor) * com.backrooms.vhs.world.Level1FloorProfile.FLOOR_STEP_Y
                 } else 0f
                 val doors = chunk.doors
                 for (i in doors.indices) {
                     val door = doors[i]
-                    val dx = door.hingeX - player.x
-                    val dz = door.hingeZ - player.z
+                    val dx = door.hingeX - eyeWorldX
+                    val dz = door.hingeZ - eyeWorldZ
                     if (dx * dx + dz * dz > maxDoorDistSq) continue
+                    if (!isAabbInFrustum(
+                            door.hingeX - 1.4f, doorYOffset - 0.1f, door.hingeZ - 1.4f,
+                            door.hingeX + 1.4f, doorYOffset + 2.5f, door.hingeZ + 1.4f
+                        )
+                    ) continue
 
                     val baseYawDeg = if (door.horizontal) 0f else -90f
                     val swingDeg = Math.toDegrees((door.openAngleRad * door.swingSign).toDouble()).toFloat()
@@ -2587,6 +3243,7 @@ class BackroomsRenderer(
                     GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, stride, 24)
                     GLES30.glVertexAttribPointer(3, 1, GLES30.GL_FLOAT, false, stride, 32)
                     GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, vCount)
+                    frameDrawCalls++
                 }
             }
         }
@@ -2595,38 +3252,29 @@ class BackroomsRenderer(
         // Level 1 keeps its 4 distinct silhouettes (Faceling/Skin-Stealer/Hound/Smiler) intact.
         if (!isTitleMode) {
             if (level == LevelType.LEVEL_1) {
-                if (!isCreativeMode) {
-                    val l1Kind = entity.level1Kind ?: com.backrooms.vhs.world.Level1EntityKind.SKIN_STEALER
+                val activeL1 = level1Entities.getEntitiesOnFloor(chunkManager.currentFloor)
+                for (i in activeL1.indices) {
+                    val e = activeL1[i]
+                    if (!isAabbInFrustum(e.x - 1.2f, -0.2f, e.z - 1.2f, e.x + 1.2f, 2.8f, e.z + 1.2f)) continue
                     level1EntityModels.draw(
-                        kind = l1Kind,
-                        worldX = entity.x,
-                        worldZ = entity.z,
-                        yawRad = entity.yawRad,
+                        kind = e.kind,
+                        worldX = e.x,
+                        worldZ = e.z,
+                        yawRad = e.yawRad,
                         timeSec = simTimeSec,
-                        moveSpeed = entity.currentSpeed,
+                        moveSpeed = e.speed,
                         uModel = uModel,
                         uIsEmissive = uIsEmissive,
                         uIsGlitch = uIsGlitch,
                         strideBytes = stride,
                         textures = textures
                     )
-                }
-            } else {
-                if (howler.active) {
-                    GLES30.glUniform1i(uIsEmissive, 0)
-                    GLES30.glUniform1i(uIsGlitch, 0)
-                    howlerModel.draw(
-                        worldX = howler.x,
-                        worldZ = howler.z,
-                        yawRad = howler.yawRad,
-                        pose = howlerAnimator.pose,
-                        uModel = uModel,
-                        strideBytes = stride,
-                        textureId = textures.getTextureId(MaterialId.ENTITY_BODY)
-                    )
+                    frameDrawCalls += 6
                 }
                 val hallSil = hallucinationSystem.activeSilhouette
-                if (hallSil != null && !isCreativeMode) {
+                if (hallSil != null && !isCreativeMode &&
+                    isAabbInFrustum(hallSil.x - 1.2f, -0.2f, hallSil.z - 1.2f, hallSil.x + 1.2f, 3.0f, hallSil.z + 1.2f)
+                ) {
                     GLES30.glUniform1i(uIsEmissive, 0)
                     GLES30.glUniform1i(uIsGlitch, 0)
                     howlerModel.drawHallucinationSilhouette(
@@ -2638,6 +3286,39 @@ class BackroomsRenderer(
                         strideBytes = stride,
                         textureId = textures.getTextureId(MaterialId.ENTITY_BODY)
                     )
+                    frameDrawCalls += 4
+                }
+            } else {
+                if (howler.active && isAabbInFrustum(howler.x - 1.5f, -0.2f, howler.z - 1.5f, howler.x + 1.5f, 3.4f, howler.z + 1.5f)) {
+                    GLES30.glUniform1i(uIsEmissive, 0)
+                    GLES30.glUniform1i(uIsGlitch, 0)
+                    howlerModel.draw(
+                        worldX = howler.x,
+                        worldZ = howler.z,
+                        yawRad = howler.yawRad,
+                        pose = howlerAnimator.pose,
+                        uModel = uModel,
+                        strideBytes = stride,
+                        textureId = textures.getTextureId(MaterialId.ENTITY_BODY)
+                    )
+                    frameDrawCalls += 8
+                }
+                val hallSil = hallucinationSystem.activeSilhouette
+                if (hallSil != null && !isCreativeMode &&
+                    isAabbInFrustum(hallSil.x - 1.2f, -0.2f, hallSil.z - 1.2f, hallSil.x + 1.2f, 3.0f, hallSil.z + 1.2f)
+                ) {
+                    GLES30.glUniform1i(uIsEmissive, 0)
+                    GLES30.glUniform1i(uIsGlitch, 0)
+                    howlerModel.drawHallucinationSilhouette(
+                        worldX = hallSil.x,
+                        worldZ = hallSil.z,
+                        yawRad = hallSil.yawRad,
+                        visibility = hallSil.visibility,
+                        uModel = uModel,
+                        strideBytes = stride,
+                        textureId = textures.getTextureId(MaterialId.ENTITY_BODY)
+                    )
+                    frameDrawCalls += 4
                 }
             }
         }
@@ -2654,38 +3335,47 @@ class BackroomsRenderer(
                 strideBytes = stride,
                 textures = textures
             )
+            frameDrawCalls += 5
         }
 
         // Dynamically animated Level 1 merchant NPCs (sitting/inspecting + walking patrol)
         if (level == LevelType.LEVEL_1) {
             val activeFlrNpc = chunkManager.currentFloor
-            for (chunk in chunkManager.getLoadedChunks()) {
+            for (chunk in loadedChunks) {
+                if (chunk.isPortalPreview && !portalPreviewRenderedThisFrame) continue
                 val npc = chunk.level1Npc ?: continue
                 if (chunk.level != LevelType.LEVEL_1) continue
                 val yOff = if (chunk.isPortalPreview) {
                     (chunk.floor - activeFlrNpc) * com.backrooms.vhs.world.Level1FloorProfile.FLOOR_STEP_Y
                 } else 0f
                 val pose = level1NpcModel.computePose(npc, simTimeSec, player.x, player.z)
-                level1NpcModel.draw(
-                    npc = npc,
-                    pose = pose,
-                    yOffset = yOff,
-                    uModel = uModel,
-                    uIsEmissive = uIsEmissive,
-                    uIsGlitch = uIsGlitch,
-                    strideBytes = stride,
-                    textures = textures
-                )
-                // Keep interaction highlight/raycast box aligned with the live animated NPC
+                if (isAabbInFrustum(npc.liveX - 1.2f, yOff - 0.2f, npc.liveZ - 1.2f, npc.liveX + 1.2f, yOff + 2.4f, npc.liveZ + 1.2f)) {
+                    level1NpcModel.draw(
+                        npc = npc,
+                        pose = pose,
+                        yOffset = yOff,
+                        uModel = uModel,
+                        uIsEmissive = uIsEmissive,
+                        uIsGlitch = uIsGlitch,
+                        strideBytes = stride,
+                        textures = textures
+                    )
+                    frameDrawCalls += 6
+                }
+                // Keep interaction highlight/raycast box aligned ONLY if NPC actually moved (zero alloc for static trader)
                 if (!chunk.isPortalPreview) {
                     synchronized(chunk) {
                         val props = chunk.props
                         for (pi in props.indices) {
                             val pr = props[pi]
                             if (pr.isNpc && pr.npcId == npc.id) {
-                                props[pi] = pr.copy(
-                                    aabb = AABB.fromCenter(npc.liveX, 0f, npc.liveZ, 1.05f, 1.85f, 1.05f)
-                                )
+                                if (kotlin.math.abs(pr.aabb.centerX - npc.liveX) > 0.05f ||
+                                    kotlin.math.abs(pr.aabb.centerZ - npc.liveZ) > 0.05f
+                                ) {
+                                    props[pi] = pr.copy(
+                                        aabb = AABB.fromCenter(npc.liveX, 0f, npc.liveZ, 1.05f, 1.85f, 1.05f)
+                                    )
+                                }
                                 break
                             }
                         }
@@ -2792,6 +3482,48 @@ class BackroomsRenderer(
         }
     }
 
+    /** Concentric water ripples on Level 1 puddle floors when walking or sprinting through condensation. */
+    private fun renderPuddleRipples() {
+        if (puddleRipples.isEmpty() || throwArcVbo == 0 || lineProgram == 0) return
+        GLES30.glUseProgram(lineProgram)
+        GLES30.glUniformMatrix4fv(uLineViewProj, 1, false, viewProjMatrix, 0)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, throwArcVbo)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 12, 0)
+        GLES30.glLineWidth(2.2f)
+
+        val segs = 16
+        val y = 0.028f
+        for (ri in puddleRipples.indices) {
+            val r = puddleRipples[ri]
+            val t = (r.ageSec / r.maxAgeSec).coerceIn(0f, 1f)
+            val rad = 0.14f + t * r.maxRadius
+            val alpha = (1f - t) * 0.52f
+            var idx = 0
+            for (s in 0 until segs) {
+                val a0 = (s.toFloat() / segs) * (Math.PI.toFloat() * 2f)
+                val a1 = ((s + 1).toFloat() / segs) * (Math.PI.toFloat() * 2f)
+                throwArcData[idx++] = r.x + cos(a0) * rad
+                throwArcData[idx++] = y
+                throwArcData[idx++] = r.z + sin(a0) * rad
+                throwArcData[idx++] = r.x + cos(a1) * rad
+                throwArcData[idx++] = y
+                throwArcData[idx++] = r.z + sin(a1) * rad
+            }
+            throwArcBuffer.position(0)
+            throwArcBuffer.put(throwArcData, 0, idx)
+            throwArcBuffer.position(0)
+            GLES30.glUniform4f(uLineColor, 0.72f, 0.84f, 0.90f, alpha)
+            GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, idx * 4, throwArcBuffer)
+            GLES30.glDrawArrays(GLES30.GL_LINES, 0, segs * 2)
+        }
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glDisable(GLES30.GL_BLEND)
+    }
+
     /** Lightweight 3D parabolic aim-arc preview when holding throwable empty_can or flare. */
     private fun renderThrowArcPreview() {
         val item = localEquippedItem
@@ -2799,8 +3531,8 @@ class BackroomsRenderer(
         if (item != ItemType.EMPTY_CAN && item != ItemType.FLARE) return
         if (player.isHiddenInLocker || player.posture != FurniturePosture.NONE) return
 
-        val origin = FloatArray(3)
-        val vel = FloatArray(3)
+        val origin = throwOriginScratch
+        val vel = throwVelScratch
         computeThrowLaunch(item, origin, vel)
         val gravity = if (item == ItemType.EMPTY_CAN) -12.0f else -11.5f
 
@@ -2820,8 +3552,18 @@ class BackroomsRenderer(
             val ny = py + vy * stepDt
             val nz = pz + vz * stepDt
             val hitFloor = ny <= 0.08f
-            val hitWall = nearbyColliders.any { it.intersects(AABB.fromCenter(nx, ny.coerceAtLeast(0.08f), nz, 0.14f, 0.14f, 0.14f)) }
             val endY = ny.coerceAtLeast(0.08f)
+            var hitWall = false
+            for (ci in nearbyColliders.indices) {
+                val b = nearbyColliders[ci]
+                if (nx + 0.07f > b.minX && nx - 0.07f < b.maxX &&
+                    endY + 0.14f > b.minY && endY < b.maxY &&
+                    nz + 0.07f > b.minZ && nz - 0.07f < b.maxZ
+                ) {
+                    hitWall = true
+                    break
+                }
+            }
 
             // Draw dashed segments (leave slight gaps for crisp retro trajectory aesthetic)
             if (step % 2 == 0 || hitFloor || hitWall) {
@@ -2857,9 +3599,18 @@ class BackroomsRenderer(
         GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 12, 0)
         GLES30.glLineWidth(3.0f)
         GLES30.glDrawArrays(GLES30.GL_LINES, 0, lineVerts)
+        frameDrawCalls++
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
         GLES30.glDisable(GLES30.GL_BLEND)
+    }
+
+    private fun pushHandFlare(x: Float, y: Float, z: Float, r: Float, g: Float, b: Float, size: Float, alpha: Float) {
+        if (handFlareCount >= handFlarePool.size) return
+        val hf = handFlarePool[handFlareCount++]
+        hf.x = x; hf.y = y; hf.z = z
+        hf.r = r; hf.g = g; hf.b = b
+        hf.size = size; hf.alpha = alpha
     }
 
     private fun drawRemotePlayerWithFlares(state: PlayerVisualState, pose: PlayerPose, stride: Int) {
@@ -2874,16 +3625,17 @@ class BackroomsRenderer(
             textures = textures,
             outTipWorld = remoteTipScratch
         )
+        frameDrawCalls += 6
         if (!wroteTip) return
         when {
-            state.showVirtualFlashlight -> handFlares.add(
-                HandFlare(remoteTipScratch[0], remoteTipScratch[1], remoteTipScratch[2], 1.0f, 0.96f, 0.85f, 0.24f, 0.55f)
+            state.showVirtualFlashlight -> pushHandFlare(
+                remoteTipScratch[0], remoteTipScratch[1], remoteTipScratch[2], 1.0f, 0.96f, 0.85f, 0.24f, 0.55f
             )
-            state.equippedItem == ItemType.FLARE -> handFlares.add(
-                HandFlare(remoteTipScratch[0], remoteTipScratch[1], remoteTipScratch[2], 1.0f, 0.42f, 0.18f, 0.34f, 0.70f)
+            state.equippedItem == ItemType.FLARE -> pushHandFlare(
+                remoteTipScratch[0], remoteTipScratch[1], remoteTipScratch[2], 1.0f, 0.42f, 0.18f, 0.34f, 0.70f
             )
-            state.equippedItem == ItemType.STABLE_LAMP -> handFlares.add(
-                HandFlare(remoteTipScratch[0], remoteTipScratch[1], remoteTipScratch[2], 1.0f, 0.90f, 0.65f, 0.38f, 0.62f)
+            state.equippedItem == ItemType.STABLE_LAMP -> pushHandFlare(
+                remoteTipScratch[0], remoteTipScratch[1], remoteTipScratch[2], 1.0f, 0.90f, 0.65f, 0.38f, 0.62f
             )
         }
     }
@@ -2978,7 +3730,7 @@ class BackroomsRenderer(
      */
     private fun renderAdditiveFlares() {
         val flares = lightManager.activeFlares
-        if (flares.isEmpty() && handFlares.isEmpty() && smokeClouds.isEmpty() && thrownCans.isEmpty()) return
+        if (flares.isEmpty() && handFlareCount == 0 && smokeClouds.isEmpty() && thrownCans.isEmpty()) return
 
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
@@ -3003,14 +3755,16 @@ class BackroomsRenderer(
             GLES30.glUniform1f(uFlareSize, f.size)
             GLES30.glUniform4f(uFlareColorAlpha, f.r, f.g, f.b, f.alpha)
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            frameDrawCalls++
         }
         // Subtle hand-held flashlight/flare/lamp glows on remote players
-        for (i in handFlares.indices) {
-            val hf = handFlares[i]
+        for (i in 0 until handFlareCount) {
+            val hf = handFlarePool[i]
             GLES30.glUniform3f(uFlarePos, hf.x, hf.y, hf.z)
             GLES30.glUniform1f(uFlareSize, hf.size)
             GLES30.glUniform4f(uFlareColorAlpha, hf.r, hf.g, hf.b, hf.alpha)
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            frameDrawCalls++
         }
         // Decoy can subtle glint
         for (i in thrownCans.indices) {
@@ -3019,6 +3773,7 @@ class BackroomsRenderer(
             GLES30.glUniform1f(uFlareSize, 0.28f)
             GLES30.glUniform4f(uFlareColorAlpha, 0.95f, 0.85f, 0.45f, 0.55f)
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            frameDrawCalls++
         }
         // Extinguisher white dense smoke clouds (standard alpha blend)
         if (smokeClouds.isNotEmpty()) {
@@ -3030,6 +3785,7 @@ class BackroomsRenderer(
                 GLES30.glUniform1f(uFlareSize, s.radius * 1.45f)
                 GLES30.glUniform4f(uFlareColorAlpha, 0.92f, 0.94f, 0.96f, alpha)
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+                frameDrawCalls++
             }
         }
 
@@ -3044,16 +3800,17 @@ class BackroomsRenderer(
         val level0Zone = chunkManager.getChunkZoneAt(player.x, player.z)
         val nearStableLamp = mapManager.isNearSafeLamp(chunkManager.currentLevel, player.x, player.z, 16.0f)
         val isLevel0Now = chunkManager.currentLevel == LevelType.LEVEL_0
+        val nearestL1Vhs = if (!isLevel0Now && !isTitleMode) level1Entities.nearestTo(player.x, player.z, chunkManager.currentFloor) else null
         val entityDist = when {
             isTitleMode -> 999f
             isLevel0Now -> if (howler.active) howler.distanceTo(player.x, player.z) else 999f
             isCreativeMode -> 999f
-            else -> entity.distanceTo(player.x, player.z)
+            else -> nearestL1Vhs?.distanceTo(player.x, player.z) ?: 999f
         }
         val isChasing = !isTitleMode && if (isLevel0Now) {
             howler.active && howler.state == HowlerState.CHASE
         } else {
-            !isCreativeMode && (entity.behavior == EntityBehavior.CHASE || entity.behavior == EntityBehavior.BREAK_DOOR)
+            !isCreativeMode && nearestL1Vhs?.state?.isHostileChase == true
         }
         val proxRange = if (isLevel0Now && isChasing) HOWLER_CONFIG.CHASE_VHS_RADIUS else 15f
         val prox = if (isTitleMode) 0f else ((proxRange - entityDist) / proxRange).coerceIn(0f, 1f)
@@ -3143,27 +3900,33 @@ class BackroomsRenderer(
             val scale = max(1.0f, minOf(fboWidth / 240.0f, fboHeight / 135.0f))
             GLES30.glUniform2f(uVhsTexelSize, scale / fboWidth.coerceAtLeast(1), scale / fboHeight.coerceAtLeast(1))
         }
+        if (uVhsLite >= 0) {
+            GLES30.glUniform1i(uVhsLite, if (effectiveVhsLite()) 1 else 0)
+        }
 
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, quadVbo)
         GLES30.glEnableVertexAttribArray(0); GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 16, 0)
         GLES30.glEnableVertexAttribArray(1); GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 16, 8)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        frameDrawCalls++
         GLES30.glDisableVertexAttribArray(1); GLES30.glDisableVertexAttribArray(0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
     }
 
     private fun uploadChunkBatches(chunk: Chunk) {
-        for (old in chunk.gpuBatches) GLES30.glDeleteBuffers(1, intArrayOf(old.vboId), 0)
+        for (old in chunk.gpuBatches) {
+            glIdScratch[0] = old.vboId
+            GLES30.glDeleteBuffers(1, glIdScratch, 0)
+        }
         val cpu = chunk.cpuBatches
         val out = ArrayList<GpuMeshBatch>(cpu.size)
         for (batch in cpu) {
-            val ids = IntArray(1)
-            GLES30.glGenBuffers(1, ids, 0)
+            GLES30.glGenBuffers(1, glIdScratch, 0)
             val fb = ByteBuffer.allocateDirect(batch.vertices.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             fb.put(batch.vertices); fb.position(0)
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, ids[0])
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, glIdScratch[0])
             GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, batch.vertices.size * 4, fb, GLES30.GL_STATIC_DRAW)
-            out.add(GpuMeshBatch(batch.material, ids[0], batch.vertexCount))
+            out.add(GpuMeshBatch(batch.material, glIdScratch[0], batch.vertexCount))
         }
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
         chunk.gpuBatches = out
@@ -3185,15 +3948,18 @@ class BackroomsRenderer(
     private fun destroyVhsFbo() {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         if (fboDepthRboId != 0) {
-            GLES30.glDeleteRenderbuffers(1, intArrayOf(fboDepthRboId), 0)
+            glIdScratch[0] = fboDepthRboId
+            GLES30.glDeleteRenderbuffers(1, glIdScratch, 0)
             fboDepthRboId = 0
         }
         if (fboColorTexId != 0) {
-            GLES30.glDeleteTextures(1, intArrayOf(fboColorTexId), 0)
+            glIdScratch[0] = fboColorTexId
+            GLES30.glDeleteTextures(1, glIdScratch, 0)
             fboColorTexId = 0
         }
         if (fboId != 0) {
-            GLES30.glDeleteFramebuffers(1, intArrayOf(fboId), 0)
+            glIdScratch[0] = fboId
+            GLES30.glDeleteFramebuffers(1, glIdScratch, 0)
             fboId = 0
         }
         fboReady = false
@@ -3364,5 +4130,6 @@ class BackroomsRenderer(
         uVhsDamage = GLES30.glGetUniformLocation(vhsProgram, "uDamageFlash")
         uVhsTransition = GLES30.glGetUniformLocation(vhsProgram, "uTransitionNoise")
         uVhsTexelSize = GLES30.glGetUniformLocation(vhsProgram, "uTexelSize")
+        uVhsLite = GLES30.glGetUniformLocation(vhsProgram, "uVhsLite")
     }
 }

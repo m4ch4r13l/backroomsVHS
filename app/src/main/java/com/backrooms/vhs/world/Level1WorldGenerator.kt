@@ -135,6 +135,56 @@ class Level1WorldGenerator(
         return null
     }
 
+    /**
+     * Pure deterministic check for whether chunk (cx, cy, floor) hosts a trader_outpost
+     * inside its enclosed SPLIT_3_ROOMS chamber. Used both during generation and by DebugTeleportFinder.
+     */
+    fun hasTraderOutpost(cx: Int, cy: Int, floor: Int): Boolean {
+        if (getZone(cx, cy, floor) != Level1Zone.SPLIT_3_ROOMS) return false
+        val fp = Level1FloorProfile.fromFloor(floor)
+        val rOutpost = makeRng("$seedStr|F$floor|TRADER_OUTPOST|$cx|$cy")
+        return rOutpost() < fp.settlementProb
+    }
+
+    fun getTraderOutpostCenter(cx: Int, cy: Int): Pair<Float, Float> {
+        val wx0 = cx * C * CS
+        val wz0 = cy * C * CS
+        return Pair(wx0 + 11.5f, wz0 + 20.0f)
+    }
+
+    /**
+     * Deterministic future Level 2 service hatch / industrial stair hook in PARKING or WAREHOUSE
+     * at chunk distance >= minExitDist (locally configured, or 100 chunks on global Online).
+     */
+    fun hasLevel2ExitHook(cx: Int, cy: Int, floor: Int): Boolean {
+        val dist = hypot(cx.toDouble(), cy.toDouble())
+        if (dist < minExitDist.coerceAtLeast(1)) return false
+        val zone = getZone(cx, cy, floor)
+        if (zone != Level1Zone.PARKING && zone != Level1Zone.WAREHOUSE) return false
+        if (getStairConnection(cx, cy, floor) != null) return false
+        val rHook = makeRng("$seedStr|F$floor|L2_HOOK|$cx|$cy")
+        return rHook() < 0.08
+    }
+
+    fun getLevel2ExitHookPos(cx: Int, cy: Int): Pair<Float, Float> {
+        val wx0 = cx * C * CS
+        val wz0 = cy * C * CS
+        return Pair(wx0 + 20.0f, wz0 + 4.2f)
+    }
+
+    fun hasPuddlesInChunk(cx: Int, cy: Int, floor: Int): Boolean {
+        val fp = Level1FloorProfile.fromFloor(floor)
+        val rng = makeRng("$seedStr|F$floor|L1|C|$cx|$cy")
+        return rng() < fp.puddleProb
+    }
+
+    fun hasDarkRoomInChunk(cx: Int, cy: Int, floor: Int): Boolean {
+        if (floor == -1) return true
+        if (getZone(cx, cy, floor) != Level1Zone.SPLIT_3_ROOMS) return false
+        val rDark = makeRng("$seedStr|F$floor|DARK_RM|$cx|$cy")
+        return rDark() < 0.34
+    }
+
     fun findNearestStair(floor: Int, originCx: Int, originCz: Int): StairPortal? {
         val maxR = minExitDist.coerceAtLeast(1) + 24
         var best: StairPortal? = null
@@ -605,44 +655,82 @@ class Level1WorldGenerator(
                     val wz = wz0 + rz
                     if (!blocksStair(rx, wz, 1.3f)) {
                         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.RACK, rx, 0f, wz, rotY = (PI * 0.5).toFloat()))
-                        addSolidProp(chunk, rx, wz, 0.78f, 2.2f, 2.2f, PropType.SUPPLY_SHELF, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true)
+                        addSolidProp(chunk, rx, wz, 0.78f, 2.2f, 2.2f, PropType.SUPPLY_SHELF, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true, roomTag = "storage")
                     }
                 }
                 val palX = splitX - 3.6f; val palZ = wz0 + 18.0f
                 if (!blocksStair(palX, palZ, 1.3f)) {
                     chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PALLET, palX, 0f, palZ, rotY = 0.08f))
-                    addSolidProp(chunk, palX, palZ, 1.55f, 1.0f, 1.25f, PropType.WOOD_CRATE, "Tarima de almacén", ItemType.WOOD_PLANK, 2, true, isContainer = true)
+                    addSolidProp(chunk, palX, palZ, 1.55f, 1.0f, 1.25f, PropType.WOOD_CRATE, "Tarima de almacén", ItemType.WOOD_PLANK, 2, true, isContainer = true, roomTag = "storage")
                 }
 
                 // Room 2 (Top-right): Security / Office Room (desk flush against wall + tucked chair + supply crate)
                 val deskX = splitX + 4.8f; val deskZ = wz0 + 1.8f
                 if (!blocksStair(deskX, deskZ, 1.2f)) {
                     chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.DESK, deskX, 0f, deskZ, rotY = 0f))
-                    addSolidProp(chunk, deskX, deskZ, 1.45f, 1.05f, 0.75f, PropType.OFFICE_DESK, "Escritorio con PC vieja", ItemType.OLD_CELL, 2, true, isContainer = true)
+                    addSolidProp(chunk, deskX, deskZ, 1.45f, 1.05f, 0.75f, PropType.OFFICE_DESK, "Escritorio de oficina", ItemType.OLD_CELL, 2, true, isContainer = true, roomTag = "office")
                     chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CHAIR, deskX + 0.08f, 0f, deskZ + 0.85f, rotY = PI.toFloat()))
-                    addSolidProp(chunk, deskX + 0.08f, deskZ + 0.85f, 0.54f, 0.92f, 0.54f, PropType.CHAIR_SEAT, "Silla de oficina", null, 0, false, seatPosture = FurniturePosture.SITTING)
+                    addSolidProp(chunk, deskX + 0.08f, deskZ + 0.85f, 0.54f, 0.92f, 0.54f, PropType.CHAIR_SEAT, "Silla de oficina", null, 0, false, seatPosture = FurniturePosture.SITTING, roomTag = "office")
                 }
                 val crateX = splitX + 1.8f; val crateZ = wz0 + 5.4f
                 if (!blocksStair(crateX, crateZ, 0.9f)) {
                     chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, crateX, 0f, crateZ))
-                    addSolidProp(chunk, crateX, crateZ, 0.85f, 0.75f, 0.85f, PropType.WOOD_CRATE, "Caja de suministros", ItemType.DUCT_TAPE, 2, true, isContainer = true)
+                    addSolidProp(chunk, crateX, crateZ, 0.85f, 0.75f, 0.85f, PropType.WOOD_CRATE, "Archivo de oficina", ItemType.PAPER_SHEET, 2, true, isContainer = true, roomTag = "office")
                 }
 
-                // Room 3 (Bottom-right): Utility Storage Corner (no medical beds)
-                val utilX = splitX + 2.2f; val utilZ1 = splitZ + 4.0f; val utilZ2 = splitZ + 7.2f
-                if (!blocksStair(utilX, utilZ1, 1.3f)) {
-                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.RACK, utilX, 0f, utilZ1, rotY = (PI * 0.5).toFloat()))
-                    addSolidProp(chunk, utilX, utilZ1, 0.78f, 2.2f, 2.2f, PropType.SUPPLY_SHELF, "Rack de utilidades", ItemType.SCRAP_METAL, 2, true, isContainer = true)
+                // Room 3 (Bottom-right): Infirmary / Medical Closet (gurney + medical supply locker/crate)
+                val infX = splitX + 3.4f; val infZ1 = splitZ + 3.6f; val infZ2 = splitZ + 7.4f
+                if (!blocksStair(infX, infZ1, 1.3f)) {
+                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.GURNEY, infX, 0f, infZ1, rotY = 0f))
+                    addSolidProp(chunk, infX, infZ1, 1.75f, 0.85f, 0.78f, PropType.COT_BED, "Camilla de enfermería", ItemType.RAG_CLEAN, 2, true, seatPosture = FurniturePosture.LYING, roomTag = "infirmary")
                 }
-                if (!blocksStair(utilX + 0.8f, utilZ2, 1.0f)) {
-                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, utilX + 0.8f, 0f, utilZ2, rotY = 0.15f))
-                    addSolidProp(chunk, utilX + 0.8f, utilZ2, 0.85f, 0.75f, 0.85f, PropType.WOOD_CRATE, "Caja de suministros", ItemType.CHEM_TUBE, 2, true, isContainer = true)
+                if (!blocksStair(splitX + 1.8f, infZ2, 1.0f)) {
+                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, splitX + 1.8f, 0f, infZ2, rotY = 0.12f))
+                    addSolidProp(chunk, splitX + 1.8f, infZ2, 0.85f, 0.75f, 0.85f, PropType.WOOD_CRATE, "Botiquín de enfermería", ItemType.CHEM_TUBE, 2, true, isContainer = true, roomTag = "infirmary")
                 }
 
-                // Rare settlement inside Room 1 (large bay)
-                if (rng() < fp.settlementProb && !blocksStair(wx0 + 11.5f, wz0 + 20.0f, 3.8f)) {
+                // Occasional DARK sub-room in SPLIT_3_ROOMS (Room 3 dark corner for Smiler tension)
+                if (hasDarkRoomInChunk(chunkX, chunkZ, floor)) {
+                    for (lx in mainSplit until C) {
+                        for (lz in subSplit until C) {
+                            cells[lx][lz].isDarkZone = true
+                        }
+                    }
+                }
+
+                // Deterministic Trader Outpost inside Room 1 (enclosed chamber)
+                if (hasTraderOutpost(chunkX, chunkZ, floor) && !blocksStair(wx0 + 11.5f, wz0 + 20.0f, 3.8f)) {
                     hasSettlement = placeSettlement(chunk, cells, wx0 + 11.5f, wz0 + 20.0f, floor)
                 }
+            }
+        }
+
+        // 3b. Future Level 2 Exit Hook (service hatch / industrial stair frame in PARKING or WAREHOUSE)
+        if (hasLevel2ExitHook(chunkX, chunkZ, floor)) {
+            val (hx, hz) = getLevel2ExitHookPos(chunkX, chunkZ)
+            if (!blocksStair(hx, hz, 2.2f)) {
+                chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.LEVEL2_HATCH, hx, 0f, hz, rotY = 0f))
+                chunk.props.add(
+                    WorldProp(
+                        id = propIdGen.getAndIncrement(),
+                        chunkKey = chunk.key,
+                        aabb = AABB.fromCenter(hx, 0f, hz, 2.2f, 2.3f, 0.9f),
+                        type = PropType.ARMORED_DOOR,
+                        label = "Compuerta de Servicio — Nivel 2 (Próximamente)",
+                        isSolid = true,
+                        isDismantlable = false,
+                        isLevel2Hook = true
+                    )
+                )
+                chunk.lamps.add(
+                    LampNode(
+                        x = hx, y = 2.45f, z = hz + 0.65f,
+                        r = 0.96f, g = 0.62f, b = 0.16f,
+                        radius = 9.0f, intensity = 1.25f,
+                        phase = 0f, speed = 1.2f,
+                        isStableRefuge = false, flareScale = 0.55f, isBeacon = true
+                    )
+                )
             }
         }
 
@@ -814,46 +902,83 @@ class Level1WorldGenerator(
         return chunk
     }
 
-    private fun placeSettlement(
+    fun placeSettlement(
         chunk: Chunk,
         cells: Array<Array<ArchitectureCell>>,
         centerX: Float,
         centerZ: Float,
         floor: Int
     ): Boolean {
-        val bx = centerX - 1.75f
-        val bz = centerZ - 0.55f
+        val bx = centerX - 1.85f
+        val bz = centerZ - 0.65f
         val tableX = centerX - 0.10f
         val tableZ = centerZ - 0.10f
         val chairX = centerX - 0.10f
-        val chairZ = centerZ + 0.88f
-        val cotX = centerX + 2.05f
+        val chairZ = centerZ + 0.92f
+        val cotX = centerX + 2.15f
         val cotZ = centerZ - 0.90f
-        val crateX = centerX + 1.95f
-        val crateZ = centerZ + 1.15f
-        val sideCrateX = centerX - 1.75f
-        val sideCrateZ = centerZ + 1.10f
+        val crateX = centerX + 2.00f
+        val crateZ = centerZ + 1.25f
+        val sideCrateX = centerX - 1.85f
+        val sideCrateZ = centerZ + 1.15f
+        val packX = centerX + 0.92f
+        val packZ = centerZ + 1.18f
 
-        // Ground mat/tarp defining the cozy improvised refuge perimeter
-        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CAMP_MAT, centerX, 0.015f, centerZ + 0.35f, sx = 5.4f, sy = 1f, sz = 4.6f))
+        // Improvised outpost perimeter: floor mat, overhead plastic tarp canopy, cutout barricade counter,
+        // wooden sign ("TRUEQUE - SEGURO"), warm tripod lamp, large survivor backpack, cot & crates.
+        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CAMP_MAT, centerX, 0.015f, centerZ + 0.35f, sx = 5.8f, sy = 1f, sz = 4.9f))
+        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.TRADER_TARP, centerX, 2.52f, centerZ + 0.25f, sx = 5.4f, sy = 1f, sz = 4.4f))
+        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.TRADER_BARRICADE, tableX, 0f, tableZ - 0.62f, rotY = 0f))
+        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.TRADER_SIGN, tableX, 1.98f, tableZ - 0.58f, rotY = 0f))
         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BEACON, bx, 0f, bz))
         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CAMP_TABLE, tableX, 0f, tableZ, rotY = 0f))
         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CHAIR, chairX, 0f, chairZ, rotY = PI.toFloat()))
+        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.TRADER_BACKPACK, packX, 0f, packZ, rotY = -0.35f))
         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.COT, cotX, 0f, cotZ, rotY = 0f))
         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, crateX, 0f, crateZ, rotY = 0.28f))
         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PALLET, sideCrateX, 0f, sideCrateZ, rotY = -0.18f))
 
-        // Solid/interactive camp props (NPC itself is drawn dynamically by Level1NpcModel with animations!)
-        addSolidProp(chunk, tableX, tableZ, 1.80f, 0.84f, 0.88f, PropType.OFFICE_DESK, "Mesa de comerciante", null, 0, false)
-        addSolidProp(chunk, cotX, cotZ, 1.55f, 0.72f, 0.80f, PropType.COT_BED, "Catre de campamento", null, 0, false, seatPosture = FurniturePosture.LYING)
-        addSolidProp(chunk, crateX, crateZ, 0.85f, 0.75f, 0.85f, PropType.WOOD_CRATE, "Suministros del refugio", ItemType.RAG_CLEAN, 2, true, isContainer = true)
-        addSolidProp(chunk, sideCrateX, sideCrateZ, 1.35f, 0.92f, 1.10f, PropType.WOOD_CRATE, "Cajas del comerciante", ItemType.WOOD_PLANK, 2, true, isContainer = true)
+        // Yellow double-arrow chalk markers guiding survivors to the trade counter
+        chunk.proceduralChalkMarks.add(
+            com.backrooms.vhs.game.ChalkMark(
+                id = "trd_chk1_f${floor}_${chunk.chunkX}_${chunk.chunkZ}",
+                x = tableX - 0.45f,
+                y = 0.02f,
+                z = tableZ - 2.35f,
+                yawRad = 0f,
+                onWall = false,
+                floor = floor,
+                stickerId = com.backrooms.vhs.game.ChalkStickerKind.ARROW.id,
+                colorId = com.backrooms.vhs.game.ChalkColorKind.YELLOW.id,
+                text = "TRUEQUE - SEGURO"
+            )
+        )
+        chunk.proceduralChalkMarks.add(
+            com.backrooms.vhs.game.ChalkMark(
+                id = "trd_chk2_f${floor}_${chunk.chunkX}_${chunk.chunkZ}",
+                x = tableX + 0.45f,
+                y = 0.02f,
+                z = tableZ - 2.35f,
+                yawRad = 0f,
+                onWall = false,
+                floor = floor,
+                stickerId = com.backrooms.vhs.game.ChalkStickerKind.REFUGE.id,
+                colorId = com.backrooms.vhs.game.ChalkColorKind.YELLOW.id,
+                text = "REFUGIO"
+            )
+        )
 
-        val npcId = "npc_f${floor}_${chunk.chunkX}_${chunk.chunkZ}"
+        // Solid/interactive outpost props (trader_npc anchored safely behind counter, immortal, never flees)
+        addSolidProp(chunk, tableX, tableZ, 1.84f, 0.86f, 0.92f, PropType.OFFICE_DESK, "Mostrador de Trueque", null, 0, false)
+        addSolidProp(chunk, cotX, cotZ, 1.55f, 0.72f, 0.80f, PropType.COT_BED, "Catre del Puesto", null, 0, false, seatPosture = FurniturePosture.LYING)
+        addSolidProp(chunk, crateX, crateZ, 0.85f, 0.75f, 0.85f, PropType.WOOD_CRATE, "Caja con candado", null, 0, false, isContainer = false)
+        addSolidProp(chunk, sideCrateX, sideCrateZ, 1.35f, 0.92f, 1.10f, PropType.WOOD_CRATE, "Suministros del puesto", null, 0, false, isContainer = false)
+
+        val npcId = "trader_f${floor}_${chunk.chunkX}_${chunk.chunkZ}"
         chunk.level1Npc = Level1Npc(
             id = npcId,
             chunkKey = chunk.key,
-            role = "Comerciante / Guía",
+            role = "Comerciante",
             x = chairX,
             z = chairZ,
             floor = floor,
@@ -864,13 +989,14 @@ class Level1WorldGenerator(
             seatZ = chairZ,
             seatYawRad = PI.toFloat()
         )
+        // Expanded interaction hitbox bridging across counter so player can talk cleanly from the front
         chunk.props.add(
             WorldProp(
                 id = propIdGen.getAndIncrement(),
                 chunkKey = chunk.key,
-                aabb = AABB.fromCenter(chairX, 0f, chairZ, 1.05f, 1.85f, 1.05f),
+                aabb = AABB.fromCenter(tableX, 0f, tableZ + 0.35f, 1.90f, 1.95f, 1.90f),
                 type = PropType.NPC_GUIDE,
-                label = "Comerciante / Guía",
+                label = "Comerciante",
                 isSolid = false,
                 isDismantlable = false,
                 isNpc = true,
@@ -878,24 +1004,36 @@ class Level1WorldGenerator(
             )
         )
 
+        // Passive SAFE zone (~9m radius), immune to BLACKOUT, recovers sanity & blocks hostiles
         val rlX = ((centerX - chunk.chunkX * C * CS) / CS).toInt().coerceIn(0, C - 1)
         val rlZ = ((centerZ - chunk.chunkZ * C * CS) / CS).toInt().coerceIn(0, C - 1)
-        for (dx in -2..2) {
-            for (dz in -2..2) {
+        for (dx in -3..3) {
+            for (dz in -3..3) {
                 val lx = (rlX + dx).coerceIn(0, C - 1)
                 val lz = (rlZ + dz).coerceIn(0, C - 1)
                 cells[lx][lz].zoneType = ZoneType.SAFE
                 cells[lx][lz].isDarkZone = false
             }
         }
+        // Warm tungsten stable_lamp + orange beacon_node immune to blackout
         chunk.lamps.add(
             LampNode(
-                x = bx, y = 1.32f, z = bz,
-                r = 1.0f, g = 0.85f, b = 0.56f,
-                radius = 16.0f, intensity = 2.0f,
-                phase = 0f, speed = 0.5f,
+                x = bx, y = 1.38f, z = bz,
+                r = 1.0f, g = 0.80f, b = 0.48f,
+                radius = 16.5f, intensity = 2.15f,
+                phase = 0f, speed = 0.25f,
                 isRedAnomaly = false, isStableRefuge = true,
-                flareScale = 0.95f, isBeacon = true
+                flareScale = 0.98f, isBeacon = true
+            )
+        )
+        chunk.lamps.add(
+            LampNode(
+                x = tableX, y = 2.15f, z = tableZ - 0.50f,
+                r = 1.0f, g = 0.64f, b = 0.24f,
+                radius = 9.5f, intensity = 1.25f,
+                phase = 1.2f, speed = 0.6f,
+                isRedAnomaly = false, isStableRefuge = true,
+                flareScale = 0.55f, isBeacon = true
             )
         )
         return true
@@ -940,10 +1078,12 @@ class Level1WorldGenerator(
         amount: Int,
         dismantlable: Boolean,
         isContainer: Boolean = false,
-        seatPosture: FurniturePosture = FurniturePosture.NONE
+        seatPosture: FurniturePosture = FurniturePosture.NONE,
+        roomTag: String = ""
     ) {
         val id = propIdGen.getAndIncrement()
-        val cid = if (isContainer) "l1c_f${chunk.floor}_${chunk.chunkX}_${chunk.chunkZ}_$id" else null
+        val propIndex = chunk.props.size
+        val cid = if (isContainer) "l1c_f${chunk.floor}_${chunk.chunkX}_${chunk.chunkZ}_$propIndex" else null
         chunk.props.add(
             WorldProp(
                 id = id,
@@ -958,6 +1098,11 @@ class Level1WorldGenerator(
                 isDismantlable = dismantlable,
                 isContainer = isContainer,
                 containerId = cid,
+                containerFloor = chunk.floor,
+                containerCx = chunk.chunkX,
+                containerCz = chunk.chunkZ,
+                containerPropIndex = propIndex,
+                l1RoomTag = roomTag,
                 seatPosture = seatPosture,
                 seatX = x,
                 seatY = if (seatPosture == FurniturePosture.LYING) 0.54f else 0.45f,

@@ -334,6 +334,29 @@ class ProximityVoiceManager(
         } catch (_: Throwable) {}
     }
 
+    @Volatile private var capturePausedForBackground: Boolean = false
+
+    fun pauseCaptureForBackground() {
+        if (micTestActive) {
+            stopMicTest()
+        }
+        radioPttHeld = false
+        if (recordThread?.isAlive == true || audioRecord != null) {
+            capturePausedForBackground = true
+            stopCaptureOnly()
+            onLocalVoiceActivity(false, false)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun resumeCaptureFromBackground(hasRecordPermission: Boolean) {
+        if (!capturePausedForBackground) return
+        capturePausedForBackground = false
+        if (running.get() && hasRecordPermission && recordThread?.isAlive != true) {
+            startCaptureLoop()
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun ensureCaptureStarted(hasRecordPermission: Boolean) {
         if (!running.get() || !hasRecordPermission) return

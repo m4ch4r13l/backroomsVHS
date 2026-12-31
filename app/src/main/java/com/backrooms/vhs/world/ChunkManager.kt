@@ -104,6 +104,238 @@ class ChunkManager(
         return getChunkAtWorld(x, z)?.stairPortal
     }
 
+    fun getLevel1Generator(): Level1WorldGenerator = generator.level1Gen
+
+    fun getLevel0Generator(): Level0WorldGenerator = generator.level0Gen
+
+    /**
+     * Checks whether world point (x, z) lies inside a Level 1 condensation puddle.
+     */
+    fun isPointInPuddle(x: Float, z: Float): Boolean {
+        if (currentLevel != LevelType.LEVEL_1) return false
+        val chunk = getChunkAtWorld(x, z) ?: return false
+        synchronized(chunk) {
+            for (d in chunk.level1Decos) {
+                if (d.kind != Level1DecoKind.PUDDLE) continue
+                val dx = x - d.x
+                val dz = z - d.z
+                val rx = (d.sx * 0.92f).coerceAtLeast(0.4f)
+                val rz = (d.sz * 0.92f).coerceAtLeast(0.4f)
+                if ((dx * dx) / (rx * rx) + (dz * dz) / (rz * rz) <= 1.0f) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Applies damage to a player-built barricade_high. Destroys it when durability reaches 0.
+     * Returns true if the barricade broke completely.
+     */
+    fun damageBarricade(prop: WorldProp, dmg: Float): Boolean {
+        if (prop.type != PropType.WOOD_BARRICADE || !prop.isPlayerStructure) return false
+        val chunk = findActiveChunkByLongKey(prop.chunkKey) ?: return false
+        val broken = synchronized(chunk) {
+            prop.durabilityHp = (prop.durabilityHp - dmg).coerceAtLeast(0f)
+            prop.hitPoints = ((prop.durabilityHp / prop.maxDurabilityHp) * 4f).toInt().coerceAtLeast(0)
+            prop.durabilityHp <= 0.1f
+        }
+        return if (broken) {
+            removeProp(prop)
+            true
+        } else {
+            rebuildChunkMeshAsync(chunk)
+            false
+        }
+    }
+
+    /**
+     * Restores a damaged barricade_high back to 100% durability.
+     */
+    fun repairBarricade(prop: WorldProp): Boolean {
+        if (!prop.isDamagedBarricade) return false
+        val chunk = findActiveChunkByLongKey(prop.chunkKey) ?: return false
+        synchronized(chunk) {
+            prop.durabilityHp = prop.maxDurabilityHp
+            prop.hitPoints = 4
+        }
+        rebuildChunkMeshAsync(chunk)
+        return true
+    }
+
+    /**
+     * Applies authoritative Online barricade durability/destruction updates by structureId.
+     */
+    fun applyRemoteBarricadeState(structureId: String, hp: Float, maxHp: Float, destroyed: Boolean) {
+        if (destroyed) {
+            applyRemoteStructureRemoved(currentLevel, structureId)
+            return
+        }
+        for (chunk in chunks.values) {
+            var matched = false
+            synchronized(chunk) {
+                for (p in chunk.props) {
+                    if (p.structureId == structureId && p.type == PropType.WOOD_BARRICADE) {
+                        val denom = maxOf(p.maxDurabilityHp, maxHp, 20f)
+                        p.durabilityHp = hp.coerceIn(0f, denom)
+                        p.hitPoints = ((p.durabilityHp / denom) * 4f).toInt().coerceAtLeast(1)
+                        matched = true
+                        break
+                    }
+                }
+            }
+            if (matched) {
+                rebuildChunkMeshAsync(chunk)
+                return
+            }
+        }
+    }
+
+    /**
+     * Spawns a local Debug Trader Outpost (counter, warm safe lamp, and interactive trader_npc)
+     * directly in front of the player for instant barter testing without hunting a chunk.
+     */
+    fun spawnDebugTraderOutpostNear(px: Float, pz: Float, playerYawRad: Float): Level1Npc? {
+        val fwdX = kotlin.math.sin(playerYawRad)
+        val fwdZ = -kotlin.math.cos(playerYawRad)
+        val tx = px + fwdX * 3.0f
+        val tz = pz + fwdZ * 3.0f
+        val (sx, sz) = findSafePositionNear(tx, tz, 0.55f, 1.8f)
+        val chunk = getChunkAtWorld(sx, sz) ?: return null
+        val npcYaw = kotlin.math.atan2(px - sx, -(pz - sz))
+        val npcId = "dbg_trader_l1_${currentFloor}_${chunk.chunkX}_${chunk.chunkZ}_${System.currentTimeMillis() % 10000}"
+        val npc = Level1Npc(
+            id = npcId,
+            chunkKey = chunk.key,
+            role = "Comerciante · Puesto Debug",
+            x = sx,
+            z = sz,
+            floor = currentFloor,
+            rotY = npcYaw,
+            campCenterX = sx,
+            campCenterZ = sz,
+            seatX = sx,
+            seatZ = sz,
+            seatYawRad = npcYaw
+        )
+        synchronized(chunk) {
+            chunk.level1Npc = npc
+            val lx = ((sx - chunk.worldOriginX) / Chunk.CELL_SIZE).toInt().coerceIn(0, Chunk.CHUNK_SIZE - 1)
+            val lz = ((sz - chunk.worldOriginZ) / Chunk.CELL_SIZE).toInt().coerceIn(0, Chunk.CHUNK_SIZE - 1)
+            for (dx in -1..1) {
+                for (dz in -1..1) {
+                    val nx = (lx + dx).coerceIn(0, Chunk.CHUNK_SIZE - 1)
+                    val nz = (lz + dz).coerceIn(0, Chunk.CHUNK_SIZE - 1)
+                    chunk.cells[nx][nz].zoneType = ZoneType.SAFE
+                    chunk.cells[nx][nz].isDarkZone = false
+                }
+            }
+            chunk.level1Decos.add(
+                Level1DecoItem(
+                    kind = Level1DecoKind.CAMP_TABLE,
+                    x = sx + kotlin.math.sin(npcYaw) * 0.95f,
+                    y = 0f,
+                    z = sz - kotlin.math.cos(npcYaw) * 0.95f,
+                    rotY = npcYaw,
+                    sx = 1.6f,
+                    sy = 0.85f,
+                    sz = 0.65f
+                )
+            )
+            chunk.level1Decos.add(
+                Level1DecoItem(
+                    kind = Level1DecoKind.BEACON,
+                    x = sx - kotlin.math.cos(npcYaw) * 1.15f,
+                    y = 0f,
+                    z = sz - kotlin.math.sin(npcYaw) * 1.15f,
+                    rotY = 0f
+                )
+            )
+            chunk.lamps.add(
+                LampNode(
+                    x = sx,
+                    y = 2.05f,
+                    z = sz,
+                    r = 1.0f,
+                    g = 0.78f,
+                    b = 0.42f,
+                    radius = 12.5f,
+                    intensity = 1.65f,
+                    phase = 0f,
+                    speed = 0f,
+                    isStableRefuge = true
+                )
+            )
+        }
+        rebuildChunkMeshAsync(chunk)
+        return npc
+    }
+
+    /**
+     * Reveals 3-4 chunks around a CRT desk on the Auto-Map and returns a summary of nearby Level 1 stairs.
+     */
+    fun revealCrtMapArea(worldX: Float, worldZ: Float, radiusChunks: Int = 3): List<StairPortal> {
+        val centerCx = Chunk.worldToChunkCoord(worldX)
+        val centerCz = Chunk.worldToChunkCoord(worldZ)
+        val mm = mapManager
+        if (mm != null) {
+            mm.revealAround(
+                playerX = worldX,
+                playerZ = worldZ,
+                level = currentLevel,
+                getCell = ::getCellGlobal,
+                radiusCells = radiusChunks * Chunk.CHUNK_SIZE
+            )
+        }
+        val discoveredStairs = ArrayList<StairPortal>()
+        for (dcx in -radiusChunks..radiusChunks) {
+            for (dcz in -radiusChunks..radiusChunks) {
+                val cx = centerCx + dcx
+                val cz = centerCz + dcz
+                if (currentLevel == LevelType.LEVEL_1) {
+                    val conn = generator.level1Gen.getStairConnection(cx, cz, currentFloor)
+                    if (conn != null) {
+                        val wx = (cx * Chunk.CHUNK_SIZE + conn.gridLx) * Chunk.CELL_SIZE
+                        val wz = (cz * Chunk.CHUNK_SIZE + conn.gridLz) * Chunk.CELL_SIZE
+                        discoveredStairs.add(
+                            StairPortal(
+                                fromFloor = currentFloor,
+                                toFloor = conn.targetFloor,
+                                chunkX = cx,
+                                chunkZ = cz,
+                                localX = conn.gridLx * Chunk.CELL_SIZE,
+                                localZ = conn.gridLz * Chunk.CELL_SIZE,
+                                worldX = wx,
+                                worldZ = wz,
+                                rotY = conn.rotY
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return discoveredStairs
+    }
+
+    /**
+     * Debug-only helper: spawns a temporary local trader_outpost + trader_npc cleanly in front of the player.
+     */
+    fun spawnTemporaryDebugOutpostNear(playerX: Float, playerZ: Float, yawRad: Float): Pair<Float, Float>? {
+        if (currentLevel != LevelType.LEVEL_1) return null
+        val fx = sin(yawRad)
+        val fz = -cos(yawRad)
+        val tx = playerX + fx * 6.5f
+        val tz = playerZ + fz * 6.5f
+        val chunk = getChunkAtWorld(tx, tz) ?: return null
+        synchronized(chunk) {
+            generator.level1Gen.placeSettlement(chunk, chunk.cells, tx, tz, currentFloor)
+            chunk.rebuildColliders()
+        }
+        rebuildChunkMeshAsync(chunk)
+        return Pair(tx, tz)
+    }
+
     fun setLevelAndFloor(
         level: LevelType,
         floor: Int,
