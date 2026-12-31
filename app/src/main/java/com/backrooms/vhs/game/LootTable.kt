@@ -62,11 +62,19 @@ object LootTable {
         floor: Int,
         cx: Int,
         cz: Int,
-        propIndex: Int
+        propIndex: Int,
+        isDeskOrOffice: Boolean = false
     ): ContainerRollResult {
         val seedKey = containerSeedKey(worldSeed, level, floor, cx, cz, propIndex)
         if (level != LevelType.LEVEL_0) {
-            return ContainerRollResult(entries = roll(level, seedKey))
+            val base = roll(level, seedKey).toMutableList()
+            if (isDeskOrOffice) {
+                val deskRng = Random(seedKey xor 0x51A7E29FL)
+                if (deskRng.nextInt(100) < 58 && base.none { it.item == ItemType.PAPER_SHEET }) {
+                    base.add(LootEntry(ItemType.PAPER_SHEET, deskRng.nextInt(1, 3)))
+                }
+            }
+            return ContainerRollResult(entries = base)
         }
 
         val rng = Random(seedKey)
@@ -74,21 +82,26 @@ object LootTable {
             return ContainerRollResult(entries = emptyList(), loreNote = null)
         }
 
-        // ~13% non-empty Level 0 containers: orientation + scarce survival essentials
+        // ~13% non-empty Level 0 containers: orientation + scarce survival essentials + paper_sheet on desks
         val tier = rng.nextInt(100)
         return when {
-            // Common (~66%): duct_tape (1-2), chalk_tape (1-2), rag_clean (1), empty_can (1)
-            tier < 66 -> {
-                val pick = rng.nextInt(4)
-                val entry = when (pick) {
-                    0 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
-                    1 -> LootEntry(ItemType.CHALK_TAPE, rng.nextInt(1, 3))
-                    2 -> LootEntry(ItemType.RAG_CLEAN, 1)
-                    else -> LootEntry(ItemType.EMPTY_CAN, 1)
+            // Common (~68%): duct_tape (1-2), chalk_tape (1-2), paper_sheet (1-2), rag_clean (1), empty_can (1)
+            tier < 68 -> {
+                if (isDeskOrOffice && rng.nextInt(100) < 42) {
+                    ContainerRollResult(entries = listOf(LootEntry(ItemType.PAPER_SHEET, rng.nextInt(1, 3))))
+                } else {
+                    val pick = rng.nextInt(5)
+                    val entry = when (pick) {
+                        0 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
+                        1 -> LootEntry(ItemType.CHALK_TAPE, rng.nextInt(1, 3))
+                        2 -> LootEntry(ItemType.PAPER_SHEET, rng.nextInt(1, 3))
+                        3 -> LootEntry(ItemType.RAG_CLEAN, 1)
+                        else -> LootEntry(ItemType.EMPTY_CAN, 1)
+                    }
+                    ContainerRollResult(entries = listOf(entry))
                 }
-                ContainerRollResult(entries = listOf(entry))
             }
-            // Rare (~27%): battery_cell (1), almond_water (1), bandage (1), old_cell (1)
+            // Rare (~25%): battery_cell (1), almond_water (1), bandage (1), old_cell (1)
             tier < 93 -> {
                 val pick = rng.nextInt(4)
                 val entry = when (pick) {
@@ -140,13 +153,14 @@ object LootTable {
                 val p = rng.nextInt(100)
                 rewards.add(
                     when {
-                        p < 22 -> LootEntry(ItemType.SCRAP_METAL, rng.nextInt(2, 4))
-                        p < 40 -> LootEntry(ItemType.WOOD_PLANK, rng.nextInt(1, 3))
-                        p < 56 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
-                        p < 70 -> LootEntry(ItemType.WIRE_PART, rng.nextInt(1, 3))
-                        p < 82 -> LootEntry(ItemType.OLD_CELL, rng.nextInt(1, 2))
-                        p < 92 -> LootEntry(ItemType.CHEM_TUBE, rng.nextInt(1, 2))
-                        else -> LootEntry(ItemType.RAG_CLEAN, rng.nextInt(1, 3))
+                        p < 20 -> LootEntry(ItemType.SCRAP_METAL, rng.nextInt(2, 4))
+                        p < 36 -> LootEntry(ItemType.WOOD_PLANK, rng.nextInt(1, 3))
+                        p < 50 -> LootEntry(ItemType.DUCT_TAPE, rng.nextInt(1, 3))
+                        p < 63 -> LootEntry(ItemType.WIRE_PART, rng.nextInt(1, 3))
+                        p < 74 -> LootEntry(ItemType.OLD_CELL, rng.nextInt(1, 2))
+                        p < 84 -> LootEntry(ItemType.CHEM_TUBE, rng.nextInt(1, 2))
+                        p < 92 -> LootEntry(ItemType.RAG_CLEAN, rng.nextInt(1, 3))
+                        else -> LootEntry(ItemType.PAPER_SHEET, rng.nextInt(1, 3))
                     }
                 )
                 val b = rng.nextInt(100)
@@ -159,6 +173,7 @@ object LootTable {
                     b < 73 -> rewards.add(LootEntry(ItemType.BANDAGE, 1))
                     b < 79 -> rewards.add(LootEntry(ItemType.FLASHLIGHT, 1, batteryPct = rng.nextInt(30, 90).toFloat()))
                     b < 84 -> rewards.add(LootEntry(ItemType.WALKIE_RADIO, 1))
+                    b < 90 -> rewards.add(LootEntry(ItemType.PAPER_SHEET, rng.nextInt(1, 3)))
                 }
             }
 

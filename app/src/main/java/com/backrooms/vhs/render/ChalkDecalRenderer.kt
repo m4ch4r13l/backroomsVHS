@@ -15,6 +15,8 @@ import com.backrooms.vhs.game.ChalkColorKind
 import com.backrooms.vhs.game.ChalkMark
 import com.backrooms.vhs.game.ChalkStickerKind
 import com.backrooms.vhs.game.ChalkStickerModeManager
+import com.backrooms.vhs.game.NotePlacementModeManager
+import com.backrooms.vhs.game.WorldNote
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -125,7 +127,7 @@ class ChalkDecalRenderer {
             val sizeH = if (kind == ChalkStickerKind.TEXT) 0.48f else 0.70f
 
             buildSurfaceMatrix(m.x, m.y, m.z, m.nx, m.ny, m.nz, m.rotDeg, sizeW, sizeH)
-            drawQuad(texId, alpha = 0.94f, tintR = 1f, tintG = 1f, tintB = 1f)
+            drawQuad(texId, alpha = m.alpha.coerceIn(0.20f, 0.98f), tintR = 1f, tintG = 1f, tintB = 1f)
         }
         endPass()
     }
@@ -151,6 +153,122 @@ class ChalkDecalRenderer {
         val pulse = 0.56f + 0.16f * sin(timeSec * 5.2f)
         drawQuad(texId, alpha = pulse, tintR = 1f, tintG = 1f, tintB = 1f)
         endPass()
+    }
+
+    fun renderNotes(
+        viewProj: FloatArray,
+        notes: List<WorldNote>,
+        currentFloor: Int,
+        camX: Float,
+        camZ: Float
+    ) {
+        if (program == 0 || vbo == 0 || notes.isEmpty()) return
+        beginPass(viewProj)
+        val maxDistSq = 26f * 26f
+        for (i in notes.indices) {
+            val n = notes[i]
+            if (n.floor != currentFloor) continue
+            val dx = n.x - camX
+            val dz = n.z - camZ
+            if (dx * dx + dz * dz > maxDistSq) continue
+
+            val texId = getOrCreateNoteTexture(isLore = n.isLore, isPreview = false)
+            buildSurfaceMatrix(n.x, n.y, n.z, n.nx, n.ny, n.nz, n.rotDeg, 0.34f, 0.44f)
+            drawQuad(texId, alpha = 0.98f, tintR = 1f, tintG = 1f, tintB = 1f)
+        }
+        endPass()
+    }
+
+    fun renderNotePreview(
+        viewProj: FloatArray,
+        mode: NotePlacementModeManager,
+        timeSec: Float
+    ) {
+        if (program == 0 || vbo == 0 || !mode.active || !mode.previewValid) return
+        beginPass(viewProj)
+        val texId = getOrCreateNoteTexture(isLore = false, isPreview = true)
+        buildSurfaceMatrix(
+            mode.previewX, mode.previewY, mode.previewZ,
+            mode.previewNx, mode.previewNy, mode.previewNz,
+            mode.rotDeg, 0.34f, 0.44f
+        )
+        val pulse = 0.62f + 0.16f * sin(timeSec * 5.0f)
+        drawQuad(texId, alpha = pulse, tintR = 0.72f, tintG = 1.0f, tintB = 0.85f)
+        endPass()
+    }
+
+    private fun getOrCreateNoteTexture(isLore: Boolean, isPreview: Boolean): Int {
+        val key = "note|lore=$isLore|prev=$isPreview"
+        texCache[key]?.let { return it }
+
+        val w = 256
+        val h = 320
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        // Paper background (aged yellow parchment for lore vs cleaner off-white sheet for player)
+        val paperColor = if (isLore) Color.argb(250, 224, 206, 160) else Color.argb(250, 236, 233, 222)
+        paint.style = Paint.Style.FILL
+        paint.color = paperColor
+        canvas.drawRoundRect(RectF(18f, 22f, w - 18f, h - 18f), 6f, 6f, paint)
+
+        // Subtle age stains on lore notes
+        if (isLore) {
+            paint.color = Color.argb(46, 128, 96, 46)
+            canvas.drawCircle(52f, 260f, 36f, paint)
+            canvas.drawCircle(206f, 76f, 26f, paint)
+        }
+
+        // Border stroke
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = if (isPreview) 6f else 4f
+        paint.color = when {
+            isPreview -> Color.argb(235, 102, 226, 179)
+            isLore -> Color.argb(215, 120, 96, 56)
+            else -> Color.argb(200, 146, 140, 122)
+        }
+        if (isPreview) {
+            paint.pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
+        }
+        canvas.drawRoundRect(RectF(18f, 22f, w - 18f, h - 18f), 6f, 6f, paint)
+        paint.pathEffect = null
+
+        // Top amber masking tape strip
+        paint.style = Paint.Style.FILL
+        paint.color = if (isLore) Color.argb(210, 190, 152, 74) else Color.argb(225, 226, 186, 82)
+        canvas.drawRect(RectF(w * 0.30f, 8f, w * 0.70f, 36f), paint)
+
+        // Faux handwritten / typed ink lines so the note reads as text in 3D space
+        paint.color = if (isLore) Color.argb(190, 56, 44, 28) else Color.argb(200, 36, 38, 34)
+        paint.strokeWidth = 6f
+        paint.strokeCap = Paint.Cap.ROUND
+        val widths = floatArrayOf(0.68f, 0.74f, 0.56f, 0.72f, 0.62f, 0.44f, 0.66f)
+        for (idx in widths.indices) {
+            val ly = 72f + idx * 30f
+            val x1 = 42f + (w - 84f) * widths[idx]
+            canvas.drawLine(42f, ly, x1, ly + (if (isLore && idx % 2 == 0) 2.5f else 0f), paint)
+        }
+
+        // Small red corner mark on lore notes or signature bar on player notes
+        paint.color = if (isLore) Color.argb(180, 178, 52, 46) else Color.argb(150, 82, 118, 96)
+        canvas.drawRect(RectF(156f, h - 46f, w - 36f, h - 36f), paint)
+
+        val ids = IntArray(1)
+        GLES30.glGenTextures(1, ids, 0)
+        val texId = ids[0]
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        bmp.recycle()
+
+        texCache[key] = texId
+        return texId
     }
 
     private fun beginPass(viewProj: FloatArray) {

@@ -1,5 +1,8 @@
 package com.backrooms.vhs.world
 
+import com.backrooms.vhs.game.ChalkMark
+import com.backrooms.vhs.game.WorldNote
+
 enum class MaterialId(val id: Int) {
     CARPET(0),
     WALLPAPER(1),
@@ -217,6 +220,10 @@ class Chunk(
     var level1Npc: Level1Npc? = null
     val level1Decos: MutableList<Level1DecoItem> = ArrayList(64)
     var level1EntitySpawn: Level1EntityKind? = null
+
+    // Post-chunk deterministic TrailEvent marks & lore notes (unloaded automatically with chunk)
+    val proceduralChalkMarks: MutableList<ChalkMark> = ArrayList(8)
+    val proceduralLoreNotes: MutableList<WorldNote> = ArrayList(4)
 
     @Volatile
     var dirtyMesh: Boolean = true

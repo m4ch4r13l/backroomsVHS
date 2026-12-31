@@ -60,6 +60,15 @@ object CraftingRecipes {
             cost = mapOf(ItemType.DUCT_TAPE to 1)
         ),
         CraftingRecipe(
+            id = "note_item",
+            title = "Nota",
+            description = ItemType.NOTE_ITEM.description,
+            category = CraftingCategory.BASIC,
+            output = ItemType.NOTE_ITEM,
+            outputAmount = 1,
+            cost = mapOf(ItemType.PAPER_SHEET to 1, ItemType.CHALK_TAPE to 1)
+        ),
+        CraftingRecipe(
             id = "flare",
             title = "Bengala",
             description = ItemType.FLARE.description,

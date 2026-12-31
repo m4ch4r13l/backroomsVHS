@@ -1,8 +1,11 @@
 package com.backrooms.vhs.world
 
 import com.backrooms.vhs.game.BuildModeManager
+import com.backrooms.vhs.game.ChalkMark
 import com.backrooms.vhs.game.InventorySlot
 import com.backrooms.vhs.game.ItemType
+import com.backrooms.vhs.game.NoteSanitizer
+import com.backrooms.vhs.game.WorldNote
 import com.backrooms.vhs.map.CorpseRecord
 import com.backrooms.vhs.map.ExplorationMapManager
 import com.backrooms.vhs.map.PlacedStructureRecord
@@ -175,6 +178,7 @@ class ChunkManager(
                         injectDroppedItemIntoChunk(rebuilt, dr)
                     }
                     rebuilt.rebuildColliders()
+                    applyTrailEventToChunk(rebuilt, gen, mm)
                     val newBatches = MeshBuilder.buildChunkMeshes(rebuilt)
                     if (generationEpoch != epoch) return@execute
                     synchronized(c) {
@@ -190,6 +194,10 @@ class ChunkManager(
                         c.lamps.addAll(rebuilt.lamps)
                         c.level1Decos.clear()
                         c.level1Decos.addAll(rebuilt.level1Decos)
+                        c.proceduralChalkMarks.clear()
+                        c.proceduralChalkMarks.addAll(rebuilt.proceduralChalkMarks)
+                        c.proceduralLoreNotes.clear()
+                        c.proceduralLoreNotes.addAll(rebuilt.proceduralLoreNotes)
                         c.stairPortal = rebuilt.stairPortal
                         c.level1Npc = rebuilt.level1Npc
                         c.level1EntitySpawn = rebuilt.level1EntitySpawn
@@ -312,6 +320,7 @@ class ChunkManager(
                                         injectDroppedItemIntoChunk(chunk, dr)
                                     }
                                     chunk.rebuildColliders()
+                                    applyTrailEventToChunk(chunk, gen, mm)
                                     chunk.cpuBatches = MeshBuilder.buildChunkMeshes(chunk)
                                     if (generationEpoch == epoch) {
                                         chunks[key] = chunk
@@ -1059,6 +1068,248 @@ class ChunkManager(
                 text = text.trim().take(22)
             )
         )
+    }
+
+    /**
+     * Applies a deterministic narrative TrailEvent to [chunk] AFTER colliders and border
+     * openings are built. Injects procedural chalk marks, lore note, optional NPC explorer
+     * corpse backpack (never for real players), broken barricade, and small bonus drops.
+     */
+    private fun applyTrailEventToChunk(chunk: Chunk, gen: WorldGenerator, mm: ExplorationMapManager?) {
+        val out = TrailEventGenerator.generateForChunk(
+            worldSeed = currentSeed,
+            chunk = chunk,
+            level0Gen = gen.level0Gen,
+            level1Gen = gen.level1Gen
+        ) ?: return
+
+        chunk.proceduralChalkMarks.addAll(out.marks)
+        out.loreNote?.let { chunk.proceduralLoreNotes.add(it) }
+
+        var addedSolidProp = false
+        out.npcCorpse?.let { spec ->
+            mm?.getOrInitWorldContainerSlots(chunk.level, spec.corpseId, spec.loot)
+            val box = AABB.fromCenter(spec.x, 0f, spec.z, 0.50f, 0.44f, 0.46f)
+            chunk.props.add(
+                WorldProp(
+                    id = placedIdGen.getAndIncrement(),
+                    chunkKey = chunk.key,
+                    aabb = box,
+                    type = PropType.CORPSE_BACKPACK,
+                    label = "Mochila de explorador",
+                    isSolid = false,
+                    isDismantlable = false,
+                    corpseId = spec.corpseId,
+                    isNpcExplorerCorpse = true
+                )
+            )
+        }
+
+        out.brokenBarricadePos?.let { (bx, bz) ->
+            val pid = "trail_bar_${chunk.level.id}_${chunk.floor}_${chunk.chunkX}_${chunk.chunkZ}"
+            if (mm?.isPropDismantled(chunk.level, pid) != true) {
+                val box = BuildModeManager.computeFootprintAabb(PropType.WOOD_BARRICADE, bx, bz, true)
+                chunk.props.add(
+                    WorldProp(
+                        id = placedIdGen.getAndIncrement(),
+                        chunkKey = chunk.key,
+                        aabb = box,
+                        type = PropType.WOOD_BARRICADE,
+                        label = "Barricada rota",
+                        dismantleItem = ItemType.WOOD_PLANK,
+                        dismantleAmount = 1,
+                        dismantleTime = 1.1f,
+                        isSolid = true,
+                        isDismantlable = true,
+                        alongX = true,
+                        persistentPropId = pid,
+                        hitPoints = 1
+                    )
+                )
+                addedSolidProp = true
+            }
+        }
+
+        out.bonusDrops.forEachIndexed { idx, (itemType, dx, dz) ->
+            val dropPid = "trail_drop_${chunk.level.id}_${chunk.floor}_${chunk.chunkX}_${chunk.chunkZ}_$idx"
+            if (mm?.isContainerLooted(chunk.level, dropPid) != true) {
+                val box = AABB.fromCenter(dx, 0f, dz, 0.34f, 0.28f, 0.34f)
+                chunk.props.add(
+                    WorldProp(
+                        id = placedIdGen.getAndIncrement(),
+                        chunkKey = chunk.key,
+                        aabb = box,
+                        type = PropType.DROPPED_ITEM,
+                        label = itemType.displayName,
+                        isSolid = false,
+                        isDismantlable = false,
+                        pickupItem = itemType,
+                        pickupCount = 1,
+                        persistentPropId = dropPid,
+                        dropId = dropPid
+                    )
+                )
+            }
+        }
+
+        if (addedSolidProp) {
+            chunk.rebuildColliders()
+        }
+    }
+
+    fun getAllVisibleChalkMarks(): List<ChalkMark> {
+        val out = ArrayList<ChalkMark>(64)
+        mapManager?.getChalkMarks(currentLevel)?.let { list ->
+            for (m in list) {
+                if (m.floor == currentFloor) out.add(m)
+            }
+        }
+        for (c in chunks.values) {
+            if (c.isPortalPreview || c.level != currentLevel || c.floor != currentFloor) continue
+            synchronized(c) {
+                if (c.proceduralChalkMarks.isNotEmpty()) {
+                    out.addAll(c.proceduralChalkMarks)
+                }
+            }
+        }
+        return out
+    }
+
+    fun getAllVisibleWorldNotes(): List<WorldNote> {
+        val out = ArrayList<WorldNote>(32)
+        mapManager?.getWorldNotes(currentLevel)?.let { list ->
+            for (n in list) {
+                if (n.floor == currentFloor) out.add(n)
+            }
+        }
+        for (c in chunks.values) {
+            if (c.isPortalPreview || c.level != currentLevel || c.floor != currentFloor) continue
+            synchronized(c) {
+                if (c.proceduralLoreNotes.isNotEmpty()) {
+                    out.addAll(c.proceduralLoreNotes)
+                }
+            }
+        }
+        return out
+    }
+
+    fun placePlayerNote(
+        x: Float,
+        y: Float,
+        z: Float,
+        nx: Float,
+        ny: Float,
+        nz: Float,
+        rotDeg: Float,
+        text: String,
+        authorTag: String,
+        customId: String? = null,
+        floor: Int = currentFloor,
+        createdAtMs: Long = System.currentTimeMillis()
+    ): WorldNote? {
+        val mm = mapManager ?: return null
+        val cleanText = NoteSanitizer.sanitize(text)
+        if (cleanText.isBlank()) return null
+        val id = customId ?: "note_${System.currentTimeMillis()}_${placedIdGen.getAndIncrement()}"
+        val note = WorldNote(
+            id = id,
+            levelId = currentLevel.id,
+            floor = floor,
+            x = x,
+            y = y,
+            z = z,
+            nx = nx,
+            ny = ny,
+            nz = nz,
+            rotDeg = rotDeg,
+            text = cleanText,
+            authorTag = authorTag.trim().take(20),
+            isLore = false,
+            createdAt = createdAtMs
+        )
+        val ok = mm.addWorldNote(currentLevel, note, enforceChunkCap = true, addAutoMapMarker = true)
+        return if (ok) note else null
+    }
+
+    fun applyRemoteWorldNote(level: LevelType, note: WorldNote) {
+        mapManager?.addWorldNote(level, note, enforceChunkCap = false, addAutoMapMarker = false)
+    }
+
+    fun removePlayerNote(level: LevelType, noteId: String): WorldNote? {
+        return mapManager?.removeWorldNote(level, noteId)
+    }
+
+    /**
+     * Ray/cone targeting helper for 3D WorldNotes so aiming at any note shows "LEER NOTA" (E).
+     */
+    fun findTargetedWorldNote(
+        eyeX: Float,
+        eyeY: Float,
+        eyeZ: Float,
+        dirX: Float,
+        dirY: Float,
+        dirZ: Float,
+        maxDist: Float = 3.2f
+    ): WorldNote? {
+        val notes = getAllVisibleWorldNotes()
+        if (notes.isEmpty()) return null
+        var best: WorldNote? = null
+        var bestScore = Float.MAX_VALUE
+        for (n in notes) {
+            val vx = n.x - eyeX
+            val vy = n.y - eyeY
+            val vz = n.z - eyeZ
+            val proj = vx * dirX + vy * dirY + vz * dirZ
+            if (proj < 0.15f || proj > maxDist) continue
+            val px = vx - dirX * proj
+            val py = vy - dirY * proj
+            val pz = vz - dirZ * proj
+            val perpSq = px * px + py * py + pz * pz
+            // Allow generous pick radius (~0.34m) for small 0.28m paper sheet
+            if (perpSq <= 0.34f * 0.34f) {
+                val score = proj + perpSq * 2.5f
+                if (score < bestScore) {
+                    bestScore = score
+                    best = n
+                }
+            }
+        }
+        return best
+    }
+
+    fun getFurnitureSurfaceBoxesNear(x: Float, z: Float, margin: Float = 4.0f, out: MutableList<AABB>) {
+        out.clear()
+        val minCx = Chunk.worldToChunkCoord(x - margin)
+        val maxCx = Chunk.worldToChunkCoord(x + margin)
+        val minCz = Chunk.worldToChunkCoord(z - margin)
+        val maxCz = Chunk.worldToChunkCoord(z + margin)
+        for (cx in minCx..maxCx) {
+            for (cz in minCz..maxCz) {
+                val chunk = chunks[activeKey(cx, cz)] ?: continue
+                synchronized(chunk) {
+                    for (p in chunk.props) {
+                        when (p.type) {
+                            PropType.OFFICE_DESK,
+                            PropType.CRT_DESK,
+                            PropType.CRAFTING_BENCH,
+                            PropType.STORAGE_CRATE,
+                            PropType.SUPPLY_CACHE,
+                            PropType.FILING_CABINET,
+                            PropType.METAL_LOCKER,
+                            PropType.METAL_SHELF,
+                            PropType.SUPPLY_SHELF -> {
+                                val dx = p.aabb.centerX - x
+                                val dz = p.aabb.centerZ - z
+                                if (dx * dx + dz * dz <= (margin + 2.0f) * (margin + 2.0f)) {
+                                    out.add(p.aabb)
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun segmentIntersectsAabb2D(

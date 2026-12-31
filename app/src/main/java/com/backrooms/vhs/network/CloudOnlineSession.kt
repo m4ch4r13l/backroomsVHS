@@ -48,6 +48,8 @@ interface CloudOnlineCallbacks {
     fun onRemoteExtinguisherUsed(level: LevelType, ox: Float, oy: Float, oz: Float, fx: Float, fz: Float, blindEntity: Boolean) {}
     fun onRemoteSmokeCloud(level: LevelType, x: Float, y: Float, z: Float, radius: Float, maxRadius: Float, lifeLeft: Float, maxLife: Float) {}
     fun onRemoteChalkPlaced(level: LevelType, mark: com.backrooms.vhs.game.ChalkMark) {}
+    fun onRemoteNotePlaced(level: LevelType, note: com.backrooms.vhs.game.WorldNote) {}
+    fun onRemoteNoteRemoved(level: LevelType, noteId: String) {}
     fun onRemoteEntityBlind(level: LevelType, durationSec: Float) {}
     fun onServerDoorBang(level: LevelType, x: Float, z: Float) {}
     fun onServerPlayerCaught(level: LevelType, targetUserId: String, x: Float, z: Float) {}
@@ -592,6 +594,34 @@ class CloudOnlineSession(
         syncClient.sendSectorMessage(obj.toString())
     }
 
+    fun broadcastNotePlaced(level: LevelType, note: com.backrooms.vhs.game.WorldNote) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "voice_event")
+            .put("eventKind", "note_placed")
+            .put("levelId", level.id)
+            .put("id", note.id)
+            .put("floor", note.floor)
+            .put("x", note.x.toDouble()).put("y", note.y.toDouble()).put("z", note.z.toDouble())
+            .put("nx", note.nx.toDouble()).put("ny", note.ny.toDouble()).put("nz", note.nz.toDouble())
+            .put("rotDeg", note.rotDeg.toDouble())
+            .put("text", com.backrooms.vhs.game.NoteSanitizer.sanitize(note.text))
+            .put("authorTag", note.authorTag.take(20))
+            .put("isLore", note.isLore)
+            .put("createdAt", note.createdAt)
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
+    fun broadcastNoteRemoved(level: LevelType, noteId: String) {
+        if (!active || !connected) return
+        val obj = JSONObject()
+            .put("type", "voice_event")
+            .put("eventKind", "note_removed")
+            .put("levelId", level.id)
+            .put("id", noteId)
+        syncClient.sendSectorMessage(obj.toString())
+    }
+
     fun broadcastEntityBlind(level: LevelType, durationSec: Float) {
         if (!active || !connected) return
         val obj = JSONObject()
@@ -655,6 +685,12 @@ class CloudOnlineSession(
                         for (i in 0 until arr.length()) {
                             val cm = arr.optJSONObject(i) ?: continue
                             handleWorldEventJson(cm)
+                        }
+                    }
+                    obj.optJSONArray("worldNotes")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val wn = arr.optJSONObject(i) ?: continue
+                            handleWorldEventJson(wn)
                         }
                     }
                     obj.optJSONArray("activeFlares")?.let { arr ->
@@ -967,6 +1003,37 @@ class CloudOnlineSession(
                             text = obj.optString("text", "").take(22)
                         )
                     )
+                }
+            }
+            "note_placed" -> {
+                val id = obj.optString("id")
+                val cleanText = com.backrooms.vhs.game.NoteSanitizer.sanitize(obj.optString("text", ""))
+                if (id.isNotBlank() && cleanText.isNotBlank()) {
+                    callbacks.onRemoteNotePlaced(
+                        level = lvl,
+                        note = com.backrooms.vhs.game.WorldNote(
+                            id = id,
+                            levelId = lvl.id,
+                            floor = obj.optInt("floor", 0),
+                            x = obj.optDouble("x", 0.0).toFloat(),
+                            y = obj.optDouble("y", 0.02).toFloat(),
+                            z = obj.optDouble("z", 0.0).toFloat(),
+                            nx = obj.optDouble("nx", 0.0).toFloat(),
+                            ny = obj.optDouble("ny", 1.0).toFloat(),
+                            nz = obj.optDouble("nz", 0.0).toFloat(),
+                            rotDeg = obj.optDouble("rotDeg", 0.0).toFloat(),
+                            text = cleanText,
+                            authorTag = obj.optString("authorTag", "").take(20),
+                            isLore = obj.optBoolean("isLore", false),
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+            "note_removed" -> {
+                val id = obj.optString("id")
+                if (id.isNotBlank()) {
+                    callbacks.onRemoteNoteRemoved(lvl, id)
                 }
             }
             "blind" -> callbacks.onRemoteEntityBlind(

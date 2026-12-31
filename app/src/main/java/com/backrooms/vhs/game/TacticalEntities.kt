@@ -90,5 +90,48 @@ data class ChalkMark(
     val rotDeg: Float = 0f,
     val stickerId: String = ChalkStickerKind.ARROW.id,
     val colorId: String = ChalkColorKind.YELLOW.id,
-    val text: String = ""
+    val text: String = "",
+    val alpha: Float = 0.94f,
+    val isProcedural: Boolean = false
 )
+
+/**
+ * Persistent readable note placed on a floor, wall, or desk surface.
+ * Lore notes (`isLore = true`) are immutable procedural artifacts; player notes (`isLore = false`)
+ * carry a discreet `authorTag`, can be removed by any player, and obey Online chunk/TTL limits.
+ */
+data class WorldNote(
+    val id: String,
+    val levelId: Int,
+    val floor: Int = 0,
+    val x: Float,
+    val y: Float,
+    val z: Float,
+    val nx: Float = 0f,
+    val ny: Float = 1f,
+    val nz: Float = 0f,
+    val rotDeg: Float = 0f,
+    val text: String,
+    val authorTag: String = "",
+    val isLore: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+object NoteSanitizer {
+    const val MAX_NOTE_CHARS = 160
+    const val MAX_PLAYER_NOTES_PER_CHUNK = 8
+    const val PLAYER_NOTE_TTL_MS = 7L * 24L * 60L * 60L * 1000L // 7 days
+
+    private val htmlTagRegex = Regex("<[^>]*>")
+    private val multiNewlineRegex = Regex("\\n{3,}")
+
+    fun sanitize(raw: String): String {
+        val noTags = htmlTagRegex.replace(raw, "")
+        val normalized = noTags
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .filter { ch -> ch == '\n' || !ch.isISOControl() }
+        val compactLines = multiNewlineRegex.replace(normalized, "\n\n")
+        return compactLines.trim().take(MAX_NOTE_CHARS)
+    }
+}

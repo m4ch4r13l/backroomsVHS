@@ -13,12 +13,15 @@ import com.backrooms.vhs.game.EntityBehavior
 import com.backrooms.vhs.game.FurniturePosture
 import com.backrooms.vhs.game.ItemType
 import com.backrooms.vhs.game.NoiseEvent
+import com.backrooms.vhs.game.NotePlacementHudSnapshot
+import com.backrooms.vhs.game.NotePlacementModeManager
 import com.backrooms.vhs.game.PlayerState
 import com.backrooms.vhs.game.PlayerVisualState
 import com.backrooms.vhs.game.ProceduralAudioEngine
 import com.backrooms.vhs.game.SmokeCloud
 import com.backrooms.vhs.game.ThrownCan
 import com.backrooms.vhs.game.ThrownFlare
+import com.backrooms.vhs.game.WorldNote
 import com.backrooms.vhs.map.ExplorationMapManager
 import com.backrooms.vhs.world.AABB
 import com.backrooms.vhs.world.AABBRaycast
@@ -93,7 +96,8 @@ data class HudSnapshot(
     val extinguisherChargePct: Float = 100f,
     val isSprayingExtinguisher: Boolean = false,
     val build: BuildHudSnapshot = BuildHudSnapshot(),
-    val chalk: ChalkHudSnapshot = ChalkHudSnapshot()
+    val chalk: ChalkHudSnapshot = ChalkHudSnapshot(),
+    val notePlacement: NotePlacementHudSnapshot = NotePlacementHudSnapshot()
 )
 
 interface GameRenderCallbacks {
@@ -122,7 +126,7 @@ interface GameRenderCallbacks {
     fun onLevelChanged(level: LevelType)
     fun onOpenCraftingBench()
     fun onOpenStorageCrate(structureId: String)
-    fun onOpenCorpseBackpack(corpseId: String)
+    fun onOpenCorpseBackpack(corpseId: String, isNpcExplorer: Boolean = false)
     fun onOpenCrtDesk()
     fun onPickupItem(
         item: ItemType,
@@ -136,6 +140,10 @@ interface GameRenderCallbacks {
     fun onExtinguisherChargeChanged(newChargePct: Float) {}
     fun onExtinguisherDepleted() {}
     fun getChalkTapeCount(): Int = 0
+    fun getNoteItemCount(): Int = 0
+    fun getPlayerAuthorTag(): String = "EXPLORADOR"
+    fun onReadWorldNote(note: WorldNote) {}
+    fun onWorldNotePlacedSync(note: WorldNote) {}
     fun onCorpsesExpired(expiredIds: List<String>) {}
     fun onConsumeHotbarItem(item: ItemType): Boolean
     fun onNoClipRelicExamined()
@@ -163,6 +171,7 @@ class BackroomsRenderer(
     private val audioEngine: ProceduralAudioEngine,
     private val buildMode: BuildModeManager,
     private val chalkMode: ChalkStickerModeManager,
+    private val notePlacementMode: NotePlacementModeManager,
     private val callbacks: GameRenderCallbacks
 ) : GLSurfaceView.Renderer {
 
@@ -431,6 +440,7 @@ class BackroomsRenderer(
     @Volatile var requestConfirmBuild = false
     @Volatile var requestDismantleBuilt = false
     @Volatile var requestConfirmChalk = false
+    @Volatile var requestConfirmNotePlacement = false
     @Volatile var requestRespawnAtBase = false
     @Volatile var pendingAlmondWaterHeal = false
     @Volatile var pendingBatteryRecharge = false
@@ -445,16 +455,19 @@ class BackroomsRenderer(
     private var stairFadePeakSwapped = false
     private var lastL1EntityRollSec = -99f
     private var corpsePruneTimerSec = 0f
+    private var noteDiscoveryTimerSec = 0f
     private var lastReportedBatteryPct = 100f
     private var extinguisherSmokeTimer = 0f
     private var extinguisherSyncTimer = 0f
     private var extinguisherBlindToastCooldown = 0f
     private var lastReportedExtCharge = 100f
     private val chunkModelMatrix = FloatArray(16)
+    private val nearbySurfaceBoxes = ArrayList<AABB>(32)
     @Volatile var pendingBandageHeal = false
 
     private var currentTargetProp: WorldProp? = null
     private var currentTargetDoor: DoorInstance? = null
+    private var currentTargetNote: WorldNote? = null
     private var glAssetsReady = false
     private var warmupFramesLeft = 2
     private var initStep = 0
@@ -700,17 +713,19 @@ class BackroomsRenderer(
             lastHudPostSec = simTimeSec
             val targetProp = currentTargetProp
             val targetDoor = currentTargetDoor
+            val targetNote = currentTargetNote
             val label = when {
                 player.isHiddenInLocker -> "TOCA · Salir del locker"
                 player.posture == FurniturePosture.SITTING -> "TOCA · Levantarse"
                 player.posture == FurniturePosture.LYING -> "TOCA · Levantarse de la cama"
+                targetNote != null -> "LEER NOTA"
                 targetDoor != null -> targetDoor.promptLabel()
                 targetProp != null -> targetProp.displayPrompt
                 else -> null
             }
-            val isContainer = targetDoor == null && targetProp?.isContainer == true
+            val isContainer = targetNote == null && targetDoor == null && targetProp?.isContainer == true
             val isInspectedEmpty = isContainer && targetProp?.isInspectedEmpty == true
-            val hasInteract = player.isHiddenInLocker || player.posture != FurniturePosture.NONE || targetDoor != null || (targetProp != null && !isInspectedEmpty && (
+            val hasInteract = player.isHiddenInLocker || player.posture != FurniturePosture.NONE || targetNote != null || targetDoor != null || (targetProp != null && !isInspectedEmpty && (
                 targetProp.isTransition ||
                     targetProp.type == PropType.CRAFTING_BENCH ||
                     targetProp.type == PropType.STORAGE_CRATE ||
@@ -779,7 +794,8 @@ class BackroomsRenderer(
                     extinguisherChargePct = localExtinguisherChargePct,
                     isSprayingExtinguisher = audioEngine.isSprayingExtinguisher,
                     build = buildMode.toHudSnapshot(),
-                    chalk = chalkMode.snapshot(callbacks.getChalkTapeCount())
+                    chalk = chalkMode.snapshot(callbacks.getChalkTapeCount()),
+                    notePlacement = notePlacementMode.snapshot(callbacks.getNoteItemCount())
                 )
             )
         }
@@ -1043,6 +1059,42 @@ class BackroomsRenderer(
                 callbacks.onToast(chalkMode.previewSurfaceLabel)
             }
         }
+
+        if (requestConfirmNotePlacement) {
+            requestConfirmNotePlacement = false
+            if (notePlacementMode.active && notePlacementMode.previewValid) {
+                if (!isCreativeMode && callbacks.getNoteItemCount() <= 0) {
+                    notePlacementMode.exit()
+                    callbacks.onToast("Sin Nota en inventario")
+                } else {
+                    val placed = chunkManager.placePlayerNote(
+                        x = notePlacementMode.previewX,
+                        y = notePlacementMode.previewY,
+                        z = notePlacementMode.previewZ,
+                        nx = notePlacementMode.previewNx,
+                        ny = notePlacementMode.previewNy,
+                        nz = notePlacementMode.previewNz,
+                        rotDeg = notePlacementMode.rotDeg,
+                        text = notePlacementMode.draftText,
+                        authorTag = callbacks.getPlayerAuthorTag(),
+                        floor = chunkManager.currentFloor
+                    )
+                    if (placed != null) {
+                        if (!isCreativeMode) {
+                            callbacks.onConsumeHotbarItem(ItemType.NOTE_ITEM)
+                        }
+                        callbacks.onWorldNotePlacedSync(placed)
+                        audioEngine.triggerDismantleSound()
+                        notePlacementMode.exit()
+                        callbacks.onToast("Nota colocada")
+                    } else {
+                        callbacks.onToast("Límite de 8 notas en este sector")
+                    }
+                }
+            } else if (notePlacementMode.active) {
+                callbacks.onToast(notePlacementMode.previewSurfaceLabel)
+            }
+        }
     }
 
     private fun computeThrowLaunch(item: ItemType, outOrigin: FloatArray, outVel: FloatArray) {
@@ -1110,6 +1162,7 @@ class BackroomsRenderer(
             localEquippedItem == ItemType.EXTINGUISHER &&
             !buildMode.active &&
             !chalkMode.active &&
+            !notePlacementMode.active &&
             !player.isHiddenInLocker &&
             player.posture == FurniturePosture.NONE &&
             (isCreativeMode || localExtinguisherChargePct > 0.1f)
@@ -1482,16 +1535,49 @@ class BackroomsRenderer(
             }
         }
 
-        // Raycast nearest interactable door or prop within reach
+        // Discovery-gated Auto-Map updates for nearby lore notes & procedural trail marks (no spoilers)
+        noteDiscoveryTimerSec += dt
+        if (noteDiscoveryTimerSec >= 0.45f) {
+            noteDiscoveryTimerSec = 0f
+            val lvlNow = chunkManager.currentLevel
+            val visibleNotes = chunkManager.getAllVisibleWorldNotes()
+            for (n in visibleNotes) {
+                val dx = n.x - player.x
+                val dz = n.z - player.z
+                if (dx * dx + dz * dz <= 3.6f * 3.6f) {
+                    mapManager.markNoteDiscovered(lvlNow, n)
+                }
+            }
+            val visibleMarks = chunkManager.getAllVisibleChalkMarks()
+            for (m in visibleMarks) {
+                if (!m.isProcedural) continue
+                val dx = m.x - player.x
+                val dz = m.z - player.z
+                if (dx * dx + dz * dz <= 3.4f * 3.4f) {
+                    mapManager.markProceduralTrailDiscovered(lvlNow, m)
+                }
+            }
+        }
+
+        // Raycast nearest interactable note, door, or prop within reach
         chunkManager.getDoorsNear(player.x, player.z, 4.5f, nearbyDoors)
         player.lookDirection(lookDir)
+        val noteHit = if (!buildMode.active && !chalkMode.active && !notePlacementMode.active) {
+            chunkManager.findTargetedWorldNote(player.x, player.getEyeY(), player.z, lookDir[0], lookDir[1], lookDir[2], 3.2f)
+        } else null
         val propHit = AABBRaycast.pickProp(player.x, player.getEyeY(), player.z, lookDir[0], lookDir[1], lookDir[2], nearbyProps, 3.5f)
         val doorHit = AABBRaycast.pickDoor(player.x, player.getEyeY(), player.z, lookDir[0], lookDir[1], lookDir[2], nearbyDoors, 3.2f)
 
-        if (doorHit != null && (propHit == null || doorHit.distance <= propHit.distance)) {
+        if (noteHit != null) {
+            currentTargetNote = noteHit
+            currentTargetDoor = null
+            currentTargetProp = null
+        } else if (doorHit != null && (propHit == null || doorHit.distance <= propHit.distance)) {
+            currentTargetNote = null
             currentTargetDoor = doorHit.door
             currentTargetProp = null
         } else {
+            currentTargetNote = null
             currentTargetDoor = null
             currentTargetProp = propHit?.prop
         }
@@ -1543,6 +1629,29 @@ class BackroomsRenderer(
             }
         }
 
+        // Update NOTE_ITEM 3D ghost preview (floors, desks/furniture tops, and vertical walls)
+        if (notePlacementMode.active) {
+            if (localEquippedItem != ItemType.NOTE_ITEM || (!isCreativeMode && callbacks.getNoteItemCount() <= 0)) {
+                notePlacementMode.exit()
+            } else {
+                chunkManager.getWallCollidersNear(player.x, player.z, 6.0f, nearbyWalls)
+                chunkManager.getFurnitureSurfaceBoxesNear(player.x, player.z, 4.5f, nearbySurfaceBoxes)
+                notePlacementMode.updatePreview(
+                    eyeX = player.x,
+                    eyeY = player.getEyeY(),
+                    eyeZ = player.z,
+                    dx = lookDir[0],
+                    dy = lookDir[1],
+                    dz = lookDir[2],
+                    wallColliders = nearbyWalls,
+                    surfacePropBoxes = nearbySurfaceBoxes,
+                    floorY = 0f
+                )
+                if (requestInteractProp) requestInteractProp = false
+            }
+        }
+
+        val targetNote = currentTargetNote
         val targetDoor = currentTargetDoor
         val target = currentTargetProp
         if (requestInteractProp) {
@@ -1564,6 +1673,12 @@ class BackroomsRenderer(
                 callbacks.onToast("De pie")
                 return
             }
+            if (targetNote != null) {
+                mapManager.markNoteDiscovered(chunkManager.currentLevel, targetNote)
+                audioEngine.triggerDoorSound()
+                callbacks.onReadWorldNote(targetNote)
+                return
+            }
             if (targetDoor != null) {
                 chunkManager.toggleDoor(targetDoor)
                 audioEngine.triggerDoorSound()
@@ -1579,7 +1694,7 @@ class BackroomsRenderer(
                     }
 
                     target.type == PropType.CORPSE_BACKPACK && target.corpseId != null -> {
-                        callbacks.onOpenCorpseBackpack(target.corpseId)
+                        callbacks.onOpenCorpseBackpack(target.corpseId, target.isNpcExplorerCorpse)
                         return
                     }
 
@@ -2281,21 +2396,28 @@ class BackroomsRenderer(
         }
     }
 
-    /** Draw persistent 3D chalk stickers/text and active translucent ghost preview on floors and walls. */
+    /** Draw persistent + procedural 3D chalk stickers, readable/writable 3D notes, and active ghost previews. */
     private fun renderChalkMarks(level: LevelType) {
-        val marks = mapManager.getChalkMarks(level)
+        val marks = chunkManager.getAllVisibleChalkMarks()
         if (marks.isNotEmpty()) {
             chalkDecalRenderer.renderMarks(viewProjMatrix, marks, chunkManager.currentFloor, player.x, player.z)
         }
+        val notes = chunkManager.getAllVisibleWorldNotes()
+        if (notes.isNotEmpty()) {
+            chalkDecalRenderer.renderNotes(viewProjMatrix, notes, chunkManager.currentFloor, player.x, player.z)
+        }
         if (!isTitleMode && chalkMode.active && chalkMode.previewValid) {
             chalkDecalRenderer.renderPreview(viewProjMatrix, chalkMode, wrappedTimeSec())
+        }
+        if (!isTitleMode && notePlacementMode.active && notePlacementMode.previewValid) {
+            chalkDecalRenderer.renderNotePreview(viewProjMatrix, notePlacementMode, wrappedTimeSec())
         }
     }
 
     /** Lightweight 3D parabolic aim-arc preview when holding throwable empty_can or flare. */
     private fun renderThrowArcPreview() {
         val item = localEquippedItem
-        if (isTitleMode || isPaused || isGameOver || buildMode.active || chalkMode.active || throwArcVbo == 0) return
+        if (isTitleMode || isPaused || isGameOver || buildMode.active || chalkMode.active || notePlacementMode.active || throwArcVbo == 0) return
         if (item != ItemType.EMPTY_CAN && item != ItemType.FLARE) return
         if (player.isHiddenInLocker || player.posture != FurniturePosture.NONE) return
 

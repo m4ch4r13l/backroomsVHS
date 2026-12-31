@@ -15,7 +15,7 @@ class WorldGenerator(
     minExitDist: Int = Level0WorldGenerator.DEFAULT_MIN_EXIT_DIST
 ) {
     private val propIdGen = AtomicLong(1L)
-    private val level0Gen = Level0WorldGenerator(seed, minExitDist)
+    val level0Gen = Level0WorldGenerator(seed, minExitDist)
     val level1Gen = Level1WorldGenerator(seed, minExitDist)
 
     private data class RoomRect(

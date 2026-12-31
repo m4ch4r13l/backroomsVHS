@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bed
 import androidx.compose.material.icons.filled.Construction
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DoorFront
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flare
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ViewAgenda
@@ -76,6 +78,7 @@ fun ItemType.iconVector(): ImageVector = when (this) {
     ItemType.WIRE_PART -> Icons.Filled.Memory
     ItemType.RAG_CLEAN -> Icons.Filled.Layers
     ItemType.CHEM_TUBE -> Icons.Filled.Science
+    ItemType.PAPER_SHEET -> Icons.Filled.Description
     // B. Lighting equipment
     ItemType.FLASHLIGHT -> Icons.Filled.FlashlightOn
     // C. Buildable structures
@@ -92,6 +95,7 @@ fun ItemType.iconVector(): ImageVector = when (this) {
     ItemType.FLARE -> Icons.Filled.Flare
     ItemType.EMPTY_CAN -> Icons.Filled.Inventory2
     ItemType.CHALK_TAPE -> Icons.Filled.Edit
+    ItemType.NOTE_ITEM -> Icons.Filled.StickyNote2
     ItemType.ALMOND_WATER -> Icons.Filled.WaterDrop
     ItemType.BATTERY_CELL -> Icons.Filled.BatteryChargingFull
     ItemType.BANDAGE -> Icons.Filled.MedicalServices

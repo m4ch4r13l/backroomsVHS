@@ -144,6 +144,9 @@ data class GameUiState(
     val isCloudOnlineMode: Boolean = false,
     val cloudBackendLabel: String = "Sesión local",
     val npcDialog: NpcDialogState? = null,
+    val noteComposerOpen: Boolean = false,
+    val noteComposerDraft: String = "",
+    val activeReadingNote: com.backrooms.vhs.game.WorldNote? = null,
     val updateState: AppUpdateState = AppUpdateState(),
     val activeSettingsTab: SettingsTab = SettingsTab.AUDIO
 )
@@ -174,6 +177,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     val audioEngine = ProceduralAudioEngine()
     val buildMode = BuildModeManager()
     val chalkMode = com.backrooms.vhs.game.ChalkStickerModeManager()
+    val notePlacementMode = com.backrooms.vhs.game.NotePlacementModeManager()
 
     val renderer = BackroomsRenderer(
         chunkManager = chunkManager,
@@ -183,6 +187,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         audioEngine = audioEngine,
         buildMode = buildMode,
         chalkMode = chalkMode,
+        notePlacementMode = notePlacementMode,
         callbacks = this
     )
 
@@ -427,6 +432,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     colorId = mark.colorId,
                     text = mark.text
                 )
+                refreshMapSnapshot(level)
+            }
+
+            override fun onRemoteNotePlaced(level: LevelType, note: com.backrooms.vhs.game.WorldNote) {
+                chunkManager.applyRemoteWorldNote(level, note)
+                refreshMapSnapshot(level)
+            }
+
+            override fun onRemoteNoteRemoved(level: LevelType, noteId: String) {
+                chunkManager.removePlayerNote(level, noteId)
+                if (_uiState.value.activeReadingNote?.id == noteId) {
+                    _uiState.update { it.copy(activeReadingNote = null) }
+                }
                 refreshMapSnapshot(level)
             }
 
@@ -1072,11 +1090,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         if (stack == null) {
             if (buildMode.active) buildMode.exit()
             if (chalkMode.active) chalkMode.exit()
+            if (notePlacementMode.active) notePlacementMode.exit()
             return
         }
 
         if (stack.type.isPlaceable) {
             if (chalkMode.active) chalkMode.exit()
+            if (notePlacementMode.active) notePlacementMode.exit()
             if (buildMode.active && buildMode.selectedSlotIndex == safeIdx && buildMode.selectedItem == stack.type) {
                 buildMode.exit()
             } else {
@@ -1088,11 +1108,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
         if (buildMode.active) buildMode.exit()
         if (stack.type != ItemType.CHALK_TAPE && chalkMode.active) chalkMode.exit()
+        if (stack.type != ItemType.NOTE_ITEM && notePlacementMode.active) notePlacementMode.exit()
         // Strict equip-only rule on slots 1–5: never auto-throw, consume, or draw on selection.
     }
 
     /**
-     * Dedicated contextual action for the currently equipped hotbar item (LANZAR / USAR / STICKERS).
+     * Dedicated contextual action for the currently equipped hotbar item (LANZAR / USAR / STICKERS / ESCRIBIR).
      * Distinct from world interaction (E), dismantle (Q), and flashlight (F).
      */
     fun triggerEquippedItemAction() {
@@ -1109,7 +1130,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             }
             ItemType.CHALK_TAPE -> {
                 if (buildMode.active) buildMode.exit()
+                if (notePlacementMode.active) notePlacementMode.exit()
                 chalkMode.toggle()
+            }
+            ItemType.NOTE_ITEM -> {
+                if (buildMode.active) buildMode.exit()
+                if (chalkMode.active) chalkMode.exit()
+                if (notePlacementMode.active) {
+                    confirmNotePlacement()
+                } else {
+                    openNoteComposer()
+                }
             }
             ItemType.FLASHLIGHT -> {
                 if (stack.effectiveBatteryPct <= 0.1f && !renderer.isCreativeMode) {
@@ -1134,6 +1165,64 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     fun rotateChalkSticker(deltaDeg: Float = 45f) { chalkMode.rotateBy(deltaDeg) }
     fun confirmChalkPlacement() { renderer.requestConfirmChalk = true }
     fun cancelChalkMode() { chalkMode.exit() }
+
+    // --- 3D Writable / Readable Notes Controls ---
+    fun openNoteComposer(prefill: String = "") {
+        val draft = prefill.ifBlank { notePlacementMode.draftText }
+        _uiState.update {
+            it.copy(
+                noteComposerOpen = true,
+                noteComposerDraft = draft,
+                activeReadingNote = null
+            )
+        }
+    }
+
+    fun closeNoteComposer() {
+        _uiState.update { it.copy(noteComposerOpen = false) }
+    }
+
+    fun confirmNoteComposerText(rawText: String) {
+        val clean = com.backrooms.vhs.game.NoteSanitizer.sanitize(rawText)
+        if (clean.isBlank()) {
+            showToast("Escribe un mensaje antes de colocar")
+            return
+        }
+        if (buildMode.active) buildMode.exit()
+        if (chalkMode.active) chalkMode.exit()
+        notePlacementMode.beginPlacement(clean)
+        _uiState.update { it.copy(noteComposerOpen = false, noteComposerDraft = clean) }
+    }
+
+    fun editNotePlacementText() {
+        val currentDraft = notePlacementMode.draftText
+        notePlacementMode.exit()
+        openNoteComposer(currentDraft)
+    }
+
+    fun rotateNotePlacement(deltaDeg: Float = 45f) { notePlacementMode.rotateBy(deltaDeg) }
+    fun confirmNotePlacement() { renderer.requestConfirmNotePlacement = true }
+    fun cancelNotePlacement() { notePlacementMode.exit() }
+
+    fun closeNoteReader() {
+        _uiState.update { it.copy(activeReadingNote = null) }
+    }
+
+    fun removePlayerNote(note: com.backrooms.vhs.game.WorldNote) {
+        if (note.isLore) return
+        val lvl = LevelType.entries.firstOrNull { it.id == note.levelId } ?: chunkManager.currentLevel
+        chunkManager.removePlayerNote(lvl, note.id)
+        _uiState.update { it.copy(activeReadingNote = null, hasUnsavedChanges = true) }
+        audioEngine.triggerDismantleSound()
+        if (_uiState.value.isCloudOnlineMode) {
+            cloudOnlineSession.broadcastNoteRemoved(lvl, note.id)
+        }
+        val payload = org.json.JSONObject().put("id", note.id)
+        multiplayer.notifyWorldEvent("note_removed", lvl, payload.toString())
+        refreshMapSnapshot(lvl)
+        saveOnlineMapNow()
+        showToast("Nota retirada")
+    }
 
     fun rotateBuildLeft() { buildMode.rotateLeft() }
     fun rotateBuildRight() { buildMode.rotateRight() }
@@ -1370,7 +1459,23 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 syncLocalHeldItem()
                 if (state.mode != GameScreenMode.PLAYING) closeOverlay()
                 if (buildMode.active) buildMode.exit()
+                if (notePlacementMode.active) notePlacementMode.exit()
                 chalkMode.enter()
+            }
+
+            stack.type == ItemType.NOTE_ITEM -> {
+                val destSlot = if (slotIdx in 0..4) slotIdx else {
+                    val destHotbar = inv.selectedHotbarIndex.coerceIn(0, 4)
+                    val swapped = inv.moveOrSwap(slotIdx, destHotbar)
+                    _uiState.update { it.copy(inventory = swapped, hasUnsavedChanges = true) }
+                    destHotbar
+                }
+                _uiState.update { it.copy(inventory = it.inventory.copy(selectedHotbarIndex = destSlot)) }
+                syncLocalHeldItem()
+                if (state.mode != GameScreenMode.PLAYING) closeOverlay()
+                if (buildMode.active) buildMode.exit()
+                if (chalkMode.active) chalkMode.exit()
+                openNoteComposer()
             }
 
             stack.type == ItemType.EXTINGUISHER ||
@@ -1779,6 +1884,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         }
         if (heldStack?.type != ItemType.CHALK_TAPE && chalkMode.active) {
             chalkMode.exit()
+        }
+        if (heldStack?.type != ItemType.NOTE_ITEM && notePlacementMode.active) {
+            notePlacementMode.exit()
         }
         multiplayer.setHasRadioItem(inv.itemCount(ItemType.WALKIE_RADIO) > 0)
     }
@@ -2243,7 +2351,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 floor = prop.containerFloor,
                 cx = prop.containerCx,
                 cz = prop.containerCz,
-                propIndex = prop.containerPropIndex
+                propIndex = prop.containerPropIndex,
+                isDeskOrOffice = (prop.type == PropType.OFFICE_DESK || prop.type == PropType.FILING_CABINET)
             )
             if (level == LevelType.LEVEL_0 && rollResult.entries.isEmpty()) {
                 // Fast diegetic empty-container feedback: NO blank modal!
@@ -2272,6 +2381,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         audioEngine.triggerDoorSound()
         buildMode.exit()
         chalkMode.exit()
+        notePlacementMode.exit()
         pauseSimulation()
         audioEngine.isPaused = true
         _uiState.update {
@@ -2392,8 +2502,31 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         }
     }
 
-    override fun onOpenCorpseBackpack(corpseId: String) {
+    override fun onOpenCorpseBackpack(corpseId: String, isNpcExplorer: Boolean) {
         if (_uiState.value.mode != GameScreenMode.PLAYING) return
+        if (isNpcExplorer) {
+            val slots = mapManager.getWorldContainerSlots(chunkManager.currentLevel, corpseId)
+                ?: InventoryState.emptySlotList(STORAGE_CRATE_SLOTS)
+            audioEngine.triggerDoorSound()
+            buildMode.exit()
+            chalkMode.exit()
+            notePlacementMode.exit()
+            pauseSimulation()
+            audioEngine.isPaused = true
+            _uiState.update {
+                it.copy(
+                    mode = GameScreenMode.STORAGE,
+                    previousMode = GameScreenMode.PLAYING,
+                    activeStorageId = null,
+                    activeCorpseId = null,
+                    activeWorldContainerId = corpseId,
+                    activeStorageTitle = "MOCHILA DE EXPLORADOR",
+                    activeCorpseExpiresAtMs = 0L,
+                    storageSlots = slots
+                )
+            }
+            return
+        }
         val record = mapManager.getCorpse(chunkManager.currentLevel, corpseId)
         if (record == null || record.expiresAtMs <= System.currentTimeMillis()) {
             chunkManager.removeCorpse(chunkManager.currentLevel, corpseId)
@@ -2401,6 +2534,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             return
         }
         buildMode.exit()
+        chalkMode.exit()
+        notePlacementMode.exit()
         pauseSimulation()
         audioEngine.isPaused = true
         _uiState.update {
@@ -2501,6 +2636,45 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     }
 
     override fun getChalkTapeCount(): Int = _uiState.value.inventory.itemCount(ItemType.CHALK_TAPE)
+    override fun getNoteItemCount(): Int = _uiState.value.inventory.itemCount(ItemType.NOTE_ITEM)
+    override fun getPlayerAuthorTag(): String {
+        val acctName = _uiState.value.account.displayName.trim()
+        return if (acctName.isNotBlank()) acctName.take(20) else "EXPLORADOR"
+    }
+
+    override fun onReadWorldNote(note: com.backrooms.vhs.game.WorldNote) {
+        val lvl = LevelType.entries.firstOrNull { it.id == note.levelId } ?: chunkManager.currentLevel
+        mapManager.markNoteDiscovered(lvl, note)
+        refreshMapSnapshot(lvl)
+        _uiState.update {
+            it.copy(
+                activeReadingNote = note,
+                noteComposerOpen = false
+            )
+        }
+    }
+
+    override fun onWorldNotePlacedSync(note: com.backrooms.vhs.game.WorldNote) {
+        val lvl = LevelType.entries.firstOrNull { it.id == note.levelId } ?: chunkManager.currentLevel
+        if (_uiState.value.isCloudOnlineMode) {
+            cloudOnlineSession.broadcastNotePlaced(lvl, note)
+        }
+        val p = org.json.JSONObject()
+            .put("id", note.id)
+            .put("levelId", note.levelId)
+            .put("floor", note.floor)
+            .put("x", note.x.toDouble()).put("y", note.y.toDouble()).put("z", note.z.toDouble())
+            .put("nx", note.nx.toDouble()).put("ny", note.ny.toDouble()).put("nz", note.nz.toDouble())
+            .put("rotDeg", note.rotDeg.toDouble())
+            .put("text", note.text)
+            .put("authorTag", note.authorTag)
+            .put("isLore", note.isLore)
+            .put("createdAt", note.createdAt)
+        multiplayer.notifyWorldEvent("note_placed", lvl, p.toString())
+        _uiState.update { it.copy(hasUnsavedChanges = true) }
+        refreshMapSnapshot(lvl)
+        saveOnlineMapNow()
+    }
 
     override fun onCorpsesExpired(expiredIds: List<String>) {
         if (expiredIds.isEmpty()) return
@@ -2892,6 +3066,42 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                             colorId = obj.optString("colorId", com.backrooms.vhs.game.ChalkColorKind.YELLOW.id),
                             text = obj.optString("text", "").take(22)
                         )
+                        refreshMapSnapshot(level)
+                    }
+                }
+                "note_placed" -> {
+                    val id = obj.optString("id")
+                    val text = com.backrooms.vhs.game.NoteSanitizer.sanitize(obj.optString("text", ""))
+                    if (id.isNotBlank() && text.isNotBlank()) {
+                        chunkManager.applyRemoteWorldNote(
+                            level = level,
+                            note = com.backrooms.vhs.game.WorldNote(
+                                id = id,
+                                levelId = level.id,
+                                floor = obj.optInt("floor", 0),
+                                x = obj.optDouble("x", 0.0).toFloat(),
+                                y = obj.optDouble("y", 0.02).toFloat(),
+                                z = obj.optDouble("z", 0.0).toFloat(),
+                                nx = obj.optDouble("nx", 0.0).toFloat(),
+                                ny = obj.optDouble("ny", 1.0).toFloat(),
+                                nz = obj.optDouble("nz", 0.0).toFloat(),
+                                rotDeg = obj.optDouble("rotDeg", 0.0).toFloat(),
+                                text = text,
+                                authorTag = obj.optString("authorTag", "").take(20),
+                                isLore = obj.optBoolean("isLore", false),
+                                createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                            )
+                        )
+                        refreshMapSnapshot(level)
+                    }
+                }
+                "note_removed" -> {
+                    val id = obj.optString("id")
+                    if (id.isNotBlank()) {
+                        chunkManager.removePlayerNote(level, id)
+                        if (_uiState.value.activeReadingNote?.id == id) {
+                            _uiState.update { it.copy(activeReadingNote = null) }
+                        }
                         refreshMapSnapshot(level)
                     }
                 }

@@ -7,8 +7,10 @@ import com.backrooms.vhs.game.InventorySlot
 import com.backrooms.vhs.game.InventoryState
 import com.backrooms.vhs.game.ItemStack
 import com.backrooms.vhs.game.ItemType
+import com.backrooms.vhs.game.NoteSanitizer
 import com.backrooms.vhs.game.STORAGE_CRATE_SLOTS
 import com.backrooms.vhs.game.SlotOps
+import com.backrooms.vhs.game.WorldNote
 import com.backrooms.vhs.world.ArchitectureCell
 import com.backrooms.vhs.world.Chunk
 import com.backrooms.vhs.world.LevelType
@@ -123,6 +125,8 @@ class ExplorationMapManager(private val context: Context) {
     private val worldContainerSlotsByLevel = EnumMap<LevelType, ConcurrentHashMap<String, MutableList<InventorySlot>>>(LevelType::class.java)
     private val dismantledPropsByLevel = EnumMap<LevelType, MutableSet<String>>(LevelType::class.java)
     private val chalkMarksByLevel = EnumMap<LevelType, MutableList<ChalkMark>>(LevelType::class.java)
+    private val worldNotesByLevel = EnumMap<LevelType, MutableList<WorldNote>>(LevelType::class.java)
+    private val discoveredNoteIdsByLevel = EnumMap<LevelType, MutableSet<String>>(LevelType::class.java)
     private val stickersByLevel = EnumMap<LevelType, MutableList<MapSticker>>(LevelType::class.java)
     private val strokesByLevel = EnumMap<LevelType, MutableList<MapStroke>>(LevelType::class.java)
     private val annotationUndoStack = Collections.synchronizedList(ArrayList<MapUndoEntry>())
@@ -146,6 +150,8 @@ class ExplorationMapManager(private val context: Context) {
             worldContainerSlotsByLevel[lvl] = ConcurrentHashMap()
             dismantledPropsByLevel[lvl] = Collections.synchronizedSet(HashSet())
             chalkMarksByLevel[lvl] = Collections.synchronizedList(ArrayList())
+            worldNotesByLevel[lvl] = Collections.synchronizedList(ArrayList())
+            discoveredNoteIdsByLevel[lvl] = Collections.synchronizedSet(HashSet())
             stickersByLevel[lvl] = Collections.synchronizedList(ArrayList())
             strokesByLevel[lvl] = Collections.synchronizedList(ArrayList())
         }
@@ -216,6 +222,8 @@ class ExplorationMapManager(private val context: Context) {
             worldContainerSlotsByLevel[lvl]?.clear()
             dismantledPropsByLevel[lvl]?.clear()
             chalkMarksByLevel[lvl]?.clear()
+            worldNotesByLevel[lvl]?.clear()
+            discoveredNoteIdsByLevel[lvl]?.clear()
             stickersByLevel[lvl]?.clear()
             strokesByLevel[lvl]?.clear()
         }
@@ -267,6 +275,175 @@ class ExplorationMapManager(private val context: Context) {
     fun getChalkMarks(level: LevelType): List<ChalkMark> {
         val list = chalkMarksByLevel[level] ?: return emptyList()
         synchronized(list) { return list.toList() }
+    }
+
+    // --- 3D World Notes (Player-written + Discovered Lore markers) ---
+
+    fun pruneExpiredPlayerNotes(nowMs: Long = System.currentTimeMillis()): Int {
+        var removed = 0
+        for (lvl in LevelType.entries) {
+            val list = worldNotesByLevel[lvl] ?: continue
+            val expiredIds = synchronized(list) {
+                val due = list.filter { !it.isLore && it.createdAt > 0L && (nowMs - it.createdAt) >= NoteSanitizer.PLAYER_NOTE_TTL_MS }
+                if (due.isNotEmpty()) {
+                    list.removeAll { it in due }
+                }
+                due.map { it.id }
+            }
+            if (expiredIds.isNotEmpty()) {
+                removed += expiredIds.size
+                markersByLevel[lvl]?.let { mList ->
+                    synchronized(mList) { mList.removeAll { it.id in expiredIds } }
+                }
+            }
+        }
+        if (removed > 0) {
+            mapVersion++
+            scheduleSave(force = true)
+        }
+        return removed
+    }
+
+    /**
+     * Adds a player or synced note. Enforces the 7-day TTL and max 8 player notes per chunk.
+     * Returns false if the chunk cap was reached.
+     */
+    fun addWorldNote(
+        level: LevelType,
+        note: WorldNote,
+        enforceChunkCap: Boolean = true,
+        addAutoMapMarker: Boolean = false
+    ): Boolean {
+        val list = worldNotesByLevel[level] ?: return false
+        val nowMs = System.currentTimeMillis()
+        if (!note.isLore && note.createdAt > 0L && (nowMs - note.createdAt) >= NoteSanitizer.PLAYER_NOTE_TTL_MS) {
+            return false
+        }
+        val cx = Chunk.worldToChunkCoord(note.x)
+        val cz = Chunk.worldToChunkCoord(note.z)
+        synchronized(list) {
+            list.removeAll { !it.isLore && it.createdAt > 0L && (nowMs - it.createdAt) >= NoteSanitizer.PLAYER_NOTE_TTL_MS }
+            if (list.any { it.id == note.id }) return true
+            if (enforceChunkCap && !note.isLore) {
+                val chunkCount = list.count {
+                    !it.isLore &&
+                        it.floor == note.floor &&
+                        Chunk.worldToChunkCoord(it.x) == cx &&
+                        Chunk.worldToChunkCoord(it.z) == cz
+                }
+                if (chunkCount >= NoteSanitizer.MAX_PLAYER_NOTES_PER_CHUNK) {
+                    return false
+                }
+            }
+            list.add(note)
+        }
+        if (addAutoMapMarker) {
+            markNoteDiscovered(level, note)
+        }
+        mapVersion++
+        saveDirty = true
+        return true
+    }
+
+    /**
+     * Removes a player-placed note (`isLore == false`). Lore notes are immutable and cannot be removed.
+     */
+    fun removeWorldNote(level: LevelType, noteId: String): WorldNote? {
+        val list = worldNotesByLevel[level] ?: return null
+        val removed = synchronized(list) {
+            val found = list.firstOrNull { it.id == noteId && !it.isLore } ?: return@synchronized null
+            list.remove(found)
+            found
+        } ?: return null
+        markersByLevel[level]?.let { mList ->
+            synchronized(mList) { mList.removeAll { it.id == noteId } }
+        }
+        discoveredNoteIdsByLevel[level]?.remove(noteId)
+        mapVersion++
+        saveDirty = true
+        return removed
+    }
+
+    fun getWorldNotes(level: LevelType): List<WorldNote> {
+        val list = worldNotesByLevel[level] ?: return emptyList()
+        val nowMs = System.currentTimeMillis()
+        synchronized(list) {
+            return list.filter { it.isLore || it.createdAt <= 0L || (nowMs - it.createdAt) < NoteSanitizer.PLAYER_NOTE_TTL_MS }
+        }
+    }
+
+    /**
+     * Discovery-gated Auto-Map marker for a note: never spoils unvisited lore notes or NPC trails,
+     * only adds a subtle NOTE marker once the player approaches or reads it.
+     */
+    fun markNoteDiscovered(level: LevelType, note: WorldNote): Boolean {
+        val set = discoveredNoteIdsByLevel[level] ?: return false
+        val added = synchronized(set) { set.add(note.id) }
+        if (!added) return false
+        val gx = Chunk.worldToCellCoord(note.x)
+        val gz = Chunk.worldToCellCoord(note.z)
+        val label = if (note.isLore) "NOTA" else (note.authorTag.take(10).ifBlank { "NOTA" })
+        markersByLevel[level]?.let { mList ->
+            synchronized(mList) {
+                if (mList.none { it.id == note.id }) {
+                    mList.add(MapMarker(note.id, level, gx, gz, MarkerKind.NOTE, label, false))
+                }
+            }
+        }
+        mapVersion++
+        saveDirty = true
+        return true
+    }
+
+    /**
+     * Discovery-gated Auto-Map marker for procedural TrailEvent chalk marks:
+     * only records subtle icon when the player physically sees/approaches the mark.
+     */
+    fun markProceduralTrailDiscovered(level: LevelType, mark: ChalkMark): Boolean {
+        val set = discoveredNoteIdsByLevel[level] ?: return false
+        val added = synchronized(set) { set.add(mark.id) }
+        if (!added) return false
+        val gx = Chunk.worldToCellCoord(mark.x)
+        val gz = Chunk.worldToCellCoord(mark.z)
+        val kind = com.backrooms.vhs.game.ChalkStickerKind.fromId(mark.stickerId)
+        val mapKind = when (kind) {
+            com.backrooms.vhs.game.ChalkStickerKind.ALERT,
+            com.backrooms.vhs.game.ChalkStickerKind.CROSS -> MarkerKind.WARNING
+            com.backrooms.vhs.game.ChalkStickerKind.REFUGE -> MarkerKind.BASE
+            com.backrooms.vhs.game.ChalkStickerKind.EXIT -> MarkerKind.BEACON
+            else -> MarkerKind.NOTE
+        }
+        markersByLevel[level]?.let { mList ->
+            synchronized(mList) {
+                if (mList.none { it.id == mark.id }) {
+                    mList.add(MapMarker(mark.id, level, gx, gz, mapKind, kind.shortBadge, false))
+                }
+            }
+        }
+        mapVersion++
+        saveDirty = true
+        return true
+    }
+
+    fun getOrInitWorldContainerSlots(
+        level: LevelType,
+        containerId: String,
+        initialItems: List<ItemStack>
+    ): List<InventorySlot> {
+        val wcMap = worldContainerSlotsByLevel[level] ?: return InventoryState.emptySlotList(STORAGE_CRATE_SLOTS)
+        wcMap[containerId]?.let { return it.toList() }
+        if (isContainerLooted(level, containerId)) {
+            return InventoryState.emptySlotList(STORAGE_CRATE_SLOTS)
+        }
+        val normalized = InventoryState.emptySlotList(STORAGE_CRATE_SLOTS).toMutableList()
+        var slotIdx = 0
+        for (st in initialItems) {
+            if (slotIdx >= STORAGE_CRATE_SLOTS) break
+            normalized[slotIdx] = InventorySlot(slotIdx, st)
+            slotIdx++
+        }
+        wcMap[containerId] = normalized
+        return normalized.toList()
     }
 
     fun getSavedDoorOpen(level: LevelType, doorId: String): Boolean? {
@@ -948,9 +1125,16 @@ class ExplorationMapManager(private val context: Context) {
                 co.put("rot", cm.rotDeg.toDouble())
                 co.put("sid", cm.stickerId); co.put("col", cm.colorId)
                 if (cm.text.isNotBlank()) co.put("txt", cm.text)
+                if (cm.alpha < 0.93f) co.put("a", cm.alpha.toDouble())
                 chalkArr.put(co)
             }
             lObj.put("cm", chalkArr)
+
+            val dnotesArr = JSONArray()
+            discoveredNoteIdsByLevel[lvl]?.let { dset ->
+                synchronized(dset) { for (id in dset) dnotesArr.put(id) }
+            }
+            lObj.put("dnotes", dnotesArr)
 
             val stickersArr = JSONArray()
             for (st in getStickers(lvl)) {
@@ -1123,9 +1307,32 @@ class ExplorationMapManager(private val context: Context) {
                 co.put("rot", cm.rotDeg.toDouble())
                 co.put("sid", cm.stickerId); co.put("col", cm.colorId)
                 if (cm.text.isNotBlank()) co.put("txt", cm.text)
+                if (cm.alpha < 0.93f) co.put("a", cm.alpha.toDouble())
                 chalkArr.put(co)
             }
             lObj.put("cm", chalkArr)
+
+            val notesArr = JSONArray()
+            for (n in getWorldNotes(lvl)) {
+                val no = JSONObject()
+                no.put("id", n.id)
+                no.put("f", n.floor)
+                no.put("x", n.x.toDouble()); no.put("y", n.y.toDouble()); no.put("z", n.z.toDouble())
+                no.put("nx", n.nx.toDouble()); no.put("ny", n.ny.toDouble()); no.put("nz", n.nz.toDouble())
+                no.put("rot", n.rotDeg.toDouble())
+                no.put("txt", n.text)
+                if (n.authorTag.isNotBlank()) no.put("au", n.authorTag)
+                no.put("lore", n.isLore)
+                no.put("cat", n.createdAt)
+                notesArr.put(no)
+            }
+            lObj.put("notes", notesArr)
+
+            val dnotesArr = JSONArray()
+            discoveredNoteIdsByLevel[lvl]?.let { dset ->
+                synchronized(dset) { for (id in dset) dnotesArr.put(id) }
+            }
+            lObj.put("dnotes", dnotesArr)
 
             val stickersArr = JSONArray()
             for (st in getStickers(lvl)) {
@@ -1379,9 +1586,48 @@ class ExplorationMapManager(private val context: Context) {
                             rotDeg = co.optDouble("rot", Math.toDegrees(yaw.toDouble())).toFloat(),
                             stickerId = co.optString("sid", com.backrooms.vhs.game.ChalkStickerKind.ARROW.id),
                             colorId = co.optString("col", com.backrooms.vhs.game.ChalkColorKind.YELLOW.id),
-                            text = co.optString("txt", "").take(22)
+                            text = co.optString("txt", "").take(22),
+                            alpha = co.optDouble("a", 0.94).toFloat().coerceIn(0.15f, 1.0f)
                         )
                     )
+                }
+            }
+            val notesArr = lObj.optJSONArray("notes")
+            if (notesArr != null) {
+                val list = worldNotesByLevel[lvl]!!
+                for (i in 0 until notesArr.length()) {
+                    val no = notesArr.optJSONObject(i) ?: continue
+                    val isLore = no.optBoolean("lore", false)
+                    val cat = no.optLong("cat", nowMs)
+                    if (!isLore && cat > 0L && (nowMs - cat) >= NoteSanitizer.PLAYER_NOTE_TTL_MS) continue
+                    val txt = NoteSanitizer.sanitize(no.optString("txt", ""))
+                    if (txt.isBlank()) continue
+                    list.add(
+                        WorldNote(
+                            id = no.optString("id", "note_${UUID.randomUUID().toString().take(8)}"),
+                            levelId = lvl.id,
+                            floor = no.optInt("f", 0),
+                            x = no.optDouble("x", 0.0).toFloat(),
+                            y = no.optDouble("y", 0.02).toFloat(),
+                            z = no.optDouble("z", 0.0).toFloat(),
+                            nx = no.optDouble("nx", 0.0).toFloat(),
+                            ny = no.optDouble("ny", 1.0).toFloat(),
+                            nz = no.optDouble("nz", 0.0).toFloat(),
+                            rotDeg = no.optDouble("rot", 0.0).toFloat(),
+                            text = txt,
+                            authorTag = no.optString("au", "").take(20),
+                            isLore = isLore,
+                            createdAt = cat
+                        )
+                    )
+                }
+            }
+            val dnotesArr = lObj.optJSONArray("dnotes")
+            if (dnotesArr != null) {
+                val set = discoveredNoteIdsByLevel[lvl]!!
+                for (i in 0 until dnotesArr.length()) {
+                    val id = dnotesArr.optString(i)
+                    if (id.isNotBlank()) set.add(id)
                 }
             }
             val stArr = lObj.optJSONArray("st")

@@ -72,6 +72,11 @@ enum class ItemType(
         "Cajas industriales y cuartos de mantenimiento.",
         ItemCategory.RESOURCE, CreativeCategory.RESOURCES, 64, shortLabel = "QUÍM."
     ),
+    PAPER_SHEET(
+        "paper_sheet", "Hoja de papel",
+        "Hojas sueltas de escritorios, oficinas y carpetas. Material para redactar notas.",
+        ItemCategory.RESOURCE, CreativeCategory.RESOURCES, 32, shortLabel = "PAPEL"
+    ),
 
     // B. Lighting equipment (maxStack = 1, loot-only, carries own 0%-100% battery)
     FLASHLIGHT(
@@ -165,6 +170,12 @@ enum class ItemType(
         ItemCategory.TACTICAL, CreativeCategory.TACTICAL, 16,
         isHotbarUsable = true, shortLabel = "TIZA"
     ),
+    NOTE_ITEM(
+        "note_item", "Nota",
+        "Deja mensajes o pistas legibles en pisos, paredes o escritorios.",
+        ItemCategory.TACTICAL, CreativeCategory.TACTICAL, 16,
+        isHotbarUsable = true, shortLabel = "NOTA"
+    ),
     ALMOND_WATER(
         "almond_water", "Agua de Almendras",
         "Restaura +45 Cordura y +15 Salud (solo loot / trueque NPC).",
@@ -212,7 +223,7 @@ enum class ItemType(
 
     companion object {
         val baseResources: List<ItemType> = listOf(
-            WOOD_PLANK, SCRAP_METAL, DUCT_TAPE, OLD_CELL, WIRE_PART, RAG_CLEAN, CHEM_TUBE
+            WOOD_PLANK, SCRAP_METAL, DUCT_TAPE, OLD_CELL, WIRE_PART, RAG_CLEAN, CHEM_TUBE, PAPER_SHEET
         )
 
         fun itemsForCreativeCategory(cat: CreativeCategory): List<ItemType> =

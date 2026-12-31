@@ -156,12 +156,35 @@ class ExternalInputController(
             return handleOverlayKey(mode, keyCode, fromGamepad)
         }
 
+        // If user is typing inside NoteComposerOverlay, let Compose TextField receive all keyboard input
+        if (state.noteComposerOpen) {
+            if (isDown && !isRepeat && (keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_BUTTON_B)) {
+                viewModel.closeNoteComposer()
+                return true
+            }
+            return false
+        }
+
+        // Readable Note Overlay open
+        if (state.activeReadingNote != null) {
+            if (!isDown || isRepeat) return false
+            return when (keyCode) {
+                KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_X -> {
+                    viewModel.closeNoteReader()
+                    true
+                }
+                else -> false
+            }
+        }
+
         val hasNpcDialog = state.npcDialog != null
         val isBuildActive = state.hud.build.active
         val isChalkActive = state.hud.chalk.active
+        val isNoteActive = state.hud.notePlacement.active
 
         // Teclas de gamepad (Xbox / PlayStation / HID)
-        if (fromGamepad && handleGamepadKey(keyCode, isDown, isRepeat, hasNpcDialog, isBuildActive, isChalkActive)) {
+        if (fromGamepad && handleGamepadKey(keyCode, isDown, isRepeat, hasNpcDialog, isBuildActive, isChalkActive, isNoteActive)) {
             return true
         }
 
@@ -208,7 +231,7 @@ class ExternalInputController(
                     return true
                 }
                 KeyEvent.KEYCODE_G -> {
-                    if (!isBuildActive && !isChalkActive && isHoldingExtinguisher()) {
+                    if (!isBuildActive && !isChalkActive && !isNoteActive && isHoldingExtinguisher()) {
                         keyGSprayHeld = isDown
                         pushCombinedSpray()
                         return true
@@ -229,6 +252,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> viewModel.confirmBuildPlacement()
                     isChalkActive -> viewModel.confirmChalkPlacement()
+                    isNoteActive -> viewModel.confirmNotePlacement()
                     else -> viewModel.requestJump()
                 }
                 true
@@ -254,6 +278,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> viewModel.rotateBuildRight()
                     isChalkActive -> viewModel.rotateChalkSticker(45f)
+                    isNoteActive -> viewModel.rotateNotePlacement(45f)
                     else -> viewModel.toggleRadioPower()
                 }
                 true
@@ -262,6 +287,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> { viewModel.rotateBuildLeft(); true }
                     isChalkActive -> { viewModel.rotateChalkSticker(-45f); true }
+                    isNoteActive -> { viewModel.rotateNotePlacement(-45f); true }
                     else -> false
                 }
             }
@@ -269,6 +295,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> { viewModel.rotateBuildRight(); true }
                     isChalkActive -> { viewModel.rotateChalkSticker(45f); true }
+                    isNoteActive -> { viewModel.rotateNotePlacement(45f); true }
                     else -> false
                 }
             }
@@ -276,6 +303,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> { viewModel.toggleBuildSnap(); true }
                     isChalkActive -> { viewModel.confirmChalkPlacement(); true }
+                    isNoteActive -> { viewModel.confirmNotePlacement(); true }
                     hasQuickEquippedAction() -> { viewModel.triggerEquippedItemAction(); true }
                     else -> false
                 }
@@ -303,12 +331,14 @@ class ExternalInputController(
                 when {
                     isBuildActive -> { viewModel.confirmBuildPlacement(); true }
                     isChalkActive -> { viewModel.confirmChalkPlacement(); true }
+                    isNoteActive -> { viewModel.confirmNotePlacement(); true }
                     else -> false
                 }
             }
             KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_P -> {
                 onReleasePointerCapture()
                 when {
+                    isNoteActive -> viewModel.cancelNotePlacement()
                     isChalkActive -> viewModel.cancelChalkMode()
                     isBuildActive -> viewModel.cancelBuildMode()
                     else -> viewModel.openPause()
@@ -404,7 +434,8 @@ class ExternalInputController(
         isRepeat: Boolean,
         hasNpcDialog: Boolean,
         isBuildActive: Boolean,
-        isChalkActive: Boolean
+        isChalkActive: Boolean,
+        isNoteActive: Boolean
     ): Boolean {
         // Mantener estado de botones analógicos/mantenidos
         when (keyCode) {
@@ -425,6 +456,9 @@ class ExternalInputController(
                     }
                     isChalkActive -> {
                         if (isDown && !isRepeat) viewModel.confirmChalkPlacement()
+                    }
+                    isNoteActive -> {
+                        if (isDown && !isRepeat) viewModel.confirmNotePlacement()
                     }
                     isHoldingExtinguisher() -> {
                         padR2SprayDigitalHeld = isDown
@@ -465,6 +499,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> viewModel.confirmBuildPlacement()
                     isChalkActive -> viewModel.confirmChalkPlacement()
+                    isNoteActive -> viewModel.confirmNotePlacement()
                     else -> viewModel.requestJump()
                 }
                 true
@@ -473,6 +508,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> viewModel.cancelBuildMode()
                     isChalkActive -> viewModel.cancelChalkMode()
+                    isNoteActive -> viewModel.cancelNotePlacement()
                     else -> viewModel.toggleCrouch()
                 }
                 true
@@ -489,6 +525,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> viewModel.rotateBuildLeft()
                     isChalkActive -> viewModel.rotateChalkSticker(-45f)
+                    isNoteActive -> viewModel.rotateNotePlacement(-45f)
                     else -> cycleHotbar(-1)
                 }
                 true
@@ -497,6 +534,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> viewModel.rotateBuildRight()
                     isChalkActive -> viewModel.rotateChalkSticker(45f)
+                    isNoteActive -> viewModel.rotateNotePlacement(45f)
                     else -> cycleHotbar(1)
                 }
                 true
@@ -529,6 +567,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> viewModel.rotateBuildLeft()
                     isChalkActive -> viewModel.rotateChalkSticker(-45f)
+                    isNoteActive -> viewModel.rotateNotePlacement(-45f)
                     else -> cycleHotbar(-1)
                 }
                 true
@@ -537,6 +576,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> viewModel.rotateBuildRight()
                     isChalkActive -> viewModel.rotateChalkSticker(45f)
+                    isNoteActive -> viewModel.rotateNotePlacement(45f)
                     else -> cycleHotbar(1)
                 }
                 true
@@ -547,7 +587,7 @@ class ExternalInputController(
 
     fun handleGenericMotionEvent(event: MotionEvent): Boolean {
         val state = viewModel.uiState.value
-        if (state.mode != GameScreenMode.PLAYING || state.npcDialog != null) {
+        if (state.mode != GameScreenMode.PLAYING || state.npcDialog != null || state.noteComposerOpen || state.activeReadingNote != null) {
             return false
         }
 
@@ -556,6 +596,7 @@ class ExternalInputController(
         val isMouse = (source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
         val isBuildActive = state.hud.build.active
         val isChalkActive = state.hud.chalk.active
+        val isNoteActive = state.hud.notePlacement.active
 
         // Rueda del mouse
         if (event.actionMasked == MotionEvent.ACTION_SCROLL && isMouse) {
@@ -564,6 +605,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> if (scrollY > 0f) viewModel.rotateBuildLeft() else viewModel.rotateBuildRight()
                     isChalkActive -> viewModel.rotateChalkSticker(if (scrollY > 0f) -45f else 45f)
+                    isNoteActive -> viewModel.rotateNotePlacement(if (scrollY > 0f) -45f else 45f)
                     else -> cycleHotbar(if (scrollY > 0f) -1 else 1)
                 }
                 return true
@@ -596,10 +638,10 @@ class ExternalInputController(
                     return false
                 }
                 MotionEvent.ACTION_BUTTON_PRESS -> {
-                    return handleMouseButton(event.actionButton, isDown = true, isBuildActive = isBuildActive, isChalkActive = isChalkActive)
+                    return handleMouseButton(event.actionButton, isDown = true, isBuildActive = isBuildActive, isChalkActive = isChalkActive, isNoteActive = isNoteActive)
                 }
                 MotionEvent.ACTION_BUTTON_RELEASE -> {
-                    return handleMouseButton(event.actionButton, isDown = false, isBuildActive = isBuildActive, isChalkActive = isChalkActive)
+                    return handleMouseButton(event.actionButton, isDown = false, isBuildActive = isBuildActive, isChalkActive = isChalkActive, isNoteActive = isNoteActive)
                 }
             }
         }
@@ -650,6 +692,9 @@ class ExternalInputController(
                     isChalkActive -> {
                         if (nextR2) viewModel.confirmChalkPlacement()
                     }
+                    isNoteActive -> {
+                        if (nextR2) viewModel.confirmNotePlacement()
+                    }
                     isHoldingExtinguisher() -> {
                         padR2SprayAnalogHeld = nextR2
                         pushCombinedSpray()
@@ -678,6 +723,7 @@ class ExternalInputController(
                 when {
                     isBuildActive -> if (hatX < 0) viewModel.rotateBuildLeft() else viewModel.rotateBuildRight()
                     isChalkActive -> viewModel.rotateChalkSticker(if (hatX < 0) -45f else 45f)
+                    isNoteActive -> viewModel.rotateNotePlacement(if (hatX < 0) -45f else 45f)
                     else -> cycleHotbar(hatX)
                 }
             }
@@ -703,12 +749,13 @@ class ExternalInputController(
      */
     fun handleCapturedPointerEvent(event: MotionEvent): Boolean {
         val state = viewModel.uiState.value
-        if (state.mode != GameScreenMode.PLAYING || state.npcDialog != null) {
+        if (state.mode != GameScreenMode.PLAYING || state.npcDialog != null || state.noteComposerOpen || state.activeReadingNote != null) {
             onReleasePointerCapture()
             return false
         }
         val isBuildActive = state.hud.build.active
         val isChalkActive = state.hud.chalk.active
+        val isNoteActive = state.hud.notePlacement.active
 
         return when (event.actionMasked) {
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
@@ -725,16 +772,17 @@ class ExternalInputController(
                     when {
                         isBuildActive -> if (scrollY > 0f) viewModel.rotateBuildLeft() else viewModel.rotateBuildRight()
                         isChalkActive -> viewModel.rotateChalkSticker(if (scrollY > 0f) -45f else 45f)
+                        isNoteActive -> viewModel.rotateNotePlacement(if (scrollY > 0f) -45f else 45f)
                         else -> cycleHotbar(if (scrollY > 0f) -1 else 1)
                     }
                 }
                 true
             }
             MotionEvent.ACTION_BUTTON_PRESS -> {
-                handleMouseButton(event.actionButton, isDown = true, isBuildActive = isBuildActive, isChalkActive = isChalkActive)
+                handleMouseButton(event.actionButton, isDown = true, isBuildActive = isBuildActive, isChalkActive = isChalkActive, isNoteActive = isNoteActive)
             }
             MotionEvent.ACTION_BUTTON_RELEASE -> {
-                handleMouseButton(event.actionButton, isDown = false, isBuildActive = isBuildActive, isChalkActive = isChalkActive)
+                handleMouseButton(event.actionButton, isDown = false, isBuildActive = isBuildActive, isChalkActive = isChalkActive, isNoteActive = isNoteActive)
             }
             else -> true
         }
@@ -742,7 +790,7 @@ class ExternalInputController(
 
     fun tryCapturePointerOnMouseClick(event: MotionEvent): Boolean {
         val state = viewModel.uiState.value
-        if (state.mode != GameScreenMode.PLAYING || state.npcDialog != null) return false
+        if (state.mode != GameScreenMode.PLAYING || state.npcDialog != null || state.noteComposerOpen || state.activeReadingNote != null) return false
         val isMouse = (event.source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
         if (isMouse && event.actionMasked == MotionEvent.ACTION_DOWN && !isPointerCaptured) {
             onRequestPointerCapture()
@@ -755,7 +803,8 @@ class ExternalInputController(
         button: Int,
         isDown: Boolean,
         isBuildActive: Boolean,
-        isChalkActive: Boolean
+        isChalkActive: Boolean,
+        isNoteActive: Boolean
     ): Boolean {
         val hud = viewModel.uiState.value.hud
         return when (button) {
@@ -764,6 +813,7 @@ class ExternalInputController(
                     when {
                         isBuildActive -> viewModel.confirmBuildPlacement()
                         isChalkActive -> viewModel.confirmChalkPlacement()
+                        isNoteActive -> viewModel.confirmNotePlacement()
                         isHoldingExtinguisher() -> {
                             mouseSprayHeld = true
                             pushCombinedSpray()
@@ -794,6 +844,7 @@ class ExternalInputController(
                     when {
                         isBuildActive -> viewModel.cancelBuildMode()
                         isChalkActive -> viewModel.cancelChalkMode()
+                        isNoteActive -> viewModel.cancelNotePlacement()
                         isHoldingExtinguisher() -> {
                             mouseSprayHeld = true
                             pushCombinedSpray()
@@ -813,6 +864,9 @@ class ExternalInputController(
                     true
                 } else if (isDown && isChalkActive) {
                     viewModel.rotateChalkSticker(45f)
+                    true
+                } else if (isDown && isNoteActive) {
+                    viewModel.rotateNotePlacement(45f)
                     true
                 } else {
                     false
@@ -897,7 +951,8 @@ class ExternalInputController(
             ItemType.ALMOND_WATER,
             ItemType.BANDAGE,
             ItemType.BATTERY_CELL,
-            ItemType.CHALK_TAPE -> true
+            ItemType.CHALK_TAPE,
+            ItemType.NOTE_ITEM -> true
             else -> false
         }
     }

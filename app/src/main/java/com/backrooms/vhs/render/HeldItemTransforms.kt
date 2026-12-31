@@ -118,6 +118,22 @@ object HeldItemTransforms {
             tipLocalY = 0.24f,
             tipLocalZ = 0f
         ),
+        ItemType.PAPER_SHEET to ItemHoldTransform(
+            scale = 0.56f,
+            offsetX = 0f,
+            offsetY = -0.01f,
+            offsetZ = 0.09f,
+            rotX = 48f,
+            rotY = -8f
+        ),
+        ItemType.NOTE_ITEM to ItemHoldTransform(
+            scale = 0.58f,
+            offsetX = 0f,
+            offsetY = 0.01f,
+            offsetZ = 0.10f,
+            rotX = 52f,
+            rotY = -10f
+        ),
         ItemType.BATTERY_CELL to ItemHoldTransform(
             scale = 0.50f,
             offsetX = 0f,

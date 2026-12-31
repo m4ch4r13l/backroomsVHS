@@ -194,8 +194,9 @@ private fun BackroomsAppRoot(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val localContext = androidx.compose.ui.platform.LocalContext.current
 
-    LaunchedEffect(uiState.mode, uiState.npcDialog != null) {
-        externalInput.syncMode(uiState.mode, uiState.npcDialog != null)
+    val hasInGameModal = uiState.npcDialog != null || uiState.noteComposerOpen || uiState.activeReadingNote != null
+    LaunchedEffect(uiState.mode, hasInGameModal) {
+        externalInput.syncMode(uiState.mode, hasInGameModal)
     }
 
     BackHandler(
@@ -203,8 +204,14 @@ private fun BackroomsAppRoot(
     ) {
         when (uiState.mode) {
             GameScreenMode.PLAYING -> {
-                if (uiState.npcDialog != null) {
+                if (uiState.activeReadingNote != null) {
+                    viewModel.closeNoteReader()
+                } else if (uiState.noteComposerOpen) {
+                    viewModel.closeNoteComposer()
+                } else if (uiState.npcDialog != null) {
                     viewModel.dismissNpcDialog()
+                } else if (uiState.hud.notePlacement.active) {
+                    viewModel.cancelNotePlacement()
                 } else if (uiState.hud.chalk.active) {
                     viewModel.cancelChalkMode()
                 } else if (uiState.hud.build.active) {
@@ -287,6 +294,14 @@ private fun BackroomsAppRoot(
                 onRotateChalk = { viewModel.rotateChalkSticker(45f) },
                 onConfirmChalkPlace = viewModel::confirmChalkPlacement,
                 onCancelChalk = viewModel::cancelChalkMode,
+                onConfirmNoteText = viewModel::confirmNoteComposerText,
+                onDismissNoteComposer = viewModel::closeNoteComposer,
+                onEditNotePlacementText = viewModel::editNotePlacementText,
+                onRotateNotePlacement = { viewModel.rotateNotePlacement(45f) },
+                onConfirmNotePlacement = viewModel::confirmNotePlacement,
+                onCancelNotePlacement = viewModel::cancelNotePlacement,
+                onDismissNoteReader = viewModel::closeNoteReader,
+                onRemovePlayerNote = viewModel::removePlayerNote,
                 onOpenInventory = viewModel::openInventory,
                 onOpenMap = viewModel::openMap,
                 onOpenPause = viewModel::openPause,

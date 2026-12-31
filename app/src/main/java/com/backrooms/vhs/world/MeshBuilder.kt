@@ -869,6 +869,15 @@ object MeshBuilder {
                     addBox(buf(MaterialId.LAMP_STABLE), -0.032f, 0f, -0.032f, 0.032f, 0.24f, 0.032f, 1.2f, 1.0f)
                     addBox(buf(MaterialId.LAMP_AMBER), -0.034f, 0.04f, -0.034f, 0.034f, 0.11f, 0.034f, 1.0f, 0.95f)
                 }
+                com.backrooms.vhs.game.ItemType.PAPER_SHEET -> {
+                    addBox(buf(MaterialId.LAMP_STABLE), -0.105f, 0f, -0.008f, 0.105f, 0.28f, 0.008f, 1.0f, 0.96f)
+                }
+                com.backrooms.vhs.game.ItemType.NOTE_ITEM -> {
+                    addBox(buf(MaterialId.LAMP_STABLE), -0.11f, 0f, -0.009f, 0.11f, 0.29f, 0.009f, 1.0f, 0.96f)
+                    addBox(buf(MaterialId.LAMP_AMBER), -0.055f, 0.255f, -0.012f, 0.055f, 0.295f, 0.012f, 1.0f, 0.95f)
+                    addBox(buf(MaterialId.HAZMAT_DARK), -0.075f, 0.18f, -0.011f, 0.075f, 0.195f, 0.011f, 1.0f, 0.92f)
+                    addBox(buf(MaterialId.HAZMAT_DARK), -0.075f, 0.12f, -0.011f, 0.055f, 0.135f, 0.011f, 1.0f, 0.92f)
+                }
                 com.backrooms.vhs.game.ItemType.BATTERY_CELL -> {
                     addBox(buf(MaterialId.HAZMAT_DARK), -0.065f, 0f, -0.065f, 0.065f, 0.18f, 0.065f, 1.0f, 0.92f)
                     addBox(buf(MaterialId.LAMP_AMBER), -0.067f, 0.11f, -0.067f, 0.067f, 0.18f, 0.067f, 1.0f, 1.0f)

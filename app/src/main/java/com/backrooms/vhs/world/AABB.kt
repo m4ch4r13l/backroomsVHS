@@ -118,6 +118,7 @@ data class WorldProp(
     val pickupCount: Int = 1,
     val pickupBatteryPct: Float? = null,
     val corpseId: String? = null,
+    val isNpcExplorerCorpse: Boolean = false,
     val dropId: String? = null,
     val vhsTapeId: Int = -1,
     var hitPoints: Int = 3,
@@ -137,6 +138,7 @@ data class WorldProp(
         get() = when {
             isTransition -> "TOCA · $label"
             isNpc -> "TOCA · Hablar ($label)"
+            type == PropType.CORPSE_BACKPACK && isNpcExplorerCorpse -> "TOCA · Mochila de explorador"
             type == PropType.CORPSE_BACKPACK -> "TOCA · Saquear mochila"
             type == PropType.DROPPED_ITEM -> "TOCA · Recoger $label"
             isCrtDesk -> "TOCA · Escritorio CRT"

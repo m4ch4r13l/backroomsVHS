@@ -81,6 +81,24 @@ interface ChalkMarkRecord {
   createdAt?: number;
 }
 
+interface WorldNoteRecord {
+  id: string;
+  levelId: number;
+  floor: number;
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  rotDeg: number;
+  text: string;
+  authorTag: string;
+  authorId?: string;
+  isLore: boolean;
+  createdAt: number;
+}
+
 interface ChunkDeltaData {
   structures: StructureRecord[];
   doors: Record<string, boolean>;
@@ -95,6 +113,7 @@ interface ChunkDeltaData {
     label?: string | null;
   }>;
   chalkMarks?: ChalkMarkRecord[];
+  worldNotes?: WorldNoteRecord[];
 }
 
 interface UserRow {
@@ -149,6 +168,7 @@ const MAX_STACK: Record<string, number> = {
   WIRE_PART: 64,
   RAG_CLEAN: 64,
   CHEM_TUBE: 64,
+  PAPER_SHEET: 32,
   // B. Equipo de iluminación (1)
   FLASHLIGHT: 1,
   // C. Estructuras construibles (16)
@@ -165,6 +185,7 @@ const MAX_STACK: Record<string, number> = {
   FLARE: 16,
   EMPTY_CAN: 16,
   CHALK_TAPE: 16,
+  NOTE_ITEM: 16,
   ALMOND_WATER: 16,
   BATTERY_CELL: 16,
   BANDAGE: 16,
@@ -200,6 +221,7 @@ const RECIPES: Record<
   },
   bandage: { output: "BANDAGE", outputAmount: 1, cost: { RAG_CLEAN: 1, DUCT_TAPE: 1 } },
   chalk_tape: { output: "CHALK_TAPE", outputAmount: 3, cost: { DUCT_TAPE: 1 } },
+  note_item: { output: "NOTE_ITEM", outputAmount: 1, cost: { PAPER_SHEET: 1, CHALK_TAPE: 1 } },
   flare: { output: "FLARE", outputAmount: 2, cost: { CHEM_TUBE: 1, SCRAP_METAL: 1 } },
   crafting_table: {
     output: "CRAFTING_TABLE",
@@ -598,6 +620,7 @@ function rollServerLoot(
     else if (b < 73) out.push({ type: "BANDAGE", amount: 1 });
     else if (b < 79) out.push({ type: "FLASHLIGHT", amount: 1, batteryPct: 30 + nextInt(60) });
     else if (b < 84) out.push({ type: "WALKIE_RADIO", amount: 1 });
+    else if (b < 93) out.push({ type: "PAPER_SHEET", amount: 1 + nextInt(2) });
   } else if (level === "2") {
     if (p < 24) out.push({ type: "WIRE_PART", amount: 2 + nextInt(2) });
     else if (p < 46) out.push({ type: "OLD_CELL", amount: 1 + nextInt(2) });
@@ -619,9 +642,10 @@ function rollServerLoot(
     const roll = nextInt(100);
     if (roll < 72) {
       const common = nextInt(100);
-      if (common < 30) out.push({ type: "DUCT_TAPE", amount: 1 + nextInt(2) });
-      else if (common < 60) out.push({ type: "CHALK_TAPE", amount: 1 + nextInt(2) });
-      else if (common < 80) out.push({ type: "RAG_CLEAN", amount: 1 });
+      if (common < 26) out.push({ type: "DUCT_TAPE", amount: 1 + nextInt(2) });
+      else if (common < 54) out.push({ type: "CHALK_TAPE", amount: 1 + nextInt(2) });
+      else if (common < 72) out.push({ type: "PAPER_SHEET", amount: 1 + nextInt(2) });
+      else if (common < 86) out.push({ type: "RAG_CLEAN", amount: 1 });
       else out.push({ type: "EMPTY_CAN", amount: 1 });
     } else if (roll < 95) {
       const rare = nextInt(100);
@@ -752,7 +776,7 @@ async function loadChunkDelta(
     .bind(level, chunkX, chunkZ)
     .first<{ data_json: string }>();
   if (!row) {
-    return { structures: [], doors: {}, lootedProps: [], stickers: [], chalkMarks: [] };
+    return { structures: [], doors: {}, lootedProps: [], stickers: [], chalkMarks: [], worldNotes: [] };
   }
   try {
     const parsed = JSON.parse(row.data_json) as Partial<ChunkDeltaData>;
@@ -762,9 +786,10 @@ async function loadChunkDelta(
       lootedProps: Array.isArray(parsed.lootedProps) ? parsed.lootedProps : [],
       stickers: Array.isArray(parsed.stickers) ? parsed.stickers : [],
       chalkMarks: Array.isArray(parsed.chalkMarks) ? parsed.chalkMarks : [],
+      worldNotes: Array.isArray(parsed.worldNotes) ? parsed.worldNotes : [],
     };
   } catch {
-    return { structures: [], doors: {}, lootedProps: [], stickers: [], chalkMarks: [] };
+    return { structures: [], doors: {}, lootedProps: [], stickers: [], chalkMarks: [], worldNotes: [] };
   }
 }
 
@@ -1674,6 +1699,7 @@ export class SectorRoom {
   private activeSmoke: ActiveSmoke[] = [];
   private noiseEvents: ServerNoise[] = [];
   private chalkMarks: ChalkMarkRecord[] = [];
+  private worldNotes: WorldNoteRecord[] = [];
   private entity: ServerEntityState = {
     levelId: 0,
     floor: 0,
@@ -1719,6 +1745,26 @@ export class SectorRoom {
 
   constructor(private state: DurableObjectState, private env: Env) {}
 
+  private sanitizeNoteText(raw: unknown): string {
+    if (typeof raw !== "string") return "";
+    const stripped = raw
+      .replace(/<[^>]*>/g, "")
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n");
+    const lines = stripped
+      .split("\n")
+      .map((line) => line.replace(/[ \t]+/g, " ").trim())
+      .filter((line) => line.length > 0)
+      .slice(0, 4);
+    return lines.join("\n").trim().slice(0, 160);
+  }
+
+  private pruneExpiredPlayerNotes(nowMs = Date.now()): void {
+    const ttlMs = 7 * 24 * 60 * 60 * 1000;
+    this.worldNotes = this.worldNotes.filter((n) => n.isLore || nowMs - n.createdAt < ttlMs);
+  }
+
   private async ensureHydrated(levelId: number): Promise<void> {
     if (this.hydrated) return;
     if (this.hydratePromise) return this.hydratePromise;
@@ -1739,16 +1785,20 @@ export class SectorRoom {
         // Continuar con valores por defecto
       }
 
-      // 2. Cargar marcas de tiza persistentes desde D1 chunk_deltas (sin requerir nueva tabla)
+      // 2. Cargar marcas de tiza y notas persistentes desde D1 chunk_deltas (sin requerir nueva tabla)
       try {
         const rows = await this.env.DB.prepare(
-          "SELECT data_json FROM chunk_deltas WHERE level = ? ORDER BY updated_at DESC LIMIT 60"
+          "SELECT data_json FROM chunk_deltas WHERE level = ? ORDER BY updated_at DESC LIMIT 80"
         )
           .bind(String(levelId))
           .all<{ data_json: string }>();
 
         const seen = new Set<string>();
+        const seenNotes = new Set<string>();
         const loaded: ChalkMarkRecord[] = [];
+        const loadedNotes: WorldNoteRecord[] = [];
+        const nowMs = Date.now();
+        const noteTtlMs = 7 * 24 * 60 * 60 * 1000;
         for (const row of rows.results ?? []) {
           try {
             const parsed = JSON.parse(row.data_json) as Partial<ChunkDeltaData>;
@@ -1773,9 +1823,37 @@ export class SectorRoom {
                     colorId: typeof m.colorId === "string" && m.colorId.length <= 16 ? m.colorId : "white",
                     text: typeof m.text === "string" ? m.text.slice(0, 22) : "",
                     authorId: typeof m.authorId === "string" ? m.authorId : undefined,
-                    createdAt: Number.isFinite(Number(m.createdAt)) ? Number(m.createdAt) : Date.now(),
+                    createdAt: Number.isFinite(Number(m.createdAt)) ? Number(m.createdAt) : nowMs,
                   });
                 }
+              }
+            }
+            if (Array.isArray(parsed.worldNotes)) {
+              for (const n of parsed.worldNotes) {
+                if (!n || typeof n.id !== "string" || n.id.length === 0 || seenNotes.has(n.id)) continue;
+                const isLore = Boolean(n.isLore);
+                const createdAt = Number.isFinite(Number(n.createdAt)) ? Number(n.createdAt) : nowMs;
+                if (!isLore && nowMs - createdAt >= noteTtlMs) continue;
+                const text = this.sanitizeNoteText(n.text);
+                if (!text) continue;
+                seenNotes.add(n.id);
+                loadedNotes.push({
+                  id: n.id,
+                  levelId: Number.isFinite(Number(n.levelId)) ? Number(n.levelId) : levelId,
+                  floor: Number.isFinite(Number(n.floor)) ? Math.trunc(Number(n.floor)) : 0,
+                  x: Number(n.x ?? 0),
+                  y: Number(n.y ?? 0.02),
+                  z: Number(n.z ?? 0),
+                  nx: Number.isFinite(Number(n.nx)) ? Number(n.nx) : 0,
+                  ny: Number.isFinite(Number(n.ny)) ? Number(n.ny) : 1,
+                  nz: Number.isFinite(Number(n.nz)) ? Number(n.nz) : 0,
+                  rotDeg: Number.isFinite(Number(n.rotDeg)) ? Number(n.rotDeg) : 0,
+                  text,
+                  authorTag: typeof n.authorTag === "string" ? n.authorTag.slice(0, 20) : "",
+                  authorId: typeof n.authorId === "string" ? n.authorId : undefined,
+                  isLore,
+                  createdAt,
+                });
               }
             }
           } catch {
@@ -1784,6 +1862,8 @@ export class SectorRoom {
         }
         loaded.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
         this.chalkMarks = loaded.slice(-MAX_CHALK_MARKS);
+        loadedNotes.sort((a, b) => a.createdAt - b.createdAt);
+        this.worldNotes = loadedNotes.slice(-240);
       } catch {
         // Si D1 no responde temporalmente, seguimos en memoria
       }
@@ -1815,6 +1895,60 @@ export class SectorRoom {
       }
     } catch {
       // No romper el bucle en tiempo real si D1 falla momentáneamente
+    }
+  }
+
+  private async persistNoteToD1(note: WorldNoteRecord): Promise<void> {
+    try {
+      const cx = worldToChunk(note.x);
+      const cz = worldToChunk(note.z);
+      const lvlStr = String(note.levelId);
+      const nowMs = Date.now();
+      const ttlMs = 7 * 24 * 60 * 60 * 1000;
+      const delta = await loadChunkDelta(this.env, lvlStr, cx, cz);
+      const list = (Array.isArray(delta.worldNotes) ? delta.worldNotes : []).filter(
+        (n) => n.isLore || nowMs - (n.createdAt ?? nowMs) < ttlMs
+      );
+      if (!list.some((n) => n.id === note.id)) {
+        const chunkPlayerCount = list.filter((n) => !n.isLore && n.floor === note.floor).length;
+        if (!note.isLore && chunkPlayerCount >= 8) return;
+        list.push(note);
+        delta.worldNotes = list;
+        await this.env.DB.prepare(
+          `INSERT INTO chunk_deltas (level, chunk_x, chunk_z, data_json, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(level, chunk_x, chunk_z)
+           DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at`
+        )
+          .bind(lvlStr, cx, cz, JSON.stringify(delta), nowMs)
+          .run();
+      }
+    } catch {
+      // No romper el bucle en tiempo real si D1 falla momentáneamente
+    }
+  }
+
+  private async removeNoteFromD1(note: WorldNoteRecord): Promise<void> {
+    try {
+      const cx = worldToChunk(note.x);
+      const cz = worldToChunk(note.z);
+      const lvlStr = String(note.levelId);
+      const delta = await loadChunkDelta(this.env, lvlStr, cx, cz);
+      const list = Array.isArray(delta.worldNotes) ? delta.worldNotes : [];
+      const next = list.filter((n) => n.id !== note.id);
+      if (next.length !== list.length) {
+        delta.worldNotes = next;
+        await this.env.DB.prepare(
+          `INSERT INTO chunk_deltas (level, chunk_x, chunk_z, data_json, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(level, chunk_x, chunk_z)
+           DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at`
+        )
+          .bind(lvlStr, cx, cz, JSON.stringify(delta), Date.now())
+          .run();
+      }
+    } catch {
+      // Ignorar fallo transitorio de D1
     }
   }
 
@@ -2783,6 +2917,13 @@ export class SectorRoom {
           eventKind: "chalk",
           ...m,
         })),
+        worldNotes: (() => {
+          this.pruneExpiredPlayerNotes();
+          return this.worldNotes.map((n) => ({
+            eventKind: "note_placed",
+            ...n,
+          }));
+        })(),
         activeFlares: this.activeFlares,
         activeCans: this.activeCans,
         activeSmoke: this.activeSmoke,
@@ -3001,6 +3142,65 @@ export class SectorRoom {
         this.state.waitUntil(this.persistChalkToD1(mark));
       }
       this.broadcast({ eventKind: "chalk", ...mark, userId: sender.userId, displayName: sender.displayName }, senderWs);
+      return;
+    }
+
+    if (kind === "note_placed") {
+      const cleanText = this.sanitizeNoteText(msg.text);
+      if (!cleanText) return;
+      const nowMs = Date.now();
+      this.pruneExpiredPlayerNotes(nowMs);
+      const id = sanitizeId(msg.id, 64) || `note_${nowMs}_${this.eventSeq++}`;
+      const x = clampNum(msg.x, sender.x, -100000, 100000);
+      const y = clampNum(msg.y, 0.02, -20, 60);
+      const z = clampNum(msg.z, sender.z, -100000, 100000);
+      const floor = Math.trunc(clampNum(msg.floor, sender.floor, -10, 20));
+      const cx = worldToChunk(x);
+      const cz = worldToChunk(z);
+      const chunkCount = this.worldNotes.filter(
+        (n) => !n.isLore && n.levelId === lvlId && n.floor === floor && worldToChunk(n.x) === cx && worldToChunk(n.z) === cz
+      ).length;
+      if (chunkCount >= 8) {
+        return;
+      }
+      const note: WorldNoteRecord = {
+        id,
+        levelId: lvlId,
+        floor,
+        x,
+        y,
+        z,
+        nx: clampNum(msg.nx, 0, -1, 1),
+        ny: clampNum(msg.ny, 1, -1, 1),
+        nz: clampNum(msg.nz, 0, -1, 1),
+        rotDeg: clampNum(msg.rotDeg, 0, -360, 360),
+        text: cleanText,
+        authorTag: (typeof msg.authorTag === "string" ? msg.authorTag : sender.displayName || "EXPLORADOR")
+          .replace(/<[^>]*>/g, "")
+          .trim()
+          .slice(0, 20),
+        authorId: sender.userId,
+        isLore: false,
+        createdAt: nowMs,
+      };
+      if (!this.worldNotes.some((n) => n.id === id)) {
+        this.worldNotes.push(note);
+        if (this.worldNotes.length > 240) this.worldNotes.shift();
+        this.state.waitUntil(this.persistNoteToD1(note));
+      }
+      this.broadcast({ eventKind: "note_placed", ...note, userId: sender.userId, displayName: sender.displayName }, senderWs);
+      return;
+    }
+
+    if (kind === "note_removed") {
+      const id = sanitizeId(msg.id, 64);
+      if (!id) return;
+      const idx = this.worldNotes.findIndex((n) => n.id === id && !n.isLore);
+      if (idx >= 0) {
+        const [removed] = this.worldNotes.splice(idx, 1);
+        this.state.waitUntil(this.removeNoteFromD1(removed));
+      }
+      this.broadcast({ eventKind: "note_removed", id, levelId: lvlId, userId: sender.userId, displayName: sender.displayName }, senderWs);
       return;
     }
 

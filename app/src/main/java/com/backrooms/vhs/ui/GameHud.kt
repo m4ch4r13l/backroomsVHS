@@ -299,6 +299,14 @@ fun ActiveGameHud(
     onRotateChalk: () -> Unit = {},
     onConfirmChalkPlace: () -> Unit = {},
     onCancelChalk: () -> Unit = {},
+    onConfirmNoteText: (String) -> Unit = {},
+    onDismissNoteComposer: () -> Unit = {},
+    onEditNotePlacementText: () -> Unit = {},
+    onRotateNotePlacement: () -> Unit = {},
+    onConfirmNotePlacement: () -> Unit = {},
+    onCancelNotePlacement: () -> Unit = {},
+    onDismissNoteReader: () -> Unit = {},
+    onRemovePlayerNote: (com.backrooms.vhs.game.WorldNote) -> Unit = {},
     onOpenInventory: () -> Unit,
     onOpenMap: () -> Unit,
     onOpenPause: () -> Unit,
@@ -328,6 +336,7 @@ fun ActiveGameHud(
     val hud = uiState.hud
     val build = hud.build
     val chalk = hud.chalk
+    val notePlacement = hud.notePlacement
     val mp = uiState.multiplayer
     val hasRadio = remember(uiState.inventory) { uiState.inventory.itemCount(ItemType.WALKIE_RADIO) > 0 }
     var tunerOpen by remember { mutableStateOf(false) }
@@ -371,16 +380,17 @@ fun ActiveGameHud(
     val currentHasInteract by androidx.compose.runtime.rememberUpdatedState(hud.targetHasInteract)
     val currentBuildActive by androidx.compose.runtime.rememberUpdatedState(build.active)
     val currentChalkActive by androidx.compose.runtime.rememberUpdatedState(chalk.active)
+    val currentNotePlacementActive by androidx.compose.runtime.rememberUpdatedState(notePlacement.active)
 
     // Ensure extinguisher hold-to-spray never stays latched when unequipping or entering a mode
-    DisposableEffect(hud.equippedItem, build.active, chalk.active) {
+    DisposableEffect(hud.equippedItem, build.active, chalk.active, notePlacement.active) {
         onDispose {
             onExtinguisherSprayChange(false)
         }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Right-half touch surface: drag rotates camera; quick tap interacts ONLY when NOT in BUILD/CHALK mode
+        // Right-half touch surface: drag rotates camera; quick tap interacts ONLY when NOT in BUILD/CHALK/NOTE mode
         Box(
             modifier = Modifier
                 .fillMaxHeight()
@@ -400,7 +410,7 @@ fun ActiveGameHud(
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
                                 val dt = change.uptimeMillis - downTime
-                                if (!currentBuildActive && !currentChalkActive && dt < 220L && moved < tapSlopPx && currentHasInteract) {
+                                if (!currentBuildActive && !currentChalkActive && !currentNotePlacementActive && dt < 220L && moved < tapSlopPx && currentHasInteract) {
                                     onInteractTarget()
                                 }
                                 break
@@ -799,7 +809,7 @@ fun ActiveGameHud(
                     drawLine(color, Offset(c.x + 4f, c.y), Offset(c.x + 10f, c.y), strokeWidth = 1.5f)
                 }
 
-                if (!build.active && !chalk.active && hud.targetLabel != null) {
+                if (!build.active && !chalk.active && !notePlacement.active && hud.targetLabel != null) {
                     Text(
                         text = hud.targetLabel,
                         style = MaterialTheme.typography.labelSmall,
@@ -942,8 +952,8 @@ fun ActiveGameHud(
                 }
             }
 
-            // Bottom-center: 5-slot Minecraft-style Hotbar (hidden while Chalk Sticker bar occupies bottom strip)
-            if (!chalk.active) {
+            // Bottom-center: 5-slot Minecraft-style Hotbar (hidden while Chalk/Note placement bars occupy bottom strip)
+            if (!chalk.active && !notePlacement.active) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -970,7 +980,7 @@ fun ActiveGameHud(
                 }
             }
 
-            // Bottom-right: CHALK_STICKER_MODE toolbar, BUILD_MODE cluster, OR clean NORMAL mode cluster
+            // Bottom-right: CHALK_STICKER_MODE, NOTE_PLACEMENT_MODE, BUILD_MODE, OR clean NORMAL mode cluster
             if (chalk.active) {
                 ChalkStickerOverlay(
                     chalk = chalk,
@@ -981,6 +991,18 @@ fun ActiveGameHud(
                     onRotate = onRotateChalk,
                     onConfirmPlace = onConfirmChalkPlace,
                     onCancel = onCancelChalk,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(start = 192.dp, bottom = 2.dp, end = 2.dp)
+                )
+            } else if (notePlacement.active) {
+                NotePlacementOverlayBar(
+                    state = notePlacement,
+                    isCreativeMode = hud.creativeMode,
+                    onEditText = onEditNotePlacementText,
+                    onRotate = onRotateNotePlacement,
+                    onConfirmPlace = onConfirmNotePlacement,
+                    onCancel = onCancelNotePlacement,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(start = 192.dp, bottom = 2.dp, end = 2.dp)
@@ -1211,6 +1233,16 @@ fun ActiveGameHud(
                                     widthDp = 94
                                 )
                             }
+                            equipped == ItemType.NOTE_ITEM -> {
+                                ActionTile(
+                                    icon = Icons.Filled.Edit,
+                                    label = "ESCRIBIR",
+                                    tint = BackroomsUiTheme.AccentAmber,
+                                    onClick = onEquippedItemAction,
+                                    testTag = "hud_write_note_btn",
+                                    widthDp = 94
+                                )
+                            }
                         }
                     }
                 }
@@ -1224,6 +1256,25 @@ fun ActiveGameHud(
                 dialog = activeNpcDialog,
                 onClaimSupplies = onClaimNpcSupplies,
                 onClose = onDismissNpcDialog
+            )
+        }
+
+        // Writable Note Composer (max 160 chars)
+        if (uiState.noteComposerOpen) {
+            NoteComposerOverlay(
+                initialText = uiState.noteComposerDraft,
+                onConfirmText = onConfirmNoteText,
+                onDismiss = onDismissNoteComposer
+            )
+        }
+
+        // Readable 3D Note Viewer (aged parchment lore vs clean player sheet with RETIRAR NOTA)
+        val activeNote = uiState.activeReadingNote
+        if (activeNote != null) {
+            NoteReaderOverlay(
+                note = activeNote,
+                onRemovePlayerNote = { onRemovePlayerNote(activeNote) },
+                onClose = onDismissNoteReader
             )
         }
     }
