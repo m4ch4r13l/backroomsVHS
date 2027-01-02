@@ -110,7 +110,7 @@ internal object OfficeLayoutGenerator {
         maxX: Float,
         maxZ: Float,
         doorWorldPoints: List<Pair<Float, Float>>,
-        stairBounds: AABB?,
+        stairBounds: StairHoleBounds?,
         rng: () -> Double,
         propIdGen: AtomicLong,
         roomTag: String = "office",
