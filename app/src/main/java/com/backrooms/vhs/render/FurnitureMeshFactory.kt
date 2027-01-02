@@ -1392,7 +1392,7 @@ class FurnitureMeshFactory {
                 triOut(xm, baseY, z0, x0, baseY, z0, xm, peakY, iz0, 0f, 0.5f, -0.85f, 0.85f)
                 triOut(x0, baseY, z0, x0, yLeft, iz0, xm, peakY, iz0, 0f, 0.5f, -0.85f, 0.82f)
                 triOut(x1, baseY, z0, xm, baseY, z0, xm, peakY, iz0, 0f, 0.5f, -0.85f, 0.86f)
-                triOut(x1, yRight, z0, x1, baseY, z0, xm, peakY, iz0, 0f, 0.5f, -0.85f, 0.82f)
+                triOut(x1, yRight, iz0, x1, baseY, z0, xm, peakY, iz0, 0f, 0.5f, -0.85f, 0.82f)
             }
 
             /** Angular low-poly cream pillow with pinched seam belt & crowned ridge (14 tris). */
