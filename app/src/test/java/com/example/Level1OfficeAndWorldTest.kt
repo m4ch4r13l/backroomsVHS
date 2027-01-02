@@ -1,10 +1,12 @@
 package com.example
 
 import com.backrooms.vhs.render.OfficeModuleMeshFactory
+import com.backrooms.vhs.world.Chunk
 import com.backrooms.vhs.world.Level1PowerState
 import com.backrooms.vhs.world.Level1WorldGenerator
 import com.backrooms.vhs.world.Level1Zone
 import com.backrooms.vhs.world.OfficeModuleType
+import com.backrooms.vhs.world.WallType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -57,21 +59,79 @@ class Level1OfficeAndWorldTest {
     }
 
     @Test
-    fun split3RoomsPopulatesModularOffices() {
+    fun split3RoomsHasVariedTopologiesSizesOfficeModulesAndFullConnectivity() {
         val gen = Level1WorldGenerator(seed = 199807L, minExitDist = 2)
-        var foundOffice = false
-        for (cx in -6..6) {
-            for (cz in -6..6) {
-                if (gen.getZone(cx, cz, 0) == Level1Zone.SPLIT_3_ROOMS) {
-                    val chunk = gen.generateChunk(cx, cz, floor = 0, isPortalPreview = false, powerState = Level1PowerState.LIGHT_ON)
-                    if (chunk.officePlacements.isNotEmpty()) {
-                        foundOffice = true
-                        break
+        val seenTopologies = HashSet<Int>()
+        val seenRoomShapes = HashSet<String>()
+        val seenOfficeModules = HashSet<OfficeModuleType>()
+        var splitChunksChecked = 0
+
+        for (cx in -12..12) {
+            for (cz in -12..12) {
+                if (gen.getZone(cx, cz, 0) != Level1Zone.SPLIT_3_ROOMS) continue
+                splitChunksChecked++
+
+                val layout = gen.computeSplit3RoomsLayout(cx, cz, 0)
+                seenTopologies.add(layout.topology)
+                assertEquals(3, layout.rooms.size)
+
+                // Exact 256-cell partition (zero gaps, zero overlap)
+                val covered = BooleanArray(Chunk.CHUNK_SIZE * Chunk.CHUNK_SIZE)
+                for (r in layout.rooms) {
+                    seenRoomShapes.add("${r.widthCells}x${r.depthCells}")
+                    for (lx in r.x0 until r.x1) {
+                        for (lz in r.z0 until r.z1) {
+                            val idx = lz * Chunk.CHUNK_SIZE + lx
+                            assertTrue("Overlapping room cell ($lx,$lz) at chunk ($cx,$cz)", !covered[idx])
+                            covered[idx] = true
+                        }
                     }
                 }
+                assertTrue("Uncovered cells in SPLIT_3_ROOMS at ($cx,$cz)", covered.all { it })
+
+                // Generate full chunk and verify BFS connectivity across all 256 cells
+                val chunk = gen.generateChunk(cx, cz, floor = 0, isPortalPreview = false, powerState = Level1PowerState.LIGHT_ON)
+                for (op in chunk.officePlacements) {
+                    assertTrue("Office placement coordinates must be finite", op.x.isFinite() && op.z.isFinite() && op.rotDeg.isFinite())
+                    seenOfficeModules.add(op.type)
+                }
+
+                val visited = BooleanArray(Chunk.CHUNK_SIZE * Chunk.CHUNK_SIZE)
+                val queue = ArrayDeque<Pair<Int, Int>>()
+                queue.add(0 to 0)
+                visited[0] = true
+                var reached = 0
+                while (queue.isNotEmpty()) {
+                    val (lx, lz) = queue.removeFirst()
+                    reached++
+                    val cell = chunk.cells[lx][lz]
+                    if (lx + 1 < Chunk.CHUNK_SIZE && cell.east != WallType.SOLID) {
+                        val nIdx = lz * Chunk.CHUNK_SIZE + (lx + 1)
+                        if (!visited[nIdx]) { visited[nIdx] = true; queue.add((lx + 1) to lz) }
+                    }
+                    if (lx - 1 >= 0 && cell.west != WallType.SOLID) {
+                        val nIdx = lz * Chunk.CHUNK_SIZE + (lx - 1)
+                        if (!visited[nIdx]) { visited[nIdx] = true; queue.add((lx - 1) to lz) }
+                    }
+                    if (lz + 1 < Chunk.CHUNK_SIZE && cell.south != WallType.SOLID) {
+                        val nIdx = (lz + 1) * Chunk.CHUNK_SIZE + lx
+                        if (!visited[nIdx]) { visited[nIdx] = true; queue.add(lx to (lz + 1)) }
+                    }
+                    if (lz - 1 >= 0 && cell.north != WallType.SOLID) {
+                        val nIdx = (lz - 1) * Chunk.CHUNK_SIZE + lx
+                        if (!visited[nIdx]) { visited[nIdx] = true; queue.add(lx to (lz - 1)) }
+                    }
+                }
+                assertEquals("All 256 cells must be mutually reachable in SPLIT_3_ROOMS ($cx,$cz)", 256, reached)
             }
-            if (foundOffice) break
         }
-        assertTrue("Expected at least one SPLIT_3_ROOMS chunk with modular officePlacements", foundOffice)
+
+        assertTrue("Expected >= 25 SPLIT_3_ROOMS chunks in scan, got $splitChunksChecked", splitChunksChecked >= 25)
+        assertTrue("Expected all 6 topologies, got ${seenTopologies.size}", seenTopologies.size == 6)
+        assertTrue("Expected >= 12 distinct room dimensions, got ${seenRoomShapes.size}", seenRoomShapes.size >= 12)
+        assertTrue("Expected OFFICE_DESK_L to appear", OfficeModuleType.OFFICE_DESK_L in seenOfficeModules)
+        assertTrue("Expected OFFICE_DESK_BRIDGE to appear", OfficeModuleType.OFFICE_DESK_BRIDGE in seenOfficeModules)
+        assertTrue("Expected OFFICE_DESK_CORNER to appear", OfficeModuleType.OFFICE_DESK_CORNER in seenOfficeModules)
+        assertTrue("Expected OFFICE_DESK_STRAIGHT to appear", OfficeModuleType.OFFICE_DESK_STRAIGHT in seenOfficeModules)
     }
 }
