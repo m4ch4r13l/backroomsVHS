@@ -46,6 +46,36 @@ enum class MaterialId(val id: Int) {
     CHEM_GREEN(39)
 }
 
+enum class OfficeModuleType {
+    OFFICE_DESK_STRAIGHT,
+    OFFICE_DESK_L,
+    OFFICE_DESK_CORNER,
+    OFFICE_DESK_BRIDGE,
+    OFFICE_PEDESTAL,
+    CHAIR_SEAT,
+    DIVIDER_STRAIGHT,
+    DIVIDER_L,
+    DIVIDER_T,
+    DIVIDER_X
+}
+
+enum class OfficeDeskPropKind {
+    NONE,
+    CRT_LAMP,
+    CRT,
+    PAPERS,
+    BOX_VHS
+}
+
+data class OfficePlacement(
+    val type: OfficeModuleType,
+    val x: Float,
+    val z: Float,
+    val rotDeg: Float = 0f,
+    val mirror: Boolean = false,
+    val prop: OfficeDeskPropKind = OfficeDeskPropKind.NONE
+)
+
 data class NpcCorpseRenderPose(
     val corpseId: String,
     val x: Float,
@@ -232,6 +262,7 @@ class Chunk(
     var stairPortal: StairPortal? = null
     var level1Npc: Level1Npc? = null
     val level1Decos: MutableList<Level1DecoItem> = ArrayList(64)
+    val officePlacements: MutableList<OfficePlacement> = ArrayList(64)
     var level1EntitySpawn: Level1EntityKind? = null
 
     // Post-chunk deterministic TrailEvent marks, lore notes & fallen NPC explorer bodies

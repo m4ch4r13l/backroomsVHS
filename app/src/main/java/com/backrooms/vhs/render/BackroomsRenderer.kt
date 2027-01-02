@@ -272,6 +272,7 @@ class BackroomsRenderer(
     private val itemMeshFactory = ItemMeshFactory()
     private val structureMeshFactory = StructureMeshFactory()
     private val containerMeshFactory = ContainerMeshFactory()
+    private val officeModuleMeshFactory = OfficeModuleMeshFactory()
     private val structureGlowPool = Array(48) { FloatArray(8) } // x, y, z, r, g, b, size, alpha
     private var structureGlowCount = 0
     private val structureGlowEmitter = StructureMeshFactory.GlowEmitter { wx, wy, wz, r, g, b, size, alpha ->
@@ -857,6 +858,7 @@ class BackroomsRenderer(
         itemMeshFactory.markContextLost()
         structureMeshFactory.markContextLost()
         containerMeshFactory.markContextLost()
+        officeModuleMeshFactory.markContextLost()
         buildPreviewRenderer.markContextLost()
         chalkDecalRenderer.onContextLost()
         woodDoorVbo = 0
@@ -3660,6 +3662,45 @@ class BackroomsRenderer(
             }
         }
 
+        // Level 1 modular office furniture & acoustic dividers (SPLIT_3_ROOMS)
+        if (level == LevelType.LEVEL_1) {
+            val powerLit = chunkManager.powerState != com.backrooms.vhs.world.Level1PowerState.BLACKOUT
+            for (chunk in loadedChunks) {
+                if (chunk.isPortalPreview && !portalPreviewRenderedThisFrame) continue
+                val officeList = chunk.officePlacements
+                if (officeList.isEmpty()) continue
+                val yOff = if (chunk.isPortalPreview) {
+                    (chunk.floor - activeFloor) * com.backrooms.vhs.world.Level1FloorProfile.FLOOR_STEP_Y
+                } else 0f
+                val cdx = (chunk.worldOriginX + halfChunk) - eyeWorldX
+                val cdz = (chunk.worldOriginZ + halfChunk) - eyeWorldZ
+                if (cdx * cdx + cdz * cdz > maxChunkDistSq) continue
+                for (oi in officeList.indices) {
+                    val op = officeList[oi]
+                    val dx = op.x - eyeWorldX
+                    val dz = op.z - eyeWorldZ
+                    if (dx * dx + dz * dz > containerMaxDistSq) continue
+                    if (!isAabbInFrustum(
+                            op.x - 1.1f, yOff - 0.1f, op.z - 1.1f,
+                            op.x + 1.1f, yOff + 1.5f, op.z + 1.1f
+                        )
+                    ) continue
+                    frameDrawCalls += officeModuleMeshFactory.drawPlacement(
+                        placement = op,
+                        yOffset = yOff,
+                        powerLit = powerLit,
+                        uModel = uModel,
+                        uIsGlitch = uIsGlitch,
+                        uIsEmissive = uIsEmissive,
+                        uUseSolidColor = uUseSolidColor,
+                        uSolidColor = uSolidColor,
+                        uAlpha = uAlpha,
+                        strideBytes = stride
+                    )
+                }
+            }
+        }
+
         GLES30.glDisableVertexAttribArray(3); GLES30.glDisableVertexAttribArray(2)
         GLES30.glDisableVertexAttribArray(1); GLES30.glDisableVertexAttribArray(0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
@@ -4356,6 +4397,7 @@ class BackroomsRenderer(
         itemMeshFactory.uploadToGpu()
         structureMeshFactory.uploadToGpu()
         containerMeshFactory.uploadToGpu()
+        officeModuleMeshFactory.uploadToGpu()
     }
 
     private fun createDoorMeshes() {

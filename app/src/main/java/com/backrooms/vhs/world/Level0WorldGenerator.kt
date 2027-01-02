@@ -393,6 +393,9 @@ class Level0WorldGenerator(
                         k < 0.24 -> {
                             rawProps.add(RawProp(x + w * 0.5f, y + h * 0.5f - 0.25f, "desk", rotY = ((rng() - 0.5) * 0.15).toFloat()))
                             if (h >= 4) rawProps.add(RawProp(x + w * 0.5f - 0.2f, y + h * 0.5f + 0.42f, "chair", rotY = PI.toFloat()))
+                            if (w >= 4 && h >= 4 && rng() < 0.70) {
+                                rawProps.add(RawProp(x + 0.75f, y + 0.75f, if (rng() < 0.5) "cabinet" else "crate"))
+                            }
                         }
                         k < 0.44 -> {
                             rawProps.add(RawProp(x + w * 0.5f, y + 0.85f, "sofa"))
@@ -402,13 +405,29 @@ class Level0WorldGenerator(
                         k < 0.60 -> {
                             rawProps.add(RawProp(x + w * 0.5f - 0.35f, y + 0.7f, "fridge"))
                             rawProps.add(RawProp(x + w * 0.5f + 0.35f, y + 0.7f, "waterCooler"))
+                            if (w >= 4 && h >= 4 && rng() < 0.65) {
+                                rawProps.add(RawProp(x + w - 0.8f, y + h - 0.8f, "crate"))
+                            }
                         }
                         k < 0.74 -> {
                             rawProps.add(RawProp(x + w * 0.5f - 0.3f, y + 0.7f, "cabinet"))
                             if (w >= 4) rawProps.add(RawProp(x + w * 0.5f + 0.4f, y + 0.7f, "cabinet"))
+                            if (w >= 4 && h >= 4 && rng() < 0.65) {
+                                rawProps.add(RawProp(x + 0.85f, y + h - 0.85f, "desk"))
+                            }
                         }
-                        k < 0.86 -> rawProps.add(RawProp(x + w * 0.5f, y + h * 0.5f, "rack", rotY = if (rng() < 0.5) 0f else (PI * 0.5).toFloat()))
-                        else -> rawProps.add(RawProp(x + w * 0.5f, y + 0.65f, if (rng() < 0.55) "locker" else "crate"))
+                        k < 0.86 -> {
+                            rawProps.add(RawProp(x + w * 0.5f, y + h * 0.5f, "rack", rotY = if (rng() < 0.5) 0f else (PI * 0.5).toFloat()))
+                            if (w >= 4 && h >= 4 && rng() < 0.60) {
+                                rawProps.add(RawProp(x + 0.75f, y + 0.75f, "crate"))
+                            }
+                        }
+                        else -> {
+                            rawProps.add(RawProp(x + w * 0.5f, y + 0.65f, if (rng() < 0.55) "locker" else "crate"))
+                            if (w >= 4 && h >= 4 && rng() < 0.65) {
+                                rawProps.add(RawProp(x + w - 0.8f, y + h - 0.8f, "locker"))
+                            }
+                        }
                     }
                 }
             }
@@ -449,11 +468,39 @@ class Level0WorldGenerator(
 
         when (zone) {
             Level0Zone.PILLARS -> {
-                for (y in 2 until C - 1 step 3) {
-                    for (x in 2 until C - 1 step 3) pillarCells.add(x to y)
+                val pVariant = (rng() * 3.0).toInt().coerceIn(0, 2)
+                when (pVariant) {
+                    0 -> {
+                        // Classic 3-cell pillar grid
+                        for (y in 2 until C - 1 step 3) {
+                            for (x in 2 until C - 1 step 3) pillarCells.add(x to y)
+                        }
+                    }
+                    1 -> {
+                        // Dense colonnade with clear central aisle (x = 7..8)
+                        for (y in 2 until C - 1 step 2) {
+                            for (x in 2 until C - 1 step 2) {
+                                if (x !in 7..8) pillarCells.add(x to y)
+                            }
+                        }
+                    }
+                    else -> {
+                        // Wide hall with half-partition walls & perimeter columns
+                        for (y in 2 until C - 1 step 3) {
+                            pillarCells.add(2 to y)
+                            pillarCells.add(13 to y)
+                        }
+                        for (x in 5..10) {
+                            if (x != 7 && x != 8) hWall[5][x] = 1
+                        }
+                        for (x in 5..10) {
+                            if (x != 7 && x != 8) hWall[11][x] = 1
+                        }
+                    }
                 }
                 rawProps.add(RawProp(7.5f, 7.5f, "crate"))
                 rawProps.add(RawProp(5.0f, 10.5f, "rack", rotY = 0.2f))
+                if (rng() < 0.65) rawProps.add(RawProp(10.5f, 5.0f, "locker"))
             }
 
             Level0Zone.EXIT_STAIRS -> {
@@ -535,12 +582,20 @@ class Level0WorldGenerator(
             }
         }
 
-        // Guarantee spawn chunk (0,0) center is always open and walkable
-        if (isSpawnChunk) {
+        // Guarantee spawn chunk (0,0) and EXIT_STAIRS/NOCLIP transition centers are always open and walkable
+        if (isSpawnChunk || zone == Level0Zone.EXIT_STAIRS || zone == Level0Zone.NOCLIP) {
             hWall[8][7] = 0; hWall[8][8] = 0
             vWall[7][8] = 0; vWall[8][8] = 0
             hWall[7][7] = 0; hWall[7][8] = 0
             vWall[7][7] = 0; vWall[8][7] = 0
+            if (zone == Level0Zone.EXIT_STAIRS) {
+                hWall[9][7] = 0; hWall[9][8] = 0
+                vWall[8][9] = 0; vWall[7][9] = 0
+            }
+            if (zone == Level0Zone.NOCLIP) {
+                hWall[8][6] = 0; hWall[7][6] = 0
+                vWall[7][7] = 0; vWall[8][7] = 0
+            }
             diagWalls.removeAll { (it.x1 in 6..9 && it.y1 in 6..9) || (it.x2 in 6..9 && it.y2 in 6..9) }
         }
 
@@ -734,9 +789,14 @@ class Level0WorldGenerator(
             if (hWall[ry][rx] == 1) {
                 val a = Float2(grid.xAt(rx, ry), grid.zAt(rx, ry))
                 val b = Float2(grid.xAt(rx + 1, ry), grid.zAt(rx + 1, ry))
-                val fx = (a.x + b.x) * 0.5f
+                val segLen = hypot(b.x - a.x, b.z - a.z).coerceAtLeast(0.05f)
+                val sideSign = if (rng() < 0.5) 1f else -1f
+                val nx = (-(b.z - a.z) / segLen) * sideSign
+                val nz = ((b.x - a.x) / segLen) * sideSign
+                val wallOffset = Chunk.HALF_WALL + 0.03f
+                val fx = (a.x + b.x) * 0.5f + nx * wallOffset
                 val fy = if (rng() < 0.5) 0.55f else 0f
-                val fz = (a.z + b.z) * 0.5f + 0.14f
+                val fz = (a.z + b.z) * 0.5f + nz * wallOffset
                 val ang = -atan2(b.z - a.z, b.x - a.x)
                 chunk.decoProps.add(
                     DecoProp(
@@ -1280,21 +1340,24 @@ class Level0WorldGenerator(
             val tapePid = "p_0_vhs_${gx0}_${gy0}"
             if (mapManager?.isPropDismantled(LevelType.LEVEL_0, tapePid) != true) {
                 val wp = getWorldVertex(gx0 + 3.0 + rng() * (C - 6.0), gy0 + 3.0 + rng() * (C - 6.0))
-                val tapeIdx = kotlin.math.abs((chunkX * 31 + chunkZ * 17)) % com.backrooms.vhs.game.VhsLore.tapes.size
-                chunk.props.add(
-                    WorldProp(
-                        id = propIdGen.getAndIncrement(),
-                        chunkKey = chunk.key,
-                        aabb = AABB.fromCenter(wp.x, 0f, wp.z, 0.34f, 0.22f, 0.26f),
-                        type = PropType.VHS_TAPE_PICKUP,
-                        label = "Cinta VHS #${tapeIdx + 1}",
-                        isSolid = false,
-                        isDismantlable = false,
-                        pickupItem = com.backrooms.vhs.game.ItemType.VHS_TAPE,
-                        vhsTapeId = tapeIdx,
-                        persistentPropId = tapePid
+                val tapeBox = AABB.fromCenter(wp.x, 0f, wp.z, 0.34f, 0.22f, 0.26f)
+                if (canPlaceGameplayProp(chunk, tapeBox)) {
+                    val tapeIdx = kotlin.math.abs((chunkX * 31 + chunkZ * 17)) % com.backrooms.vhs.game.VhsLore.tapes.size
+                    chunk.props.add(
+                        WorldProp(
+                            id = propIdGen.getAndIncrement(),
+                            chunkKey = chunk.key,
+                            aabb = tapeBox,
+                            type = PropType.VHS_TAPE_PICKUP,
+                            label = "Cinta VHS #${tapeIdx + 1}",
+                            isSolid = false,
+                            isDismantlable = false,
+                            pickupItem = com.backrooms.vhs.game.ItemType.VHS_TAPE,
+                            vhsTapeId = tapeIdx,
+                            persistentPropId = tapePid
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -1303,19 +1366,22 @@ class Level0WorldGenerator(
             val canPid = "p_0_can_${gx0}_${gy0}"
             if (mapManager?.isPropDismantled(LevelType.LEVEL_0, canPid) != true) {
                 val wp = getWorldVertex(gx0 + 2.0 + rng() * (C - 4.0), gy0 + 2.0 + rng() * (C - 4.0))
-                chunk.props.add(
-                    WorldProp(
-                        id = propIdGen.getAndIncrement(),
-                        chunkKey = chunk.key,
-                        aabb = AABB.fromCenter(wp.x, 0f, wp.z, 0.24f, 0.30f, 0.24f),
-                        type = PropType.CAN_PICKUP,
-                        label = "Lata vacía",
-                        isSolid = false,
-                        isDismantlable = false,
-                        pickupItem = com.backrooms.vhs.game.ItemType.EMPTY_CAN,
-                        persistentPropId = canPid
+                val canBox = AABB.fromCenter(wp.x, 0f, wp.z, 0.24f, 0.30f, 0.24f)
+                if (canPlaceGameplayProp(chunk, canBox)) {
+                    chunk.props.add(
+                        WorldProp(
+                            id = propIdGen.getAndIncrement(),
+                            chunkKey = chunk.key,
+                            aabb = canBox,
+                            type = PropType.CAN_PICKUP,
+                            label = "Lata vacía",
+                            isSolid = false,
+                            isDismantlable = false,
+                            pickupItem = com.backrooms.vhs.game.ItemType.EMPTY_CAN,
+                            persistentPropId = canPid
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -1351,21 +1417,38 @@ class Level0WorldGenerator(
         return chunk
     }
 
+    private fun isClearForDebris(chunk: Chunk, wx: Float, wz: Float, pad: Float): Boolean {
+        for (wc in chunk.wallColliders) {
+            if (wx >= wc.minX - pad && wx <= wc.maxX + pad && wz >= wc.minZ - pad && wz <= wc.maxZ + pad) {
+                return false
+            }
+        }
+        for (pr in chunk.props) {
+            if (pr.isSolid && wx >= pr.aabb.minX - pad && wx <= pr.aabb.maxX + pad && wz >= pr.aabb.minZ - pad && wz <= pr.aabb.maxZ + pad) {
+                return false
+            }
+        }
+        return true
+    }
+
     private fun populateDebris(chunk: Chunk, gx0: Int, gy0: Int, zone: Level0Zone, rng: () -> Double) {
         val papers = 10 + (rng() * 14).toInt()
         for (i in 0 until papers) {
             val v = getWorldVertex(gx0 + 0.6 + rng() * (C - 1.2), gy0 + 0.6 + rng() * (C - 1.2))
+            if (!isClearForDebris(chunk, v.x, v.z, 0.25f)) continue
             chunk.debrisItems.add(DebrisItem(DebrisKind.PAPER, v.x, 0.015f, v.z, (rng() * PI).toFloat(), 0f, 0f, (0.34 + rng() * 0.22).toFloat(), 0.015f, (0.42 + rng() * 0.22).toFloat()))
         }
         val bags = if (zone == Level0Zone.ABANDONED) 6 else 2 + (rng() * 4).toInt()
         for (i in 0 until bags) {
             val v = getWorldVertex(gx0 + 1.0 + rng() * (C - 2.0), gy0 + 1.0 + rng() * (C - 2.0))
+            if (!isClearForDebris(chunk, v.x, v.z, 0.40f)) continue
             val sc = (0.75 + rng() * 0.55).toFloat()
             chunk.debrisItems.add(DebrisItem(DebrisKind.TRASH_BAG, v.x, 0.16f * sc, v.z, (rng() * PI).toFloat(), (rng() * 0.28).toFloat(), (rng() * 0.28).toFloat(), 0.52f * sc, 0.36f * sc, 0.46f * sc))
         }
         val boxes = 2 + (rng() * 5).toInt()
         for (i in 0 until boxes) {
             val v = getWorldVertex(gx0 + 1.0 + rng() * (C - 2.0), gy0 + 1.0 + rng() * (C - 2.0))
+            if (!isClearForDebris(chunk, v.x, v.z, 0.40f)) continue
             val flat = rng() < 0.45
             chunk.debrisItems.add(DebrisItem(DebrisKind.CARDBOARD_FLAT, v.x, if (flat) 0.04f else 0.20f, v.z, (rng() * PI).toFloat(), 0f, if (flat) 0.05f else 0f, (0.52 + rng() * 0.26).toFloat(), if (flat) 0.07f else 0.40f, (0.48 + rng() * 0.26).toFloat()))
         }
@@ -1373,25 +1456,28 @@ class Level0WorldGenerator(
             val tiles = 2 + (rng() * 4).toInt()
             for (i in 0 until tiles) {
                 val v = getWorldVertex(gx0 + 1.0 + rng() * (C - 2.0), gy0 + 1.0 + rng() * (C - 2.0))
+                if (!isClearForDebris(chunk, v.x, v.z, 0.45f)) continue
                 chunk.debrisItems.add(DebrisItem(DebrisKind.CEILING_TILE, v.x, 0.03f, v.z, (rng() * PI).toFloat(), ((rng() - 0.5) * 0.16).toFloat(), ((rng() - 0.5) * 0.16).toFloat(), (0.62 + rng() * 0.35).toFloat(), 0.05f, (0.52 + rng() * 0.35).toFloat()))
             }
         }
         val cans = 3 + (rng() * 6).toInt()
         for (i in 0 until cans) {
             val v = getWorldVertex(gx0 + 1.0 + rng() * (C - 2.0), gy0 + 1.0 + rng() * (C - 2.0))
+            if (!isClearForDebris(chunk, v.x, v.z, 0.20f)) continue
             chunk.debrisItems.add(DebrisItem(DebrisKind.CAN, v.x, 0.045f, v.z, (rng() * PI).toFloat(), (PI * 0.5).toFloat(), (rng() * PI).toFloat(), 0.10f, 0.18f, 0.10f))
         }
         val stains = 2 + (rng() * 3).toInt()
         for (i in 0 until stains) {
             val v = getWorldVertex(gx0 + 1.5 + rng() * (C - 3.0), gy0 + 1.5 + rng() * (C - 3.0))
+            if (!isClearForDebris(chunk, v.x, v.z, 0.45f)) continue
             val sc = (1.1 + rng() * 1.4).toFloat()
             chunk.debrisItems.add(DebrisItem(DebrisKind.STAIN, v.x, 0.012f, v.z, (rng() * PI).toFloat(), 0f, 0f, sc, 0.01f, sc))
         }
     }
 
     /**
-     * Approximates any warped or diagonal wall segment using stepped micro-AABBs so existing
-     * AABB collision resolution handles diagonal sliding cleanly with zero physics rewrite.
+     * Emits a single AABB for straight axis-aligned walls and stepped micro-AABBs only when
+     * warped or diagonal, cutting collider count significantly in unwarped zones.
      */
     private fun addWarpedSegmentColliders(
         out: MutableList<AABB>,
@@ -1400,8 +1486,23 @@ class Level0WorldGenerator(
         height: Float,
         halfThick: Float
     ) {
-        val len = hypot(bx - ax, bz - az)
+        val dx = kotlin.math.abs(bx - ax)
+        val dz = kotlin.math.abs(bz - az)
+        val len = hypot(dx, dz)
         if (len < 0.04f) return
+        if (dx < 0.02f || dz < 0.02f) {
+            out.add(
+                AABB(
+                    minOf(ax, bx) - halfThick,
+                    0f,
+                    minOf(az, bz) - halfThick,
+                    maxOf(ax, bx) + halfThick,
+                    height,
+                    maxOf(az, bz) + halfThick
+                )
+            )
+            return
+        }
         val steps = ceil(len / 0.38f).toInt().coerceAtLeast(1)
         val stepLen = len / steps
         val r = (stepLen * 0.48f).coerceAtLeast(halfThick).coerceAtMost(0.24f)

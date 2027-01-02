@@ -161,9 +161,20 @@ internal object Level0MeshBuilder {
         val h = Level0WorldGenerator.WALL_H
         val uvTile = Chunk.CELL_SIZE * 0.55f
 
-        // 1. Unified warped floor (CARPET) & ceiling (CEILING_TILE) — exact CCW winding
+        // 1. Unified warped floor (CARPET) & ceiling (CEILING_TILE, with dark recesses above fallen ceiling tiles)
         val floorBuf = buf(MaterialId.CARPET)
         val ceilBuf = buf(MaterialId.CEILING_TILE)
+        val missingTileBuf = buf(MaterialId.STAIR_PIT)
+        val missingCells = HashSet<Int>(8)
+        for (d in chunk.debrisItems) {
+            if (d.kind == DebrisKind.CEILING_TILE) {
+                val clx = kotlin.math.floor((d.x - chunk.worldOriginX) / Chunk.CELL_SIZE).toInt()
+                val clz = kotlin.math.floor((d.z - chunk.worldOriginZ) / Chunk.CELL_SIZE).toInt()
+                if (clx in 0 until cSize && clz in 0 until cSize) {
+                    missingCells.add((clz shl 4) or clx)
+                }
+            }
+        }
         for (lz in 0 until cSize) {
             for (lx in 0 until cSize) {
                 val ax = grid.xAt(lx, lz); val az = grid.zAt(lx, lz)
@@ -178,11 +189,14 @@ internal object Level0MeshBuilder {
                     ax, 0f, az, 0f, 0f, 0.94f,
                     0f, 1f, 0f
                 )
-                ceilBuf.quad(
-                    ax, h, az, 0f, 0f, 0.88f,
-                    bx, h, bz, uvTile, 0f, 0.88f,
-                    cx, h, cz, uvTile, uvTile, 0.88f,
-                    dx, h, dz, 0f, uvTile, 0.88f,
+                val isMissingTile = ((lz shl 4) or lx) in missingCells
+                val targetCeil = if (isMissingTile) missingTileBuf else ceilBuf
+                val ceilAo = if (isMissingTile) 0.30f else 0.88f
+                targetCeil.quad(
+                    ax, h, az, 0f, 0f, ceilAo,
+                    bx, h, bz, uvTile, 0f, ceilAo,
+                    cx, h, cz, uvTile, uvTile, ceilAo,
+                    dx, h, dz, 0f, uvTile, ceilAo,
                     0f, -1f, 0f
                 )
             }
