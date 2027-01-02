@@ -102,9 +102,10 @@ class Level1WorldGenerator(
         val dist = hypot(cx.toDouble(), cy.toDouble())
         if (dist < minExitDist.coerceAtLeast(1)) return null
 
-        if (floor == 0 || floor == 1) {
-            val rUp = makeRng("$seedStr|STAIR_0_1|$cx|$cy")
-            if (rUp() < 0.16) {
+        val rUp = makeRng("$seedStr|STAIR_0_1|$cx|$cy")
+        val hasStair01 = rUp() < 0.16
+        if (hasStair01) {
+            if (floor == 0 || floor == 1) {
                 val lx = (5.6 + rUp() * 4.8).toFloat()
                 val lz = (5.6 + rUp() * 4.8).toFloat()
                 val baseRot = (floor(rUp() * 4.0).toInt()) * (PI.toFloat() * 0.5f)
@@ -116,7 +117,10 @@ class Level1WorldGenerator(
                     rotY = rot
                 )
             }
+            // Do not place a -1 <-> 0 stair in the exact same (cx, cy) as a 0 <-> +1 stair
+            return null
         }
+
         if (floor == -1 || floor == 0) {
             val rDn = makeRng("$seedStr|STAIR_-1_0|$cx|$cy")
             if (rDn() < 0.16) {
@@ -135,6 +139,155 @@ class Level1WorldGenerator(
         return null
     }
 
+    enum class SplitRoomRole {
+        STORAGE,
+        OFFICE,
+        INFIRMARY
+    }
+
+    data class SplitRoomDef(
+        val x0: Int,
+        val z0: Int,
+        val x1: Int,
+        val z1: Int,
+        val role: SplitRoomRole
+    ) {
+        val widthCells: Int get() = x1 - x0
+        val depthCells: Int get() = z1 - z0
+        val areaCells: Int get() = widthCells * depthCells
+        fun centerWorld(wx0: Float, wz0: Float): Pair<Float, Float> =
+            Pair(wx0 + (x0 + x1) * 0.5f * CS, wz0 + (z0 + z1) * 0.5f * CS)
+        fun containsCell(lx: Int, lz: Int): Boolean = lx in x0 until x1 && lz in z0 until z1
+    }
+
+    data class SplitWallCut(
+        val isHorizontal: Boolean,
+        val fixedCoord: Int,
+        val start: Int,
+        val end: Int,
+        val roomA: Int,
+        val roomB: Int
+    )
+
+    data class Split3RoomsLayout(
+        val topology: Int,
+        val rooms: List<SplitRoomDef>,
+        val wallCuts: List<SplitWallCut>,
+        val traderRoomIndex: Int,
+        val darkRoomIndex: Int
+    )
+
+    /**
+     * Deterministically partitions a 16x16 SPLIT_3_ROOMS chunk into 3 non-overlapping rooms
+     * using 6 distinct topologies (T-Left, T-Right, T-Top, T-Bottom, 3 Vertical Strips, 3 Horizontal Strips)
+     * with widely varied room dimensions (4..11 cells) and shuffled room roles.
+     */
+    fun computeSplit3RoomsLayout(cx: Int, cy: Int, floor: Int): Split3RoomsLayout {
+        val lrng = makeRng("$seedStr|F$floor|SPLIT3_V2|$cx|$cy")
+        val topology = (lrng() * 6.0).toInt().coerceIn(0, 5)
+
+        class RawRect(val x0: Int, val z0: Int, val x1: Int, val z1: Int)
+        val rawRects: List<RawRect>
+        val cuts: List<SplitWallCut>
+
+        when (topology) {
+            0 -> { // T_LEFT: West tall room + East 2 stacked
+                val main = 5 + (lrng() * 7.0).toInt().coerceIn(0, 6)
+                val sub = 5 + (lrng() * 7.0).toInt().coerceIn(0, 6)
+                rawRects = listOf(RawRect(0, 0, main, C), RawRect(main, 0, C, sub), RawRect(main, sub, C, C))
+                cuts = listOf(
+                    SplitWallCut(false, main, 0, sub, 0, 1),
+                    SplitWallCut(false, main, sub, C, 0, 2),
+                    SplitWallCut(true, sub, main, C, 1, 2)
+                )
+            }
+            1 -> { // T_RIGHT: West 2 stacked + East tall room
+                val main = 5 + (lrng() * 7.0).toInt().coerceIn(0, 6)
+                val sub = 5 + (lrng() * 7.0).toInt().coerceIn(0, 6)
+                rawRects = listOf(RawRect(main, 0, C, C), RawRect(0, 0, main, sub), RawRect(0, sub, main, C))
+                cuts = listOf(
+                    SplitWallCut(false, main, 0, sub, 1, 0),
+                    SplitWallCut(false, main, sub, C, 2, 0),
+                    SplitWallCut(true, sub, 0, main, 1, 2)
+                )
+            }
+            2 -> { // T_TOP: North wide room + South 2 side-by-side
+                val main = 5 + (lrng() * 7.0).toInt().coerceIn(0, 6)
+                val sub = 5 + (lrng() * 7.0).toInt().coerceIn(0, 6)
+                rawRects = listOf(RawRect(0, 0, C, main), RawRect(0, main, sub, C), RawRect(sub, main, C, C))
+                cuts = listOf(
+                    SplitWallCut(true, main, 0, sub, 0, 1),
+                    SplitWallCut(true, main, sub, C, 0, 2),
+                    SplitWallCut(false, sub, main, C, 1, 2)
+                )
+            }
+            3 -> { // T_BOTTOM: North 2 side-by-side + South wide room
+                val main = 5 + (lrng() * 7.0).toInt().coerceIn(0, 6)
+                val sub = 5 + (lrng() * 7.0).toInt().coerceIn(0, 6)
+                rawRects = listOf(RawRect(0, main, C, C), RawRect(0, 0, sub, main), RawRect(sub, 0, C, main))
+                cuts = listOf(
+                    SplitWallCut(true, main, 0, sub, 1, 0),
+                    SplitWallCut(true, main, sub, C, 2, 0),
+                    SplitWallCut(false, sub, 0, main, 1, 2)
+                )
+            }
+            4 -> { // STRIPS_V: 3 vertical bands of varying widths
+                val s1 = 4 + (lrng() * 3.0).toInt().coerceIn(0, 2)
+                val s2 = 10 + (lrng() * 3.0).toInt().coerceIn(0, 2)
+                rawRects = listOf(RawRect(0, 0, s1, C), RawRect(s1, 0, s2, C), RawRect(s2, 0, C, C))
+                cuts = listOf(
+                    SplitWallCut(false, s1, 0, C, 0, 1),
+                    SplitWallCut(false, s2, 0, C, 1, 2)
+                )
+            }
+            else -> { // STRIPS_H: 3 horizontal bands of varying depths
+                val s1 = 4 + (lrng() * 3.0).toInt().coerceIn(0, 2)
+                val s2 = 10 + (lrng() * 3.0).toInt().coerceIn(0, 2)
+                rawRects = listOf(RawRect(0, 0, C, s1), RawRect(0, s1, C, s2), RawRect(0, s2, C, C))
+                cuts = listOf(
+                    SplitWallCut(true, s1, 0, C, 0, 1),
+                    SplitWallCut(true, s2, 0, C, 1, 2)
+                )
+            }
+        }
+
+        val areas = rawRects.map { (it.x1 - it.x0) * (it.z1 - it.z0) }
+        val traderRoomIndex = areas.indices.maxByOrNull { areas[it] } ?: 0
+        val hasOutpost = hasTraderOutpost(cx, cy, floor)
+        val darkCandidates = areas.indices.filter { !hasOutpost || it != traderRoomIndex }
+        val darkRoomIndex = darkCandidates.minByOrNull { areas[it] } ?: 2
+
+        val roles = arrayOf(SplitRoomRole.OFFICE, SplitRoomRole.STORAGE, SplitRoomRole.INFIRMARY)
+        if (hasOutpost) {
+            val otherRoles = if (lrng() < 0.5) {
+                arrayOf(SplitRoomRole.OFFICE, SplitRoomRole.INFIRMARY)
+            } else {
+                arrayOf(SplitRoomRole.INFIRMARY, SplitRoomRole.OFFICE)
+            }
+            var oi = 0
+            for (i in 0..2) {
+                roles[i] = if (i == traderRoomIndex) SplitRoomRole.STORAGE else otherRoles[oi++]
+            }
+        } else {
+            val roleRoll = lrng()
+            val pool = when {
+                roleRoll < 0.44 -> mutableListOf(SplitRoomRole.OFFICE, SplitRoomRole.STORAGE, SplitRoomRole.INFIRMARY)
+                roleRoll < 0.76 -> mutableListOf(SplitRoomRole.OFFICE, SplitRoomRole.OFFICE, SplitRoomRole.STORAGE)
+                else -> mutableListOf(SplitRoomRole.OFFICE, SplitRoomRole.OFFICE, SplitRoomRole.INFIRMARY)
+            }
+            for (i in pool.size - 1 downTo 1) {
+                val j = (lrng() * (i + 1)).toInt()
+                val tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp
+            }
+            for (i in 0..2) roles[i] = pool[i]
+        }
+
+        val rooms = rawRects.mapIndexed { idx, r ->
+            SplitRoomDef(r.x0, r.z0, r.x1, r.z1, roles[idx])
+        }
+        return Split3RoomsLayout(topology, rooms, cuts, traderRoomIndex, darkRoomIndex)
+    }
+
     /**
      * Pure deterministic check for whether chunk (cx, cy, floor) hosts a trader_outpost
      * inside its enclosed SPLIT_3_ROOMS chamber. Used both during generation and by DebugTeleportFinder.
@@ -146,10 +299,27 @@ class Level1WorldGenerator(
         return rOutpost() < fp.settlementProb
     }
 
-    fun getTraderOutpostCenter(cx: Int, cy: Int): Pair<Float, Float> {
+    fun getTraderOutpostCenter(cx: Int, cy: Int, floor: Int = 0): Pair<Float, Float> {
         val wx0 = cx * C * CS
         val wz0 = cy * C * CS
-        return Pair(wx0 + 11.5f, wz0 + 20.0f)
+        val layout = computeSplit3RoomsLayout(cx, cy, floor)
+        return layout.rooms[layout.traderRoomIndex].centerWorld(wx0, wz0)
+    }
+
+    fun getSplitRoomCenter(cx: Int, cy: Int, floor: Int, role: SplitRoomRole): Pair<Float, Float>? {
+        val layout = computeSplit3RoomsLayout(cx, cy, floor)
+        val room = layout.rooms.firstOrNull { it.role == role } ?: return null
+        return room.centerWorld(cx * C * CS, cy * C * CS)
+    }
+
+    fun getDarkRoomCenter(cx: Int, cy: Int, floor: Int): Pair<Float, Float> {
+        val wx0 = cx * C * CS
+        val wz0 = cy * C * CS
+        if (getZone(cx, cy, floor) == Level1Zone.SPLIT_3_ROOMS) {
+            val layout = computeSplit3RoomsLayout(cx, cy, floor)
+            return layout.rooms[layout.darkRoomIndex].centerWorld(wx0, wz0)
+        }
+        return Pair(wx0 + 20f, wz0 + 20f)
     }
 
     /**
@@ -250,10 +420,10 @@ class Level1WorldGenerator(
             val isEvenBorder = ((bx + by + floor) and 1) == 0
             if (isEvenBorder) {
                 if (axis == 'H') {
-                    val dH = 11 + (abs(bx * 7 + by * 13 + floor * 3) % 3) // 11..13 (right-side rooms)
+                    val dH = 12 + (abs(bx * 7 + by * 13 + floor * 3) % 2) // 12..13 (aligns with CORRIDORS & right-side rooms)
                     arr[dH] = 2
                 } else {
-                    val dV = 2 + (abs(bx * 11 + by * 5 + floor * 7) % 3) // 2..4 (top-side rooms)
+                    val dV = 2 + (abs(bx * 11 + by * 5 + floor * 7) % 2) // 2..3 (aligns with CORRIDORS & top-side rooms)
                     arr[dV] = 2
                 }
             }
@@ -404,59 +574,12 @@ class Level1WorldGenerator(
             }
         }
 
-        // 2. Organic puddles scaled by floor puddleProb
-        val puddleCount = if (rng() < fp.puddleProb) (if (floor == -1) 5 else 3) else 0
-        for (i in 0 until puddleCount) {
-            val px = wx0 + 4.5f + (rng() * 31.0).toFloat()
-            val pz = wz0 + 4.5f + (rng() * 31.0).toFloat()
-            if (!blocksStair(px, pz, 0.8f)) {
-                val sc = (1.35 + rng() * 1.45).toFloat()
-                chunk.level1Decos.add(
-                    Level1DecoItem(
-                        kind = Level1DecoKind.PUDDLE,
-                        x = px, y = 0.014f, z = pz,
-                        rotY = (rng() * PI * 2.0).toFloat(),
-                        sx = sc, sy = 1f, sz = sc * (0.65f + (rng() * 0.45).toFloat())
-                    )
-                )
-            }
-        }
-
-        // 2b. Grounded abandoned litter / trash (paper scraps, flattened cardboard, cans, oil stains)
-        val litterCount = 8 + (rng() * 6.0).toInt()
-        for (i in 0 until litterCount) {
-            val edgeBias = rng() < 0.58
-            val lx = if (edgeBias) {
-                if (rng() < 0.5) 2.2f + (rng() * 5.8).toFloat() else 32.0f + (rng() * 5.8).toFloat()
-            } else {
-                3.5f + (rng() * 33.0).toFloat()
-            }
-            val lz = if (edgeBias) {
-                3.5f + (rng() * 33.0).toFloat()
-            } else {
-                if (rng() < 0.5) 2.2f + (rng() * 5.8).toFloat() else 32.0f + (rng() * 5.8).toFloat()
-            }
-            val wx = wx0 + lx
-            val wz = wz0 + lz
-            if (!blocksStair(wx, wz, 0.9f)) {
-                val variant = (rng() * 4.0).toInt().toFloat() // 0=paper, 1=cardboard, 2=can, 3=stain
-                val scale = (0.75 + rng() * 0.65).toFloat()
-                chunk.level1Decos.add(
-                    Level1DecoItem(
-                        kind = Level1DecoKind.LITTER,
-                        x = wx, y = 0.018f, z = wz,
-                        rotY = (rng() * PI * 2.0).toFloat(),
-                        sx = scale, sy = variant, sz = scale
-                    )
-                )
-            }
-        }
-
-        // 3. Zone-specific coherent architectural layout & grounded furniture clusters
+        // 2. Zone-specific coherent architectural layout & grounded furniture clusters
         var hasSettlement = false
         when (zone) {
             Level1Zone.PARKING -> {
                 val blk = getParkingBlock(chunkX, chunkZ, floor)
+                val nsLane = blk != null && (makeRng("$seedStr|F$floor|PK_DIR|${blk.id}")() < 0.45)
                 // Structural column grid every 10m supporting ceiling girders
                 for (px in listOf(10f, 20f, 30f)) {
                     for (pz in listOf(10f, 30f)) {
@@ -468,62 +591,86 @@ class Level1WorldGenerator(
                         }
                     }
                 }
-                // Properly proportioned parking bays (2.8m wide x 5.4m deep) on North & South sides of wide driving lane
                 val bayLines = listOf(4.4f, 7.2f, 10.0f, 12.8f, 15.6f, 24.4f, 27.2f, 30.0f, 32.8f, 35.6f)
-                for (bx in bayLines) {
-                    val wx = wx0 + bx
-                    // North row bays (z = 1.6..7.0)
-                    if (!blocksStair(wx, wz0 + 4.3f, 0.6f)) {
-                        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PARK_STRIPE, wx, 0.016f, wz0 + 4.3f, sx = 0.14f, sy = 1f, sz = 5.4f))
-                    }
-                    // South row bays (z = 33.0..38.4)
-                    if (!blocksStair(wx, wz0 + 35.7f, 0.6f)) {
-                        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PARK_STRIPE, wx, 0.016f, wz0 + 35.7f, sx = 0.14f, sy = 1f, sz = 5.4f))
-                    }
-                }
-                // Concrete wheel-stops (topes) centered cleanly inside each parking bay
                 val bayCenters = listOf(5.8f, 8.6f, 11.4f, 14.2f, 25.8f, 28.6f, 31.4f, 34.2f)
-                for (cxBay in bayCenters) {
-                    val wx = wx0 + cxBay
-                    if (!blocksStair(wx, wz0 + 2.5f, 0.6f) && rng() < 0.85) {
-                        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CURB, wx, 0f, wz0 + 2.5f))
+                if (!nsLane) {
+                    // Standard E-W driving lane along z = 20m, North/South parking bays
+                    for (bx in bayLines) {
+                        val wx = wx0 + bx
+                        if (!blocksStair(wx, wz0 + 4.3f, 0.6f)) {
+                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PARK_STRIPE, wx, 0.016f, wz0 + 4.3f, sx = 0.14f, sy = 1f, sz = 5.4f))
+                        }
+                        if (!blocksStair(wx, wz0 + 35.7f, 0.6f)) {
+                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PARK_STRIPE, wx, 0.016f, wz0 + 35.7f, sx = 0.14f, sy = 1f, sz = 5.4f))
+                        }
                     }
-                    if (!blocksStair(wx, wz0 + 37.5f, 0.6f) && rng() < 0.85) {
-                        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CURB, wx, 0f, wz0 + 37.5f))
+                    for (cxBay in bayCenters) {
+                        val wx = wx0 + cxBay
+                        if (!blocksStair(wx, wz0 + 2.5f, 0.6f) && rng() < 0.85) {
+                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CURB, wx, 0f, wz0 + 2.5f))
+                        }
+                        if (!blocksStair(wx, wz0 + 37.5f, 0.6f) && rng() < 0.85) {
+                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CURB, wx, 0f, wz0 + 37.5f))
+                        }
+                    }
+                    for (ax in listOf(6f, 14f, 26f, 34f)) {
+                        val wx = wx0 + ax
+                        if (!blocksStair(wx, wz0 + 20f, 1.4f)) {
+                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.DRIVE_ARROW, wx, 0.018f, wz0 + 20f, rotY = (PI * 0.5).toFloat(), sx = 1.0f, sy = 1f, sz = 1.0f))
+                        }
+                    }
+                } else {
+                    // N-S driving lane along x = 20m, West/East parking bays
+                    for (bz in bayLines) {
+                        val wz = wz0 + bz
+                        if (!blocksStair(wx0 + 4.3f, wz, 0.6f)) {
+                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PARK_STRIPE, wx0 + 4.3f, 0.016f, wz, sx = 5.4f, sy = 1f, sz = 0.14f))
+                        }
+                        if (!blocksStair(wx0 + 35.7f, wz, 0.6f)) {
+                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PARK_STRIPE, wx0 + 35.7f, 0.016f, wz, sx = 5.4f, sy = 1f, sz = 0.14f))
+                        }
+                    }
+                    for (czBay in bayCenters) {
+                        val wz = wz0 + czBay
+                        if (!blocksStair(wx0 + 2.5f, wz, 0.6f) && rng() < 0.85) {
+                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CURB, wx0 + 2.5f, 0f, wz, rotY = (PI * 0.5).toFloat()))
+                        }
+                        if (!blocksStair(wx0 + 37.5f, wz, 0.6f) && rng() < 0.85) {
+                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CURB, wx0 + 37.5f, 0f, wz, rotY = (PI * 0.5).toFloat()))
+                        }
+                    }
+                    for (az in listOf(6f, 14f, 26f, 34f)) {
+                        val wz = wz0 + az
+                        if (!blocksStair(wx0 + 20f, wz, 1.4f)) {
+                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.DRIVE_ARROW, wx0 + 20f, 0.018f, wz, rotY = 0f, sx = 1.0f, sy = 1f, sz = 1.0f))
+                        }
                     }
                 }
-                // Double yellow/white driving lane centerline + directional arrow chevrons along z = 20m
-                for (ax in listOf(6f, 14f, 26f, 34f)) {
-                    val wx = wx0 + ax
-                    if (!blocksStair(wx, wz0 + 20f, 1.4f)) {
-                        chunk.level1Decos.add(
-                            Level1DecoItem(Level1DecoKind.DRIVE_ARROW, wx, 0.018f, wz0 + 20f, rotY = (PI * 0.5).toFloat(), sx = 1.0f, sy = 1f, sz = 1.0f)
-                        )
-                    }
-                }
-                // Safety bollards & occasional cargo clusters tucked beside outer columns
+                // Safety bollards WITH solid physical colliders
                 for ((cx, cz) in listOf(10f to 11.6f, 30f to 28.4f, 20f to 11.6f)) {
                     val wx = wx0 + cx; val wz = wz0 + cz
                     if (!blocksStair(wx, wz, 0.6f)) {
                         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BOLLARD, wx, 0f, wz))
+                        chunk.wallColliders.add(AABB.fromCenter(wx, 0f, wz, 0.30f, 0.90f, 0.30f))
                     }
                 }
                 // Storage cargo pallet + crates tucked inside a side parking bay
                 if (rng() < (if (blk?.wide == true) 0.72 else 0.48)) {
-                    val px = wx0 + 11.4f; val pz = wz0 + 4.4f
+                    val px = wx0 + (if (nsLane) 4.4f else 11.4f)
+                    val pz = wz0 + (if (nsLane) 11.4f else 4.4f)
                     if (!blocksStair(px, pz, 1.2f)) {
                         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PALLET, px, 0f, pz, rotY = 0.06f))
                         addSolidProp(chunk, px, pz, 1.55f, 1.0f, 1.25f, PropType.PALLET, "Tarima de suministros", ItemType.WOOD_PLANK, 2, true, isContainer = true, rotYDeg = 3.4f, mapManager = mapManager)
                     }
                 }
                 if (rng() < 0.55) {
-                    val cx = wx0 + 28.6f; val cz = wz0 + 35.6f
+                    val cx = wx0 + (if (nsLane) 35.6f else 28.6f)
+                    val cz = wz0 + (if (nsLane) 28.6f else 35.6f)
                     if (!blocksStair(cx, cz, 1.0f)) {
                         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, cx, 0f, cz, rotY = -0.18f))
                         addSolidProp(chunk, cx, cz, 0.85f, 0.75f, 0.85f, PropType.BLUE_CRATE, "Caja de suministros", ItemType.CHEM_TUBE, 2, true, isContainer = true, rotYDeg = -10.3f, mapManager = mapManager)
                     }
                 }
-                // Occasional industrial shelving against a parking wall
                 if (rng() < 0.42) {
                     val rx = wx0 + 1.4f; val rz = wz0 + 16.0f
                     if (!blocksStair(rx, rz, 1.4f)) {
@@ -544,20 +691,32 @@ class Level1WorldGenerator(
                         }
                     }
                 }
-                // Organized parallel aisles of open steel shelving racks (looks like a REAL warehouse!)
-                val rackRowsZ = listOf(6.2f, 14.4f, 25.6f, 33.8f)
-                val rackColsX = listOf(8.0f, 11.4f, 18.6f, 22.0f, 28.6f, 32.0f)
-                for (rz in rackRowsZ) {
-                    val wz = wz0 + rz
-                    for (rx in rackColsX) {
+                val verticalRacks = rng() < 0.50
+                val rackMajor = listOf(6.2f, 14.4f, 25.6f, 33.8f)
+                val rackMinor = listOf(8.0f, 11.4f, 18.6f, 22.0f, 28.6f, 32.0f)
+                if (!verticalRacks) {
+                    for (rz in rackMajor) {
+                        val wz = wz0 + rz
+                        for (rx in rackMinor) {
+                            val wx = wx0 + rx
+                            if (rng() < 0.80 && !blocksStairBox(wx, wz, 1.4f, 0.8f)) {
+                                chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.RACK, wx, 0f, wz, rotY = 0f))
+                                addSolidProp(chunk, wx, wz, 2.2f, 2.2f, 0.78f, PropType.RACK, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true, mapManager = mapManager)
+                            }
+                        }
+                    }
+                } else {
+                    for (rx in rackMajor) {
                         val wx = wx0 + rx
-                        if (rng() < 0.80 && !blocksStairBox(wx, wz, 1.4f, 0.8f)) {
-                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.RACK, wx, 0f, wz, rotY = 0f))
-                            addSolidProp(chunk, wx, wz, 2.2f, 2.2f, 0.78f, PropType.RACK, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true, mapManager = mapManager)
+                        for (rz in rackMinor) {
+                            val wz = wz0 + rz
+                            if (rng() < 0.80 && !blocksStairBox(wx, wz, 0.8f, 1.4f)) {
+                                chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.RACK, wx, 0f, wz, rotY = (PI * 0.5).toFloat()))
+                                addSolidProp(chunk, wx, wz, 0.78f, 2.2f, 2.2f, PropType.RACK, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true, alongX = false, rotYDeg = 90f, mapManager = mapManager)
+                            }
                         }
                     }
                 }
-                // Staged cargo pallets at aisle end-caps & central loading lane
                 val palletSpots = listOf(
                     4.4f to 20.0f, 15.2f to 19.6f, 25.2f to 20.4f, 35.6f to 19.8f,
                     14.8f to 10.4f, 25.4f to 29.6f
@@ -573,33 +732,54 @@ class Level1WorldGenerator(
             }
 
             Level1Zone.CORRIDORS -> {
-                // Realistic 4-5m wide concrete service corridor network (never giant empty 20m squares!)
-                // Main cross-corridors at z=15..25 and x=15..25, plus framed service bays around corners
-                for (x in 0 until C) {
-                    if (x !in 2..3 && x !in 7..8 && x !in 12..13) {
-                        hWall[4][x] = 1
-                        hWall[12][x] = 1
+                // 4 procedural corridor topologies preserving border openings (2..4, 7..8, 11..13)
+                val cVariant = (rng() * 4.0).toInt().coerceIn(0, 3)
+                when (cVariant) {
+                    0 -> {
+                        // Classic cross-corridors + framed corner bays
+                        for (x in 0 until C) {
+                            if (x !in 2..3 && x !in 7..8 && x !in 12..13) { hWall[4][x] = 1; hWall[12][x] = 1 }
+                            if (x !in 3..4 && x !in 11..12) { hWall[6][x] = 1; hWall[10][x] = 1 }
+                        }
+                        for (y in 0 until C) {
+                            if (y !in 2..3 && y !in 7..8 && y !in 12..13) { vWall[y][4] = 1; vWall[y][12] = 1 }
+                            if (y !in 3..4 && y !in 11..12) { vWall[y][6] = 1; vWall[y][10] = 1 }
+                        }
+                        hWall[6][7] = 2; hWall[10][8] = 2; vWall[7][6] = 2; vWall[8][10] = 2
                     }
-                    if (x !in 3..4 && x !in 11..12) {
-                        hWall[6][x] = 1
-                        hWall[10][x] = 1
+                    1 -> {
+                        // H-shaped dual spines with central alcove rooms
+                        for (x in 0 until C) {
+                            if (x !in 2..3 && x !in 7..8 && x !in 12..13) { hWall[5][x] = 1; hWall[11][x] = 1 }
+                        }
+                        for (y in 0 until C) {
+                            if (y !in 2..3 && y !in 7..8 && y !in 12..13) { vWall[y][4] = 1; vWall[y][12] = 1 }
+                            if (y in 5..10 && y != 8) { vWall[y][8] = 1 }
+                        }
+                        hWall[5][8] = 2; hWall[11][7] = 2; vWall[8][8] = 2
+                    }
+                    2 -> {
+                        // Zig-zag maintenance corridor with staggered service alcoves
+                        for (x in 0 until C) {
+                            if (x !in 2..3 && x !in 12..13) { hWall[4][x] = 1; hWall[12][x] = 1 }
+                            if (x in 4..11 && x !in 7..8) { hWall[8][x] = 1 }
+                        }
+                        for (y in 0 until C) {
+                            if (y !in 2..3 && y !in 7..8 && y !in 12..13) { vWall[y][4] = 1; vWall[y][12] = 1 }
+                        }
+                        hWall[8][7] = 2; vWall[3][4] = 2; vWall[12][12] = 2
+                    }
+                    else -> {
+                        // Perimeter ring corridor around central storage hub
+                        for (x in 5..10) {
+                            if (x != 7 && x != 8) { hWall[5][x] = 1; hWall[11][x] = 1 }
+                        }
+                        for (y in 5..10) {
+                            if (y != 7 && y != 8) { vWall[y][5] = 1; vWall[y][11] = 1 }
+                        }
+                        hWall[5][7] = 2; hWall[11][8] = 2; vWall[7][5] = 2; vWall[8][11] = 2
                     }
                 }
-                for (y in 0 until C) {
-                    if (y !in 2..3 && y !in 7..8 && y !in 12..13) {
-                        vWall[y][4] = 1
-                        vWall[y][12] = 1
-                    }
-                    if (y !in 3..4 && y !in 11..12) {
-                        vWall[y][6] = 1
-                        vWall[y][10] = 1
-                    }
-                }
-                // Doorway frames on key corridor intersections for architectural rhythm
-                hWall[6][7] = 2
-                hWall[10][8] = 2
-                vWall[7][6] = 2
-                vWall[8][10] = 2
 
                 // Corner cargo/utility clusters tucked flush against corridor walls
                 val clusterSpots = listOf(
@@ -626,82 +806,245 @@ class Level1WorldGenerator(
             }
 
             Level1Zone.SPLIT_3_ROOMS -> {
-                // Subdivide into 3 fully enclosed rooms with varied sizes, all 4 exterior walls sealed,
-                // and STRICTLY 2 doors per individual room (guaranteed connected graph).
-                val mainSplit = 9 + (rng() * 2.0).toInt() // 9 or 10 (keeps dH=11..13 in right rooms)
-                val subSplit = 6 + (rng() * 4.0).toInt()  // 6..9 (keeps dV=2..4 in top rooms, y=12 in bottom)
-                val isEvenChunk = ((chunkX + chunkZ + floor) and 1) == 0
+                val layout = computeSplit3RoomsLayout(chunkX, chunkZ, floor)
+                val rooms = layout.rooms
 
-                for (y in 0 until C) vWall[y][mainSplit] = 1
-                for (x in mainSplit until C) hWall[subSplit][x] = 1
-
-                if (isEvenChunk) {
-                    // Exterior doors: West (R1) and North (R2).
-                    // Internal doors: R1<->R3 and R2<->R3 -> every room has exactly 2 doors!
-                    vWall[12][mainSplit] = 2
-                    hWall[subSplit][(mainSplit + 2).coerceAtMost(C - 1)] = 2
-                } else {
-                    // Exterior doors: East (R2) and South (R3).
-                    // Internal doors: R1<->R2 and R1<->R3 -> every room has exactly 2 doors!
-                    vWall[3][mainSplit] = 2
-                    vWall[12][mainSplit] = 2
-                }
-
-                val splitX = wx0 + mainSplit * CS
-                val splitZ = wz0 + subSplit * CS
-
-                // Room 1 (Left large room): Industrial Storage Bay (row of 3 racks flush along wall + pallet)
-                for (rz in listOf(7.0f, 14.0f, 26.0f)) {
-                    val rx = wx0 + 2.2f
-                    val wz = wz0 + rz
-                    if (!blocksStair(rx, wz, 1.3f)) {
-                        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.RACK, rx, 0f, wz, rotY = (PI * 0.5).toFloat()))
-                        addSolidProp(chunk, rx, wz, 0.78f, 2.2f, 2.2f, PropType.RACK, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true, roomTag = "storage", alongX = false, rotYDeg = 90f, mapManager = mapManager)
+                // 1. Place all interior partition walls from the dynamic topology
+                for (cut in layout.wallCuts) {
+                    for (k in cut.start until cut.end) {
+                        if (cut.isHorizontal) hWall[cut.fixedCoord][k] = 1
+                        else vWall[k][cut.fixedCoord] = 1
                     }
                 }
-                val palX = splitX - 3.6f; val palZ = wz0 + 18.0f
-                if (!blocksStair(palX, palZ, 1.3f)) {
-                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PALLET, palX, 0f, palZ, rotY = 0.08f))
-                    addSolidProp(chunk, palX, palZ, 1.55f, 1.0f, 1.25f, PropType.PALLET, "Tarima de almacén", ItemType.WOOD_PLANK, 2, true, isContainer = true, roomTag = "storage", rotYDeg = 4.6f, mapManager = mapManager)
+
+                // 2. Count exterior doors per room & collect all border door world points
+                val extDoors = IntArray(rooms.size)
+                val allDoors = ArrayList<Pair<Float, Float>>(8)
+                fun findRoomAt(lx: Int, lz: Int): Int =
+                    rooms.indexOfFirst { it.containsCell(lx, lz) }.coerceAtLeast(0)
+
+                for (i in 0 until C) {
+                    if (hWall[0][i] == 2) {
+                        extDoors[findRoomAt(i, 0)]++
+                        allDoors.add(wx0 + (i + 0.5f) * CS to wz0 + 0.35f)
+                    }
+                    if (hWall[C][i] == 2) {
+                        extDoors[findRoomAt(i, C - 1)]++
+                        allDoors.add(wx0 + (i + 0.5f) * CS to wz0 + chunkSpan - 0.35f)
+                    }
+                    if (vWall[i][0] == 2) {
+                        extDoors[findRoomAt(0, i)]++
+                        allDoors.add(wx0 + 0.35f to wz0 + (i + 0.5f) * CS)
+                    }
+                    if (vWall[i][C] == 2) {
+                        extDoors[findRoomAt(C - 1, i)]++
+                        allDoors.add(wx0 + chunkSpan - 0.35f to wz0 + (i + 0.5f) * CS)
+                    }
                 }
 
-                // Room 2 (Top-right): Security / Office Room (desk flush against wall + tucked chair + supply crate)
-                val deskX = splitX + 4.8f; val deskZ = wz0 + 1.8f
-                if (!blocksStair(deskX, deskZ, 1.2f)) {
-                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.DESK, deskX, 0f, deskZ, rotY = 0f))
-                    addSolidProp(chunk, deskX, deskZ, 1.45f, 1.05f, 0.75f, PropType.OFFICE_DESK, "Escritorio de oficina", ItemType.OLD_CELL, 2, true, isContainer = true, roomTag = "office", mapManager = mapManager)
-                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CHAIR, deskX + 0.08f, 0f, deskZ + 0.85f, rotY = PI.toFloat()))
-                    addSolidProp(chunk, deskX + 0.08f, deskZ + 0.85f, 0.54f, 0.92f, 0.54f, PropType.CHAIR_SEAT, "Silla de oficina", null, 0, false, seatPosture = FurniturePosture.SITTING, roomTag = "office")
-                }
-                val crateX = splitX + 1.8f; val crateZ = wz0 + 5.4f
-                if (!blocksStair(crateX, crateZ, 0.9f)) {
-                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, crateX, 0f, crateZ))
-                    addSolidProp(chunk, crateX, crateZ, 0.85f, 0.75f, 0.85f, PropType.BLUE_CRATE, "Archivo de oficina", ItemType.PAPER_SHEET, 2, true, isContainer = true, roomTag = "office", mapManager = mapManager)
+                // 3. Choose 2 interior wall cuts forming a guaranteed connected spanning tree with balanced degrees
+                val cutsToOpen: List<SplitWallCut> = if (layout.wallCuts.size <= 2) {
+                    layout.wallCuts
+                } else {
+                    var bestSkip = 0
+                    var bestScore = Int.MAX_VALUE
+                    for (skip in layout.wallCuts.indices) {
+                        val deg = extDoors.copyOf()
+                        for (ci in layout.wallCuts.indices) {
+                            if (ci == skip) continue
+                            val c = layout.wallCuts[ci]
+                            deg[c.roomA]++
+                            deg[c.roomB]++
+                        }
+                        val minD = deg.minOrNull() ?: 0
+                        val maxD = deg.maxOrNull() ?: 0
+                        // Heavily prefer no room having degree < 2, then minimize degree spread
+                        val score = (if (minD < 2) 100 else 0) + (maxD - minD) * 10
+                        if (score < bestScore) {
+                            bestScore = score
+                            bestSkip = skip
+                        }
+                    }
+                    layout.wallCuts.filterIndexed { idx, _ -> idx != bestSkip }
                 }
 
-                // Room 3 (Bottom-right): Infirmary / Medical Closet (gurney + medical supply locker/crate)
-                val infX = splitX + 3.4f; val infZ1 = splitZ + 3.6f; val infZ2 = splitZ + 7.4f
-                if (!blocksStair(infX, infZ1, 1.3f)) {
-                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.GURNEY, infX, 0f, infZ1, rotY = 0f))
-                    addSolidProp(chunk, infX, infZ1, 1.75f, 0.85f, 0.78f, PropType.COT_BED, "Camilla de enfermería", ItemType.RAG_CLEAN, 2, true, seatPosture = FurniturePosture.LYING, roomTag = "infirmary")
-                }
-                if (!blocksStair(splitX + 1.8f, infZ2, 1.0f)) {
-                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, splitX + 1.8f, 0f, infZ2, rotY = 0.12f))
-                    addSolidProp(chunk, splitX + 1.8f, infZ2, 0.85f, 0.75f, 0.85f, PropType.BLUE_CRATE, "Botiquín de enfermería", ItemType.CHEM_TUBE, 2, true, isContainer = true, roomTag = "infirmary", rotYDeg = 6.9f, mapManager = mapManager)
+                // Place each interior door at a deterministic varied non-corner cell along its shared wall
+                for (cut in cutsToOpen) {
+                    val cStart = if (cut.end - cut.start >= 4) cut.start + 1 else cut.start
+                    val cEnd = if (cut.end - cut.start >= 4) cut.end - 1 else cut.end
+                    val candidates = (cStart until cEnd).toList()
+                    val clearCandidates = candidates.filter { k ->
+                        val wx = if (cut.isHorizontal) wx0 + (k + 0.5f) * CS else wx0 + cut.fixedCoord * CS
+                        val wz = if (cut.isHorizontal) wz0 + cut.fixedCoord * CS else wz0 + (k + 0.5f) * CS
+                        !blocksStair(wx, wz, 0.8f)
+                    }
+                    val pickList = if (clearCandidates.isNotEmpty()) clearCandidates else candidates
+                    val doorCell = pickList[(rng() * pickList.size).toInt().coerceIn(0, pickList.lastIndex)]
+                    if (cut.isHorizontal) {
+                        hWall[cut.fixedCoord][doorCell] = 2
+                        allDoors.add(wx0 + (doorCell + 0.5f) * CS to wz0 + cut.fixedCoord * CS)
+                    } else {
+                        vWall[doorCell][cut.fixedCoord] = 2
+                        allDoors.add(wx0 + cut.fixedCoord * CS to wz0 + (doorCell + 0.5f) * CS)
+                    }
                 }
 
-                // Occasional DARK sub-room in SPLIT_3_ROOMS (Room 3 dark corner for Smiler tension)
+                // 4. Trader outpost check in the largest room
+                val traderRoom = rooms[layout.traderRoomIndex]
+                val (outpostX, outpostZ) = traderRoom.centerWorld(wx0, wz0)
+                val outpostHere = hasTraderOutpost(chunkX, chunkZ, floor) && !blocksStair(outpostX, outpostZ, 3.8f)
+
+                // 5. Populate each of the 3 dynamically sized rooms according to its assigned role
+                var prevOfficeArch: OfficeLayoutGenerator.Archetype? = null
+                rooms.forEachIndexed { rIdx, room ->
+                    val rx0 = wx0 + room.x0 * CS
+                    val rz0 = wz0 + room.z0 * CS
+                    val rx1 = wx0 + room.x1 * CS
+                    val rz1 = wz0 + room.z1 * CS
+                    val rDoors = allDoors.filter { (dx, dz) ->
+                        dx >= rx0 - 0.8f && dx <= rx1 + 0.8f && dz >= rz0 - 0.8f && dz <= rz1 + 0.8f
+                    }
+                    val isTraderRoom = outpostHere && rIdx == layout.traderRoomIndex
+                    val roomRng = makeRng("$seedStr|F$floor|RM|$chunkX|$chunkZ|$rIdx|${room.role.name}")
+
+                    fun isFreeInRoom(wx: Float, wz: Float, pad: Float): Boolean {
+                        if (wx < rx0 + pad || wx > rx1 - pad || wz < rz0 + pad || wz > rz1 - pad) return false
+                        if (blocksStair(wx, wz, pad)) return false
+                        if (isTraderRoom && hypot(wx - outpostX, wz - outpostZ) < 4.4f + pad) return false
+                        for ((dx, dz) in rDoors) {
+                            if (hypot(wx - dx, wz - dz) < 1.85f + pad) return false
+                        }
+                        return true
+                    }
+
+                    when (room.role) {
+                        SplitRoomRole.OFFICE -> {
+                            val chosen = OfficeLayoutGenerator.populateRoom(
+                                chunk = chunk,
+                                minX = rx0 + 0.40f,
+                                minZ = rz0 + 0.40f,
+                                maxX = rx1 - 0.40f,
+                                maxZ = rz1 - 0.40f,
+                                doorWorldPoints = rDoors,
+                                stairBounds = stairClearance,
+                                rng = roomRng,
+                                propIdGen = propIdGen,
+                                roomTag = if (room.areaCells >= 110) "office_bullpen" else "office",
+                                mapManager = mapManager,
+                                excludeArchetype = prevOfficeArch
+                            )
+                            if (chosen != null) prevOfficeArch = chosen
+                        }
+
+                        SplitRoomRole.STORAGE -> {
+                            val rW = rx1 - rx0
+                            val rD = rz1 - rz0
+                            val racksAlongZ = rD >= rW
+                            if (racksAlongZ) {
+                                // Line racks along West and/or East walls
+                                val wallXs = if (rW >= 12f) listOf(rx0 + 1.4f, rx1 - 1.4f) else listOf(rx0 + 1.4f)
+                                for (wx in wallXs) {
+                                    var wz = rz0 + 3.0f
+                                    while (wz <= rz1 - 3.0f) {
+                                        if (roomRng() < 0.78 && isFreeInRoom(wx, wz, 1.15f)) {
+                                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.RACK, wx, 0f, wz, rotY = (PI * 0.5).toFloat()))
+                                            addSolidProp(chunk, wx, wz, 0.78f, 2.2f, 2.2f, PropType.RACK, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true, roomTag = "storage", alongX = false, rotYDeg = 90f, mapManager = mapManager)
+                                        }
+                                        wz += 4.2f
+                                    }
+                                }
+                            } else {
+                                // Line racks along North and/or South walls
+                                val wallZs = if (rD >= 12f) listOf(rz0 + 1.4f, rz1 - 1.4f) else listOf(rz0 + 1.4f)
+                                for (wz in wallZs) {
+                                    var wx = rx0 + 3.0f
+                                    while (wx <= rx1 - 3.0f) {
+                                        if (roomRng() < 0.78 && isFreeInRoom(wx, wz, 1.15f)) {
+                                            chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.RACK, wx, 0f, wz, rotY = 0f))
+                                            addSolidProp(chunk, wx, wz, 2.2f, 2.2f, 0.78f, PropType.RACK, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true, roomTag = "storage", alongX = true, rotYDeg = 0f, mapManager = mapManager)
+                                        }
+                                        wx += 4.2f
+                                    }
+                                }
+                            }
+                            // Interior pallets & blue supply crates scaled to room area
+                            val cargoCount = (room.areaCells / 36).coerceIn(1, 4)
+                            for (cIdx in 0 until cargoCount) {
+                                val px = rx0 + 3.2f + roomRng().toFloat() * (rW - 6.4f).coerceAtLeast(0.5f)
+                                val pz = rz0 + 3.2f + roomRng().toFloat() * (rD - 6.4f).coerceAtLeast(0.5f)
+                                if (isFreeInRoom(px, pz, 1.15f)) {
+                                    val ry = ((roomRng() - 0.5) * 0.35).toFloat()
+                                    if (cIdx % 2 == 0) {
+                                        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PALLET, px, 0f, pz, rotY = ry))
+                                        addSolidProp(chunk, px, pz, 1.55f, 1.0f, 1.25f, PropType.PALLET, "Tarima de almacén", ItemType.WOOD_PLANK, 2, true, isContainer = true, roomTag = "storage", rotYDeg = Math.toDegrees(ry.toDouble()).toFloat(), mapManager = mapManager)
+                                    } else {
+                                        chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, px, 0f, pz, rotY = ry))
+                                        addSolidProp(chunk, px, pz, 0.85f, 0.75f, 0.85f, PropType.BLUE_CRATE, "Caja de suministros", ItemType.DUCT_TAPE, 2, true, isContainer = true, roomTag = "storage", rotYDeg = Math.toDegrees(ry.toDouble()).toFloat(), mapManager = mapManager)
+                                    }
+                                }
+                            }
+                        }
+
+                        SplitRoomRole.INFIRMARY -> {
+                            val rW = rx1 - rx0
+                            val rD = rz1 - rz0
+                            val gurneyCount = (room.areaCells / 42).coerceIn(1, 3)
+                            val alongX = rW >= rD
+                            for (g in 0 until gurneyCount) {
+                                val frac = (g + 1f) / (gurneyCount + 1f)
+                                val gx = if (alongX) rx0 + rW * frac else rx0 + 2.4f
+                                val gz = if (alongX) rz0 + 2.4f else rz0 + rD * frac
+                                if (isFreeInRoom(gx, gz, 1.1f)) {
+                                    val rotR = if (alongX) 0f else (PI * 0.5).toFloat()
+                                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.GURNEY, gx, 0f, gz, rotY = rotR))
+                                    addSolidProp(
+                                        chunk, gx, gz,
+                                        if (alongX) 1.75f else 0.78f, 0.85f, if (alongX) 0.78f else 1.75f,
+                                        PropType.COT_BED, "Camilla de enfermería", ItemType.RAG_CLEAN, 2, true,
+                                        seatPosture = FurniturePosture.LYING, roomTag = "infirmary",
+                                        alongX = alongX, rotYDeg = if (alongX) 0f else 90f
+                                    )
+                                }
+                            }
+                            // Medical supply crates
+                            val crateCount = if (room.areaCells >= 70) 2 else 1
+                            for (c in 0 until crateCount) {
+                                val cx = rx1 - 2.2f - c * 2.4f
+                                val cz = rz1 - 2.2f
+                                if (isFreeInRoom(cx, cz, 0.9f)) {
+                                    val ry = ((roomRng() - 0.5) * 0.25).toFloat()
+                                    chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, cx, 0f, cz, rotY = ry))
+                                    addSolidProp(chunk, cx, cz, 0.85f, 0.75f, 0.85f, PropType.BLUE_CRATE, "Botiquín de enfermería", ItemType.CHEM_TUBE, 2, true, isContainer = true, roomTag = "infirmary", rotYDeg = Math.toDegrees(ry.toDouble()).toFloat(), mapManager = mapManager)
+                                }
+                            }
+                            // Doctor's reception desk & chair in medium/large infirmaries
+                            if (rW >= 10f && rD >= 10f) {
+                                val dx = rx0 + 2.4f
+                                val dz = rz1 - 2.4f
+                                if (isFreeInRoom(dx, dz, 1.15f)) {
+                                    chunk.officePlacements.add(OfficePlacement(OfficeModuleType.OFFICE_DESK_STRAIGHT, dx, dz, 180f, false, OfficeDeskPropKind.PAPERS))
+                                    addSolidProp(chunk, dx, dz, 1.40f, 0.75f, 0.70f, PropType.OFFICE_DESK, "Escritorio médico", ItemType.BANDAGE, 1, false, isContainer = true, roomTag = "infirmary", mapManager = mapManager)
+                                    chunk.officePlacements.add(OfficePlacement(OfficeModuleType.CHAIR_SEAT, dx, dz - 0.78f, 10f))
+                                    addSolidProp(chunk, dx, dz - 0.78f, 0.50f, 0.90f, 0.50f, PropType.CHAIR_SEAT, "Silla médica", null, 0, false, seatPosture = FurniturePosture.SITTING, roomTag = "infirmary")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 6. Occasional DARK sub-room in SPLIT_3_ROOMS (smallest non-outpost room)
                 if (hasDarkRoomInChunk(chunkX, chunkZ, floor)) {
-                    for (lx in mainSplit until C) {
-                        for (lz in subSplit until C) {
+                    val darkRoom = rooms[layout.darkRoomIndex]
+                    for (lx in darkRoom.x0 until darkRoom.x1) {
+                        for (lz in darkRoom.z0 until darkRoom.z1) {
                             cells[lx][lz].isDarkZone = true
                         }
                     }
                 }
 
-                // Deterministic Trader Outpost inside Room 1 (enclosed chamber)
-                if (hasTraderOutpost(chunkX, chunkZ, floor) && !blocksStair(wx0 + 11.5f, wz0 + 20.0f, 3.8f)) {
-                    hasSettlement = placeSettlement(chunk, cells, wx0 + 11.5f, wz0 + 20.0f, floor)
+                // 7. Deterministic Trader Outpost inside the largest room
+                if (outpostHere) {
+                    hasSettlement = placeSettlement(chunk, cells, outpostX, outpostZ, floor)
                 }
             }
         }
@@ -897,6 +1240,68 @@ class Level1WorldGenerator(
         }
         for (y in 0 until C) {
             for (x in 0..C) emitWall(x, y, x, y + 1, vWall[y][x], isHorizontal = false)
+        }
+
+        // 8. Place organic puddles and litter AFTER walls & furniture so they never clip into geometry
+        fun isBlockedByWallOrProp(wx: Float, wz: Float, pad: Float): Boolean {
+            if (blocksStair(wx, wz, pad)) return true
+            for (wc in chunk.wallColliders) {
+                if (wx >= wc.minX - pad && wx <= wc.maxX + pad && wz >= wc.minZ - pad && wz <= wc.maxZ + pad) {
+                    return true
+                }
+            }
+            for (pr in chunk.props) {
+                if (pr.isSolid && wx >= pr.aabb.minX - pad && wx <= pr.aabb.maxX + pad && wz >= pr.aabb.minZ - pad && wz <= pr.aabb.maxZ + pad) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        val puddleCount = if (rng() < fp.puddleProb) (if (floor == -1) 5 else 3) else 0
+        for (i in 0 until puddleCount) {
+            val px = wx0 + 4.5f + (rng() * 31.0).toFloat()
+            val pz = wz0 + 4.5f + (rng() * 31.0).toFloat()
+            if (!isBlockedByWallOrProp(px, pz, 0.9f)) {
+                val sc = (1.35 + rng() * 1.45).toFloat()
+                chunk.level1Decos.add(
+                    Level1DecoItem(
+                        kind = Level1DecoKind.PUDDLE,
+                        x = px, y = 0.014f, z = pz,
+                        rotY = (rng() * PI * 2.0).toFloat(),
+                        sx = sc, sy = 1f, sz = sc * (0.65f + (rng() * 0.45).toFloat())
+                    )
+                )
+            }
+        }
+
+        val litterCount = 8 + (rng() * 6.0).toInt()
+        for (i in 0 until litterCount) {
+            val edgeBias = rng() < 0.58
+            val lx = if (edgeBias) {
+                if (rng() < 0.5) 2.2f + (rng() * 5.8).toFloat() else 32.0f + (rng() * 5.8).toFloat()
+            } else {
+                3.5f + (rng() * 33.0).toFloat()
+            }
+            val lz = if (edgeBias) {
+                3.5f + (rng() * 33.0).toFloat()
+            } else {
+                if (rng() < 0.5) 2.2f + (rng() * 5.8).toFloat() else 32.0f + (rng() * 5.8).toFloat()
+            }
+            val wx = wx0 + lx
+            val wz = wz0 + lz
+            if (!isBlockedByWallOrProp(wx, wz, 0.45f)) {
+                val variant = (rng() * 4.0).toInt().toFloat()
+                val scale = (0.75 + rng() * 0.65).toFloat()
+                chunk.level1Decos.add(
+                    Level1DecoItem(
+                        kind = Level1DecoKind.LITTER,
+                        x = wx, y = 0.018f, z = wz,
+                        rotY = (rng() * PI * 2.0).toFloat(),
+                        sx = scale, sy = variant, sz = scale
+                    )
+                )
+            }
         }
 
         chunk.rebuildColliders()

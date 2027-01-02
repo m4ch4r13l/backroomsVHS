@@ -161,9 +161,20 @@ internal object Level0MeshBuilder {
         val h = Level0WorldGenerator.WALL_H
         val uvTile = Chunk.CELL_SIZE * 0.55f
 
-        // 1. Unified warped floor (CARPET) & ceiling (CEILING_TILE) — exact CCW winding
+        // 1. Unified warped floor (CARPET) & ceiling (CEILING_TILE, with dark recesses above fallen ceiling tiles)
         val floorBuf = buf(MaterialId.CARPET)
         val ceilBuf = buf(MaterialId.CEILING_TILE)
+        val missingTileBuf = buf(MaterialId.STAIR_PIT)
+        val missingCells = HashSet<Int>(8)
+        for (d in chunk.debrisItems) {
+            if (d.kind == DebrisKind.CEILING_TILE) {
+                val clx = kotlin.math.floor((d.x - chunk.worldOriginX) / Chunk.CELL_SIZE).toInt()
+                val clz = kotlin.math.floor((d.z - chunk.worldOriginZ) / Chunk.CELL_SIZE).toInt()
+                if (clx in 0 until cSize && clz in 0 until cSize) {
+                    missingCells.add((clz shl 4) or clx)
+                }
+            }
+        }
         for (lz in 0 until cSize) {
             for (lx in 0 until cSize) {
                 val ax = grid.xAt(lx, lz); val az = grid.zAt(lx, lz)
@@ -178,11 +189,14 @@ internal object Level0MeshBuilder {
                     ax, 0f, az, 0f, 0f, 0.94f,
                     0f, 1f, 0f
                 )
-                ceilBuf.quad(
-                    ax, h, az, 0f, 0f, 0.88f,
-                    bx, h, bz, uvTile, 0f, 0.88f,
-                    cx, h, cz, uvTile, uvTile, 0.88f,
-                    dx, h, dz, 0f, uvTile, 0.88f,
+                val isMissingTile = ((lz shl 4) or lx) in missingCells
+                val targetCeil = if (isMissingTile) missingTileBuf else ceilBuf
+                val ceilAo = if (isMissingTile) 0.30f else 0.88f
+                targetCeil.quad(
+                    ax, h, az, 0f, 0f, ceilAo,
+                    bx, h, bz, uvTile, 0f, ceilAo,
+                    cx, h, cz, uvTile, uvTile, ceilAo,
+                    dx, h, dz, 0f, uvTile, ceilAo,
                     0f, -1f, 0f
                 )
             }
@@ -284,27 +298,10 @@ internal object Level0MeshBuilder {
         val tr = Transform(p.x, p.y, p.z, rotY = p.rotY, tiltX = p.tiltX, tiltZ = p.tiltZ)
 
         when (p.kind) {
-            DecoPropKind.SOFA -> {
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.22f, 0f, 1.62f, 0.26f, 0.78f, 1.0f, 0.88f)
-                for (lx in floatArrayOf(-0.72f, 0.72f)) for (lz in floatArrayOf(-0.30f, 0.30f)) {
-                    tr.box(buf(MaterialId.WOOD_TRIM), lx, 0.05f, lz, 0.09f, 0.10f, 0.09f, 1f, 0.78f)
-                }
-                for (cx in floatArrayOf(-0.36f, 0.36f)) {
-                    tr.box(buf(MaterialId.CARDBOARD), cx, 0.40f, 0.04f, 0.68f, 0.14f, 0.66f, 1f, 0.90f)
-                }
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.62f, -0.29f, 1.62f, 0.60f, 0.20f, 1f, 0.86f)
-                for (ax in floatArrayOf(-0.75f, 0.75f)) {
-                    tr.box(buf(MaterialId.BASEBOARD), ax, 0.46f, 0f, 0.15f, 0.42f, 0.74f, 1f, 0.84f)
-                }
-            }
-
-            DecoPropKind.ARMCHAIR -> {
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.22f, 0f, 0.90f, 0.26f, 0.76f, 1f, 0.88f)
-                tr.box(buf(MaterialId.CARDBOARD), 0f, 0.40f, 0.04f, 0.64f, 0.14f, 0.64f, 1f, 0.90f)
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.62f, -0.28f, 0.90f, 0.60f, 0.20f, 1f, 0.86f)
-                for (ax in floatArrayOf(-0.39f, 0.39f)) {
-                    tr.box(buf(MaterialId.BASEBOARD), ax, 0.46f, 0f, 0.14f, 0.42f, 0.72f, 1f, 0.84f)
-                }
+            DecoPropKind.SOFA,
+            DecoPropKind.ARMCHAIR,
+            DecoPropKind.CHAIR -> {
+                // Rendered via cached flat-shaded FurnitureMeshFactory VBOs in BackroomsRenderer.
             }
 
             DecoPropKind.FRIDGE -> {
@@ -368,13 +365,6 @@ internal object Level0MeshBuilder {
                 // Classic retro CRT monitor
                 tr.box(buf(MaterialId.CONCRETE), -0.24f, 0.94f, -0.06f, 0.38f, 0.34f, 0.34f, 1f, 0.90f)
                 tr.box(buf(MaterialId.BASEBOARD), -0.24f, 0.95f, 0.115f, 0.30f, 0.24f, 0.03f, 1f, 0.35f)
-            }
-
-            DecoPropKind.CHAIR -> {
-                tr.box(buf(MaterialId.METAL), 0f, 0.06f, 0f, 0.44f, 0.05f, 0.44f, 1f, 0.75f)
-                tr.box(buf(MaterialId.METAL), 0f, 0.25f, 0f, 0.08f, 0.36f, 0.08f, 1f, 0.82f)
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.46f, 0f, 0.46f, 0.08f, 0.44f, 1f, 0.86f)
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.78f, -0.20f, 0.42f, 0.38f, 0.07f, 1f, 0.86f)
             }
 
             DecoPropKind.CRATE -> {

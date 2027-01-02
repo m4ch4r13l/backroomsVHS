@@ -247,7 +247,7 @@ object DebugTeleportFinder {
                         }
                         TeleportCategory.TRADER_OUTPOST -> {
                             if (l1Gen.hasTraderOutpost(cx, cz, searchFloor)) {
-                                val (tx, tz) = l1Gen.getTraderOutpostCenter(cx, cz)
+                                val (tx, tz) = l1Gen.getTraderOutpostCenter(cx, cz, searchFloor)
                                 DebugTeleportTarget(
                                     id = "outpost_${searchFloor}_${cx}_$cz",
                                     label = "Puesto Comerciante",
@@ -368,22 +368,29 @@ object DebugTeleportFinder {
                         }
                         TeleportCategory.ZONE_SPLIT_OFFICE -> {
                             if (l1Gen.getZone(cx, cz, searchFloor) == Level1Zone.SPLIT_3_ROOMS) {
-                                makeZoneTarget("SPLIT · Oficina", searchFloor, cx, cz, wx0 + 29.5f, wz0 + 5.5f, playerX, playerZ)
+                                l1Gen.getSplitRoomCenter(cx, cz, searchFloor, Level1WorldGenerator.SplitRoomRole.OFFICE)?.let { (ox, oz) ->
+                                    makeZoneTarget("SPLIT · Oficina", searchFloor, cx, cz, ox, oz, playerX, playerZ)
+                                }
                             } else null
                         }
                         TeleportCategory.ZONE_SPLIT_INFIRMARY -> {
                             if (l1Gen.getZone(cx, cz, searchFloor) == Level1Zone.SPLIT_3_ROOMS) {
-                                makeZoneTarget("SPLIT · Enfermería", searchFloor, cx, cz, wx0 + 29.5f, wz0 + 29.0f, playerX, playerZ)
+                                l1Gen.getSplitRoomCenter(cx, cz, searchFloor, Level1WorldGenerator.SplitRoomRole.INFIRMARY)?.let { (ix, iz) ->
+                                    makeZoneTarget("SPLIT · Enfermería", searchFloor, cx, cz, ix, iz, playerX, playerZ)
+                                }
                             } else null
                         }
                         TeleportCategory.ZONE_SPLIT_STORAGE -> {
                             if (l1Gen.getZone(cx, cz, searchFloor) == Level1Zone.SPLIT_3_ROOMS) {
-                                makeZoneTarget("SPLIT · Almacén", searchFloor, cx, cz, wx0 + 11.5f, wz0 + 14.0f, playerX, playerZ)
+                                l1Gen.getSplitRoomCenter(cx, cz, searchFloor, Level1WorldGenerator.SplitRoomRole.STORAGE)?.let { (sx, sz) ->
+                                    makeZoneTarget("SPLIT · Almacén", searchFloor, cx, cz, sx, sz, playerX, playerZ)
+                                }
                             } else null
                         }
                         TeleportCategory.ZONE_DARK_ROOM -> {
                             if (l1Gen.hasDarkRoomInChunk(cx, cz, searchFloor)) {
-                                makeZoneTarget("Sala DARK", searchFloor, cx, cz, wx0 + 30.0f, wz0 + 30.0f, playerX, playerZ)
+                                val (dx, dz) = l1Gen.getDarkRoomCenter(cx, cz, searchFloor)
+                                makeZoneTarget("Sala DARK", searchFloor, cx, cz, dx, dz, playerX, playerZ)
                             } else null
                         }
                         TeleportCategory.ZONE_PUDDLES -> {

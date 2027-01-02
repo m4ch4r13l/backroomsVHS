@@ -32,13 +32,16 @@ import com.backrooms.vhs.world.AABB
 import com.backrooms.vhs.world.AABBRaycast
 import com.backrooms.vhs.world.Chunk
 import com.backrooms.vhs.world.ChunkManager
+import com.backrooms.vhs.world.DecoPropKind
 import com.backrooms.vhs.world.DoorInstance
 import com.backrooms.vhs.world.GpuMeshBatch
 import com.backrooms.vhs.world.LampNode
 import com.backrooms.vhs.world.Level0Zone
+import com.backrooms.vhs.world.Level1DecoKind
 import com.backrooms.vhs.world.LevelType
 import com.backrooms.vhs.world.MaterialId
 import com.backrooms.vhs.world.MeshBuilder
+import com.backrooms.vhs.world.OfficeModuleType
 import com.backrooms.vhs.world.PropType
 import com.backrooms.vhs.world.WorldProp
 import com.backrooms.vhs.world.ZoneType
@@ -272,6 +275,8 @@ class BackroomsRenderer(
     private val itemMeshFactory = ItemMeshFactory()
     private val structureMeshFactory = StructureMeshFactory()
     private val containerMeshFactory = ContainerMeshFactory()
+    private val officeModuleMeshFactory = OfficeModuleMeshFactory()
+    private val furnitureMeshFactory = FurnitureMeshFactory()
     private val structureGlowPool = Array(48) { FloatArray(8) } // x, y, z, r, g, b, size, alpha
     private var structureGlowCount = 0
     private val structureGlowEmitter = StructureMeshFactory.GlowEmitter { wx, wy, wz, r, g, b, size, alpha ->
@@ -857,6 +862,8 @@ class BackroomsRenderer(
         itemMeshFactory.markContextLost()
         structureMeshFactory.markContextLost()
         containerMeshFactory.markContextLost()
+        officeModuleMeshFactory.markContextLost()
+        furnitureMeshFactory.markContextLost()
         buildPreviewRenderer.markContextLost()
         chalkDecalRenderer.onContextLost()
         woodDoorVbo = 0
@@ -3590,6 +3597,8 @@ class BackroomsRenderer(
             for (pi in props.indices) {
                 val pr = props[pi]
                 if (!StructureMeshFactory.shouldUseRedesignedMesh(pr)) continue
+                // Infirmary rolling gurneys render exclusively via FurnitureMeshFactory (never overlap with COT_BED)
+                if (pr.type == PropType.COT_BED && !pr.isPlayerStructure && pr.label.contains("Camilla", ignoreCase = true)) continue
                 val px = pr.aabb.centerX
                 val pz = pr.aabb.centerZ
                 val dx = px - eyeWorldX
@@ -3657,6 +3666,159 @@ class BackroomsRenderer(
                     strideBytes = stride,
                     yOffset = yOff
                 )
+            }
+        }
+
+        // Level 1 modular office furniture & acoustic dividers (SPLIT_3_ROOMS)
+        if (level == LevelType.LEVEL_1) {
+            val powerLit = chunkManager.powerState != com.backrooms.vhs.world.Level1PowerState.BLACKOUT
+            for (chunk in loadedChunks) {
+                if (chunk.isPortalPreview && !portalPreviewRenderedThisFrame) continue
+                val officeList = chunk.officePlacements
+                if (officeList.isEmpty()) continue
+                val yOff = if (chunk.isPortalPreview) {
+                    (chunk.floor - activeFloor) * com.backrooms.vhs.world.Level1FloorProfile.FLOOR_STEP_Y
+                } else 0f
+                val cdx = (chunk.worldOriginX + halfChunk) - eyeWorldX
+                val cdz = (chunk.worldOriginZ + halfChunk) - eyeWorldZ
+                if (cdx * cdx + cdz * cdz > maxChunkDistSq) continue
+                for (oi in officeList.indices) {
+                    val op = officeList[oi]
+                    val dx = op.x - eyeWorldX
+                    val dz = op.z - eyeWorldZ
+                    if (dx * dx + dz * dz > containerMaxDistSq) continue
+                    if (!isAabbInFrustum(
+                            op.x - 1.1f, yOff - 0.1f, op.z - 1.1f,
+                            op.x + 1.1f, yOff + 1.5f, op.z + 1.1f
+                        )
+                    ) continue
+                    if (op.type == OfficeModuleType.CHAIR_SEAT) {
+                        frameDrawCalls += furnitureMeshFactory.drawChair(
+                            x = op.x,
+                            yOffset = yOff,
+                            z = op.z,
+                            rotYDeg = op.rotDeg,
+                            uModel = uModel,
+                            uIsGlitch = uIsGlitch,
+                            uIsEmissive = uIsEmissive,
+                            uUseSolidColor = uUseSolidColor,
+                            uSolidColor = uSolidColor,
+                            uAlpha = uAlpha,
+                            strideBytes = stride
+                        )
+                    } else {
+                        frameDrawCalls += officeModuleMeshFactory.drawPlacement(
+                            placement = op,
+                            yOffset = yOff,
+                            powerLit = powerLit,
+                            uModel = uModel,
+                            uIsGlitch = uIsGlitch,
+                            uIsEmissive = uIsEmissive,
+                            uUseSolidColor = uUseSolidColor,
+                            uSolidColor = uSolidColor,
+                            uAlpha = uAlpha,
+                            strideBytes = stride
+                        )
+                    }
+                }
+            }
+        }
+
+        // Pass 1f: Redesigned flat-shaded 3D furniture, seating & camp stations (6 cached GPU models)
+        val radToDeg = 57.29578f
+        if (level == LevelType.LEVEL_0) {
+            for (chunk in loadedChunks) {
+                val decoList = chunk.decoProps
+                if (decoList.isEmpty()) continue
+                val cdx = (chunk.worldOriginX + halfChunk) - eyeWorldX
+                val cdz = (chunk.worldOriginZ + halfChunk) - eyeWorldZ
+                if (cdx * cdx + cdz * cdz > maxChunkDistSq) continue
+                for (di in decoList.indices) {
+                    val d = decoList[di]
+                    val modelId = when (d.kind) {
+                        DecoPropKind.SOFA -> FurnitureModelId.SOFA_SEAT
+                        DecoPropKind.ARMCHAIR -> FurnitureModelId.ARMCHAIR_SEAT
+                        DecoPropKind.CHAIR -> FurnitureModelId.CHAIR_SEAT
+                        else -> continue
+                    }
+                    val dx = d.x - eyeWorldX
+                    val dz = d.z - eyeWorldZ
+                    if (dx * dx + dz * dz > containerMaxDistSq) continue
+                    val rad = if (modelId == FurnitureModelId.SOFA_SEAT) 1.05f else 0.72f
+                    if (!isAabbInFrustum(
+                            d.x - rad, d.y - 0.15f, d.z - rad,
+                            d.x + rad, d.y + 1.15f, d.z + rad
+                        )
+                    ) continue
+                    val grounded = kotlin.math.abs(d.y) < 0.05f &&
+                        kotlin.math.abs(d.tiltX) < 0.08f &&
+                        kotlin.math.abs(d.tiltZ) < 0.08f
+                    frameDrawCalls += furnitureMeshFactory.drawModel(
+                        id = modelId,
+                        x = d.x,
+                        y = d.y,
+                        z = d.z,
+                        rotYDeg = d.rotY * radToDeg,
+                        tiltXDeg = d.tiltX * radToDeg,
+                        tiltZDeg = d.tiltZ * radToDeg,
+                        drawShadow = grounded,
+                        uModel = uModel,
+                        uIsGlitch = uIsGlitch,
+                        uIsEmissive = uIsEmissive,
+                        uUseSolidColor = uUseSolidColor,
+                        uSolidColor = uSolidColor,
+                        uAlpha = uAlpha,
+                        strideBytes = stride
+                    )
+                }
+            }
+        } else if (level == LevelType.LEVEL_1) {
+            for (chunk in loadedChunks) {
+                if (chunk.isPortalPreview && !portalPreviewRenderedThisFrame) continue
+                val l1Decos = chunk.level1Decos
+                if (l1Decos.isEmpty()) continue
+                val yOff = if (chunk.isPortalPreview) {
+                    (chunk.floor - activeFloor) * com.backrooms.vhs.world.Level1FloorProfile.FLOOR_STEP_Y
+                } else 0f
+                val cdx = (chunk.worldOriginX + halfChunk) - eyeWorldX
+                val cdz = (chunk.worldOriginZ + halfChunk) - eyeWorldZ
+                if (cdx * cdx + cdz * cdz > maxChunkDistSq) continue
+                for (di in l1Decos.indices) {
+                    val d = l1Decos[di]
+                    val modelId = when (d.kind) {
+                        Level1DecoKind.GURNEY -> FurnitureModelId.GURNEY
+                        Level1DecoKind.CHAIR -> FurnitureModelId.CHAIR_SEAT
+                        Level1DecoKind.CAMP_TABLE -> FurnitureModelId.CAMP_TABLE
+                        Level1DecoKind.CAMP_MAT -> FurnitureModelId.CAMP_MAT
+                        else -> continue
+                    }
+                    val dx = d.x - eyeWorldX
+                    val dz = d.z - eyeWorldZ
+                    if (dx * dx + dz * dz > containerMaxDistSq) continue
+                    val rad = if (modelId == FurnitureModelId.CHAIR_SEAT) 0.55f else 1.15f
+                    if (!isAabbInFrustum(
+                            d.x - rad, yOff - 0.1f, d.z - rad,
+                            d.x + rad, yOff + 1.25f, d.z + rad
+                        )
+                    ) continue
+                    frameDrawCalls += furnitureMeshFactory.drawModel(
+                        id = modelId,
+                        x = d.x,
+                        y = yOff,
+                        z = d.z,
+                        rotYDeg = d.rotY * radToDeg,
+                        tiltXDeg = 0f,
+                        tiltZDeg = 0f,
+                        drawShadow = true,
+                        uModel = uModel,
+                        uIsGlitch = uIsGlitch,
+                        uIsEmissive = uIsEmissive,
+                        uUseSolidColor = uUseSolidColor,
+                        uSolidColor = uSolidColor,
+                        uAlpha = uAlpha,
+                        strideBytes = stride
+                    )
+                }
             }
         }
 
@@ -4356,6 +4518,8 @@ class BackroomsRenderer(
         itemMeshFactory.uploadToGpu()
         structureMeshFactory.uploadToGpu()
         containerMeshFactory.uploadToGpu()
+        officeModuleMeshFactory.uploadToGpu()
+        furnitureMeshFactory.uploadToGpu()
     }
 
     private fun createDoorMeshes() {
