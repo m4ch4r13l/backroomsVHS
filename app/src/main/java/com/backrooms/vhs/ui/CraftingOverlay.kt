@@ -315,11 +315,12 @@ fun CraftingOverlay(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = recipe.output.iconVector(),
+                                ItemIcon(
+                                    item = recipe.output,
                                     contentDescription = recipe.title,
-                                    tint = if (craftable) recipe.output.category.slotAccent() else BackroomsUiTheme.TextMuted.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(22.dp)
+                                    tintFallback = if (craftable) recipe.output.category.slotAccent() else BackroomsUiTheme.TextMuted.copy(alpha = 0.6f),
+                                    size = 26.dp,
+                                    highlighted = isSelected
                                 )
                                 Column(
                                     modifier = Modifier.weight(1f),
@@ -367,11 +368,12 @@ fun CraftingOverlay(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = selectedRecipe.output.iconVector(),
+                            ItemIcon(
+                                item = selectedRecipe.output,
                                 contentDescription = selectedRecipe.title,
-                                tint = selectedRecipe.output.category.slotAccent(),
-                                modifier = Modifier.size(28.dp)
+                                tintFallback = selectedRecipe.output.category.slotAccent(),
+                                size = 32.dp,
+                                highlighted = true
                             )
                             Column(
                                 modifier = Modifier.weight(1f),

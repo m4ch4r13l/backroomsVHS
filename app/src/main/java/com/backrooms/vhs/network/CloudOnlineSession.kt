@@ -30,6 +30,7 @@ interface CloudOnlineCallbacks {
     fun onRemoteStructureRemoved(level: LevelType, structureId: String)
     fun onRemoteDoorToggled(level: LevelType, doorId: String, isOpen: Boolean)
     fun onRemoteContainerLooted(level: LevelType, propId: String)
+    fun onRemoteContainerState(level: LevelType, propId: String, state: Int) {}
     fun onRemoteVoiceFrame(
         senderId: String,
         levelId: Int,
@@ -684,6 +685,21 @@ class CloudOnlineSession(
         syncClient.sendSectorMessage(obj.toString())
     }
 
+    fun broadcastContainerState(level: LevelType, propId: String, state: Int) {
+        if (!active || !connected) return
+        val clamped = state.coerceIn(0, 2)
+        val obj = JSONObject()
+            .put("type", "voice_event")
+            .put("eventKind", "container_state")
+            .put("levelId", level.id)
+            .put("propId", propId)
+            .put("state", clamped)
+        syncClient.sendSectorMessage(obj.toString())
+        if (clamped == 2) {
+            broadcastContainerLooted(level, propId)
+        }
+    }
+
     // Sent as "voice_event" so it works immediately on already-deployed Cloudflare Workers
     // (which already relay both "voice_event" and "world_event" verbatim).
     fun broadcastFlareThrown(level: LevelType, x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, lifeLeft: Float) {
@@ -1197,6 +1213,12 @@ class CloudOnlineSession(
         val lvlId = obj.optInt("levelId", localLevelId)
         val lvl = LevelType.entries.firstOrNull { it.id == lvlId } ?: return
         when (kind) {
+            "container_state" -> {
+                val propId = obj.optString("propId")
+                if (propId.isNotBlank()) {
+                    callbacks.onRemoteContainerState(lvl, propId, obj.optInt("state", 2).coerceIn(0, 2))
+                }
+            }
             "flare" -> callbacks.onRemoteFlareThrown(
                 level = lvl,
                 x = obj.optDouble("x", 0.0).toFloat(),

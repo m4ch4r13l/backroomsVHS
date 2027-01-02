@@ -25,18 +25,18 @@ class PlayerPose {
     var headYawDeg = 0f
 
     var lShoulderXDeg = 0f
-    var lShoulderZDeg = 6f
-    var lElbowXDeg = -10f
+    var lShoulderZDeg = 13f
+    var lElbowXDeg = -8f
 
     var rShoulderXDeg = 0f
-    var rShoulderZDeg = -6f
-    var rElbowXDeg = -10f
+    var rShoulderZDeg = -13f
+    var rElbowXDeg = -8f
 
     var lThighXDeg = 0f
-    var lKneeXDeg = 4f
+    var lKneeXDeg = 0f
 
     var rThighXDeg = 0f
-    var rKneeXDeg = 4f
+    var rKneeXDeg = 0f
 
     // Subtle 1st-person viewmodel bob offsets (in camera-local meters)
     var vmBobX = 0f
@@ -52,50 +52,75 @@ class PlayerAnimator {
 
     private var gaitPhase = 0f
     private var idleTime = 0f
+    private var prevX = 0f
+    private var prevZ = 0f
+    private var hasPrevPos = false
+    private var smoothedSpeed = 0f
 
     fun update(dt: Float, state: PlayerVisualState, isRemote: Boolean) {
         val safeDt = dt.coerceIn(0.001f, 0.05f)
         idleTime += safeDt
 
-        val speedFactor = when {
-            state.isRunning -> 1.35f
-            state.isCrouching -> 0.58f
-            state.isMoving -> 1.0f
+        // Measure actual horizontal displacement speed so legs never slide while stationary
+        val measuredSpeed = if (hasPrevPos) {
+            val dx = state.x - prevX
+            val dz = state.z - prevZ
+            val dist = kotlin.math.hypot(dx.toDouble(), dz.toDouble()).toFloat()
+            if (dist < 2.5f) dist / safeDt else 0f
+        } else {
+            0f
+        }
+        prevX = state.x
+        prevZ = state.z
+        hasPrevPos = true
+
+        val isDebugDummy = state.id == "debug_remote"
+        val targetSpeed = when {
+            state.posture != FurniturePosture.NONE || state.isJumping -> 0f
+            isDebugDummy && state.isRunning -> 4.2f
+            isDebugDummy && state.isMoving -> 2.4f
+            measuredSpeed > 0.05f -> measuredSpeed
             else -> 0f
         }
-        if (state.isMoving && !state.isJumping) {
+        smoothedSpeed = lerp(smoothedSpeed, targetSpeed, (safeDt * 12f).coerceAtMost(1f))
+        val actuallyMoving = state.posture == FurniturePosture.NONE &&
+            !state.isJumping &&
+            (if (isDebugDummy) state.isMoving else smoothedSpeed > 0.10f)
+        val moveScale = if (actuallyMoving) (smoothedSpeed / 2.8f).coerceIn(0.28f, 1.25f) else 0f
+
+        if (actuallyMoving) {
             val rate = when {
-                state.isRunning -> 11.4f
-                state.isCrouching -> 5.6f
-                else -> 7.8f
+                state.isCrouching -> (smoothedSpeed * 2.65f).coerceIn(2.6f, 7.2f)
+                else -> (smoothedSpeed * 2.45f).coerceIn(2.8f, 12.6f)
             }
             gaitPhase += safeDt * rate
         }
 
-        val breath = sin(idleTime * 2.1f)
+        val breath = sin(idleTime * 2.0f)
         val s = sin(gaitPhase)
         val c = cos(gaitPhase)
         val pitchDeg = Math.toDegrees(state.pitch.toDouble()).toFloat().coerceIn(-70f, 70f)
 
-        var tTorsoPitch = breath * 1.1f
+        // Subtle idle breathing of torso and arms (legs straight so boot soles rest flat at y = 0.0)
+        var tTorsoPitch = breath * 0.9f
         var tTorsoRoll = 0f
         var tTorsoYaw = 0f
 
         var tHeadPitch = if (isRemote) -pitchDeg else 0f
         var tHeadYaw = 0f
 
-        var tLSx = -2f + breath * 1.2f
-        var tLSz = 7f
-        var tLEx = -12f
+        var tLSx = -1.5f + breath * 1.1f
+        var tLSz = 13f + breath * 0.7f
+        var tLEx = -8f
 
-        var tRSx = -2f - breath * 1.2f
-        var tRSz = -7f
-        var tREx = -12f
+        var tRSx = -1.5f - breath * 1.1f
+        var tRSz = -13f - breath * 0.7f
+        var tREx = -8f
 
         var tLTx = 0f
-        var tLKx = 3f
+        var tLKx = 0f
         var tRTx = 0f
-        var tRKx = 3f
+        var tRKx = 0f
 
         var targetVmBobX = sin(idleTime * 1.5f) * 0.006f
         var targetVmBobY = breath * 0.008f
@@ -138,54 +163,68 @@ class PlayerAnimator {
             }
 
             state.isCrouching -> {
-                // Deeper bent knees, lower hip, gentler forward lean (keeps chest out of 1st-person view)
-                val moveAmp = if (state.isMoving) 1f else 0f
-                tTorsoPitch = 10f + breath * 1.0f
+                // Stealth crouch: slight forward torso lean & bent knees
+                val moveAmp = moveScale.coerceAtMost(0.95f)
+                tTorsoPitch = 11f + breath * 0.9f
                 tTorsoYaw = c * 3.0f * moveAmp
                 tTorsoRoll = s * 1.4f * moveAmp
-                tLTx = -56f - s * 16f * moveAmp
-                tLKx = 96f + max(0f, c) * 18f * moveAmp
-                tRTx = -56f + s * 16f * moveAmp
-                tRKx = 96f + max(0f, -c) * 18f * moveAmp
-                tLSx = -18f + s * 12f * moveAmp
-                tLEx = -30f
-                tRSx = -18f - s * 12f * moveAmp
-                tREx = -30f
+                tLTx = -48f - s * 16f * moveAmp
+                tLKx = 84f + max(0f, c) * 18f * moveAmp
+                tRTx = -48f + s * 16f * moveAmp
+                tRKx = 84f + max(0f, -c) * 18f * moveAmp
+                tLSx = -16f + s * 12f * moveAmp
+                tLSz = 14f
+                tLEx = -26f
+                tRSx = -16f - s * 12f * moveAmp
+                tRSz = -14f
+                tREx = -26f
                 targetVmBobX = s * 0.010f * moveAmp
                 targetVmBobY = cos(gaitPhase * 2f) * 0.009f * moveAmp
             }
 
-            state.isMoving -> {
-                // WALK / RUN swing
-                val amp = if (state.isRunning) 1.0f else 0.62f
-                tTorsoPitch = (if (state.isRunning) 14f else 4f) + sin(gaitPhase * 2f) * (1.8f * amp)
-                tTorsoYaw = c * (7.5f * amp)
-                tTorsoRoll = s * (2.6f * amp)
+            actuallyMoving -> {
+                // WALK / RUN swing driven proportionally by real ground speed
+                val amp = if (state.isRunning) moveScale.coerceIn(0.65f, 1.15f) else moveScale.coerceIn(0.28f, 0.78f)
+                tTorsoPitch = (if (state.isRunning) 12f else 3.5f) + sin(gaitPhase * 2f) * (1.6f * amp)
+                tTorsoYaw = c * (7.0f * amp)
+                tTorsoRoll = s * (2.4f * amp)
 
-                tLTx = -s * (38f * amp)
-                tLKx = max(0f, c) * (54f * amp) + 6f
-                tRTx = s * (38f * amp)
-                tRKx = max(0f, -c) * (54f * amp) + 6f
+                tLTx = -s * (36f * amp)
+                tLKx = max(0f, c) * (50f * amp) + 3f * amp
+                tRTx = s * (36f * amp)
+                tRKx = max(0f, -c) * (50f * amp) + 3f * amp
 
-                tLSx = s * (34f * amp)
-                tLSz = 8f + (if (state.isRunning) 3f else 0f)
-                tLEx = -16f - max(0f, -s) * (28f * amp)
+                tLSx = s * (32f * amp)
+                tLSz = 13f + (if (state.isRunning) 3f else 0f)
+                tLEx = -12f - max(0f, -s) * (26f * amp)
 
-                tRSx = -s * (34f * amp)
-                tRSz = -8f
-                tREx = -16f - max(0f, s) * (28f * amp)
+                tRSx = -s * (32f * amp)
+                tRSz = -13f
+                tREx = -12f - max(0f, s) * (26f * amp)
 
                 targetVmBobX = s * (if (state.isRunning) 0.020f else 0.012f)
                 targetVmBobY = cos(gaitPhase * 2f) * (if (state.isRunning) 0.018f else 0.010f)
             }
         }
 
-        // Right arm tracks pitch partially whenever holding flashlight or any equipped item (unless lying flat)
+        // Right arm raises cleanly in front when holding flashlight, flare, extinguisher, or any item (clears torso/hose)
         if (state.hasAnyHeldVisual && state.posture != FurniturePosture.LYING) {
-            val aimSway = if (state.isMoving) s * (if (state.isRunning) 6f else 3.5f) else breath * 1.4f
-            tRSx = -82f - pitchDeg * 0.68f + aimSway
-            tRSz = -7f
-            tREx = -10f - (if (state.isRunning) 8f else 0f)
+            val aimSway = if (actuallyMoving) s * (if (state.isRunning) 5.5f else 3.2f) else breath * 1.2f
+            val isExt = state.equippedItem == com.backrooms.vhs.game.ItemType.EXTINGUISHER
+            tRSx = (if (isExt) -74f else -84f) - pitchDeg * 0.65f + aimSway
+            tRSz = if (isExt) -16f else -12f
+            tREx = (if (isExt) -18f else -12f) - (if (state.isRunning && actuallyMoving) 6f else 0f)
+        }
+        // Rhythmic swinging/prying arc when dismantling furniture or built structures
+        if (state.isDismantling && state.posture != FurniturePosture.LYING) {
+            val isCrowbar = state.equippedItem == com.backrooms.vhs.game.ItemType.CROWBAR
+            val swing = sin(idleTime * (if (isCrowbar) 11.5f else 8.5f))
+            val amp = if (isCrowbar) 26f else 14f
+            tRSx += swing * amp - (if (isCrowbar) 10f else 4f)
+            tRSz += swing * (if (isCrowbar) -8f else -3f)
+            tREx -= max(0f, swing) * (if (isCrowbar) 22f else 10f)
+            targetVmBobY += swing * (if (isCrowbar) 0.036f else 0.018f)
+            targetVmBobX += swing * (if (isCrowbar) -0.016f else -0.008f)
         }
 
         val blend = (safeDt * (if (state.isJumping) 12f else 8.5f)).coerceAtMost(1f)
@@ -218,7 +257,7 @@ class PlayerAnimator {
                 val lDrop = legVerticalDrop(pose.lThighXDeg, pose.lKneeXDeg)
                 val rDrop = legVerticalDrop(pose.rThighXDeg, pose.rKneeXDeg)
                 val groundedHip = max(lDrop, rDrop).coerceIn(0.42f, PlayerModel.STANDING_HIP_Y)
-                if (speedFactor == 0f && !state.isCrouching && !state.isJumping) PlayerModel.STANDING_HIP_Y else groundedHip
+                if (!actuallyMoving && !state.isCrouching && !state.isJumping) PlayerModel.STANDING_HIP_Y else groundedHip
             }
         }
         pose.hipY = lerp(pose.hipY, targetHipY, blend)

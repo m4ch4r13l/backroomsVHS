@@ -59,6 +59,9 @@ enum class PropType {
     TOOLBOX,
     WOOD_BARRICADE,
     SUPPLY_CACHE,
+    BLUE_CRATE,
+    RACK,
+    PALLET,
     PIPE_VALVE,
     GLITCH_WALL,
     ARMORED_DOOR,
@@ -105,6 +108,7 @@ data class WorldProp(
     val isContainer: Boolean = false,
     val containerId: String? = null,
     var isLooted: Boolean = false,
+    var isOpened: Boolean = false,
     var isInspectedEmpty: Boolean = false,
     val containerFloor: Int = 0,
     val containerCx: Int = 0,
@@ -138,6 +142,17 @@ data class WorldProp(
     val isNpc: Boolean = false,
     val npcId: String? = null
 ) {
+    /**
+     * Unified 3-state visual container index:
+     *  0 = CLOSED_FULL / FULL
+     *  1 = OPEN_WITH_ITEMS / PARTIAL
+     *  2 = OPEN_EMPTY / EMPTY
+     */
+    fun visualContainerState(): Int = when {
+        isInspectedEmpty || isLooted -> 2
+        isOpened -> 1
+        else -> 0
+    }
     val isDamagedBarricade: Boolean
         get() = type == PropType.WOOD_BARRICADE && isPlayerStructure && durabilityHp < maxDurabilityHp - 0.5f
 

@@ -41,7 +41,7 @@ class BuildPreviewRenderer {
         ready = false
     }
 
-    fun initGl() {
+    fun initGl(structureMeshFactory: StructureMeshFactory, itemMeshFactory: ItemMeshFactory) {
         program = Shaders.compileProgram(GHOST_VERTEX, GHOST_FRAGMENT)
         uViewProj = GLES30.glGetUniformLocation(program, "uViewProj")
         uModel = GLES30.glGetUniformLocation(program, "uModel")
@@ -49,15 +49,9 @@ class BuildPreviewRenderer {
         uTime = GLES30.glGetUniformLocation(program, "uTime")
 
         meshes.clear()
-        meshes[PropType.WALL_PANEL] = uploadMesh(buildWallPanelMesh())
-        meshes[PropType.DOOR_WALL] = uploadMesh(buildDoorWallMesh())
-        meshes[PropType.WOOD_BARRICADE] = uploadMesh(buildBarricadeMesh())
-        meshes[PropType.STORAGE_CRATE] = uploadMesh(buildBoxMesh(0.72f, 0.66f, 0.68f))
-        meshes[PropType.COT_BED] = uploadMesh(buildCotMesh())
-        meshes[PropType.STABLE_LAMP] = uploadMesh(buildLampMesh())
-        meshes[PropType.CRT_DESK] = uploadMesh(buildCrtDeskMesh())
-        meshes[PropType.CRAFTING_BENCH] = uploadMesh(buildDeskMesh(1.25f, 0.85f, 0.68f))
-        meshes[PropType.MAP_BEACON] = uploadMesh(buildBoxMesh(0.22f, 0.44f, 0.22f))
+        for (type in StructureMeshFactory.REDESIGNED_STRUCTURES) {
+            meshes[type] = uploadMesh(structureMeshFactory.buildGhostVertices(type, itemMeshFactory))
+        }
         unitBoxMesh = uploadMesh(buildBoxMesh(1.0f, 1.0f, 1.0f))
         ready = true
     }
@@ -128,80 +122,6 @@ class BuildPreviewRenderer {
         GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
         GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, 12)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, box.vertexCount)
-    }
-
-    private fun buildWallPanelMesh(): FloatArray {
-        val list = FloatBuf()
-        list.box(-Chunk.CELL_SIZE * 0.5f, 0f, -Chunk.HALF_WALL, Chunk.CELL_SIZE * 0.5f, BuildModeManager.Level0WallHeight, Chunk.HALF_WALL)
-        return list.toArray()
-    }
-
-    private fun buildDoorWallMesh(): FloatArray {
-        val list = FloatBuf()
-        val halfSpan = Chunk.CELL_SIZE * 0.5f
-        val halfDoor = DoorInstance.DOOR_WIDTH * 0.5f
-        val ht = Chunk.HALF_WALL
-        // Left & right side wall fillers
-        list.box(-halfSpan, 0f, -ht, -halfDoor, BuildModeManager.Level0WallHeight, ht)
-        list.box(halfDoor, 0f, -ht, halfSpan, BuildModeManager.Level0WallHeight, ht)
-        // Header lintel above doorway
-        list.box(-halfDoor, DoorInstance.DOOR_HEIGHT, -ht, halfDoor, BuildModeManager.Level0WallHeight, ht)
-        // Thin recessed preview of closed door leaf
-        list.box(-halfDoor + 0.02f, 0f, -0.04f, halfDoor - 0.02f, DoorInstance.DOOR_HEIGHT - 0.02f, 0.04f)
-        return list.toArray()
-    }
-
-    private fun buildBarricadeMesh(): FloatArray {
-        val list = FloatBuf()
-        list.box(-0.62f, 0f, -0.06f, -0.52f, 1.32f, 0.06f)
-        list.box(0.52f, 0f, -0.06f, 0.62f, 1.32f, 0.06f)
-        for (i in 0 until 4) {
-            val y = 0.08f + i * 0.30f
-            list.box(-0.68f, y, -0.09f, 0.68f, y + 0.20f, 0.09f)
-        }
-        return list.toArray()
-    }
-
-    private fun buildCotMesh(): FloatArray {
-        val list = FloatBuf()
-        list.box(-0.92f, 0.40f, -0.44f, 0.92f, 0.54f, 0.44f)
-        list.box(-0.88f, 0f, -0.40f, -0.80f, 0.40f, -0.32f)
-        list.box(0.80f, 0f, -0.40f, 0.88f, 0.40f, -0.32f)
-        list.box(-0.88f, 0f, 0.32f, -0.80f, 0.40f, 0.40f)
-        list.box(0.80f, 0f, 0.32f, 0.88f, 0.40f, 0.40f)
-        list.box(-0.82f, 0.54f, -0.34f, -0.46f, 0.64f, 0.34f)
-        return list.toArray()
-    }
-
-    private fun buildLampMesh(): FloatArray {
-        val list = FloatBuf()
-        list.box(-0.22f, 0f, -0.22f, 0.22f, 0.08f, 0.22f)
-        list.box(-0.04f, 0.08f, -0.04f, 0.04f, 1.22f, 0.04f)
-        list.box(-0.15f, 1.18f, -0.15f, 0.15f, 1.56f, 0.15f)
-        list.box(-0.19f, 1.54f, -0.19f, 0.19f, 1.60f, 0.19f)
-        return list.toArray()
-    }
-
-    private fun buildCrtDeskMesh(): FloatArray {
-        val list = FloatBuf()
-        list.box(-0.66f, 0.71f, -0.36f, 0.66f, 0.78f, 0.36f)
-        list.box(-0.60f, 0f, -0.30f, -0.52f, 0.71f, -0.22f)
-        list.box(0.52f, 0f, -0.30f, 0.60f, 0.71f, -0.22f)
-        list.box(-0.60f, 0f, 0.22f, -0.52f, 0.71f, 0.30f)
-        list.box(0.52f, 0f, 0.22f, 0.60f, 0.71f, 0.30f)
-        list.box(-0.24f, 0.78f, -0.22f, 0.24f, 1.20f, 0.16f)
-        return list.toArray()
-    }
-
-    private fun buildDeskMesh(sx: Float, sy: Float, sz: Float): FloatArray {
-        val list = FloatBuf()
-        val hx = sx * 0.5f; val hz = sz * 0.5f
-        list.box(-hx, sy - 0.08f, -hz, hx, sy, hz)
-        list.box(-hx + 0.05f, 0f, -hz + 0.05f, -hx + 0.13f, sy - 0.08f, -hz + 0.13f)
-        list.box(hx - 0.13f, 0f, -hz + 0.05f, hx - 0.05f, sy - 0.08f, -hz + 0.13f)
-        list.box(-hx + 0.05f, 0f, hz - 0.13f, -hx + 0.13f, sy - 0.08f, hz - 0.05f)
-        list.box(hx - 0.13f, 0f, hz - 0.13f, hx - 0.05f, sy - 0.08f, hz - 0.05f)
-        return list.toArray()
     }
 
     private fun buildBoxMesh(sx: Float, sy: Float, sz: Float): FloatArray {

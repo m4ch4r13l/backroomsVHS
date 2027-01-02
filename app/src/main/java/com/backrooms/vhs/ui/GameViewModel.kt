@@ -259,6 +259,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 mapManager.getDoorStatesSnapshot(chunkManager.currentLevel)
             override fun getLootedContainersSnapshot(): List<String> =
                 mapManager.getLootedContainersSnapshot(chunkManager.currentLevel)
+            override fun getOpenedContainersSnapshot(): List<String> =
+                mapManager.getOpenedContainersSnapshot(chunkManager.currentLevel)
 
             override fun onWelcomeFromHost(snapshot: TcpMessage.WelcomeSnapshot) {
                 viewModelScope.launch {
@@ -272,6 +274,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     }
                     for ((doorId, isOpen) in snapshot.openDoors) {
                         mapManager.setDoorOpen(lvl, doorId, isOpen)
+                    }
+                    for (cid in snapshot.openedContainers) {
+                        mapManager.markContainerOpened(lvl, cid)
                     }
                     for (cid in snapshot.lootedContainers) {
                         mapManager.markContainerLooted(lvl, cid)
@@ -321,6 +326,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             override fun onRemoteContainerLoot(containerId: String, levelId: Int) {
                 val lvl = LevelType.entries.firstOrNull { it.id == levelId } ?: return
                 chunkManager.applyRemoteContainerLooted(lvl, containerId)
+            }
+
+            override fun onRemoteContainerState(containerId: String, levelId: Int, state: Int) {
+                val lvl = LevelType.entries.firstOrNull { it.id == levelId } ?: return
+                chunkManager.applyRemoteContainerState(lvl, containerId, state)
             }
 
             override fun onRemotePlayerDamage(amount: Float, x: Float, z: Float) {
@@ -393,6 +403,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
             override fun onRemoteContainerLooted(level: LevelType, propId: String) {
                 chunkManager.applyRemoteContainerLooted(level, propId)
+            }
+
+            override fun onRemoteContainerState(level: LevelType, propId: String, state: Int) {
+                chunkManager.applyRemoteContainerState(level, propId, state)
             }
 
             override fun onRemoteVoiceFrame(
@@ -1868,12 +1882,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         )
         when {
             corpseId != null -> {
-                mapManager.updateCorpseSlots(chunkManager.currentLevel, corpseId, nextCrate)
+                val lvl = chunkManager.currentLevel
+                mapManager.updateCorpseSlots(lvl, corpseId, nextCrate)
+                val vState = if (nextCrate.none { it.item != null }) 2 else 1
+                chunkManager.setContainerVisualStateById(lvl, corpseId, vState)
+                syncContainerVisualState(lvl, corpseId, vState)
             }
             worldContainerId != null -> {
                 val level = chunkManager.currentLevel
+                val isNowEmpty = nextCrate.none { it.item != null }
+                val vState = if (isNowEmpty) 2 else 1
                 mapManager.setWorldContainerSlots(level, worldContainerId, nextCrate)
-                chunkManager.setContainerLootedStateById(level, worldContainerId, nextCrate.none { it.item != null })
+                chunkManager.setContainerVisualStateById(level, worldContainerId, vState)
+                syncContainerVisualState(level, worldContainerId, vState)
             }
             storageId != null -> {
                 mapManager.updateStorageSlots(chunkManager.currentLevel, storageId, nextCrate)
@@ -1944,14 +1965,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         if (worldContainerId != null) {
             val level = chunkManager.currentLevel
             val isNowEmpty = nextCrate.none { it.item != null }
+            val vState = if (isNowEmpty) 2 else 1
             mapManager.setWorldContainerSlots(level, worldContainerId, nextCrate)
-            chunkManager.setContainerLootedStateById(level, worldContainerId, isNowEmpty)
-            if (isNowEmpty) {
-                onContainerLootedSync(worldContainerId, level)
-                if (state.isCloudOnlineMode) {
-                    cloudOnlineSession.broadcastContainerLooted(level, worldContainerId)
-                }
-            }
+            chunkManager.setContainerVisualStateById(level, worldContainerId, vState)
+            syncContainerVisualState(level, worldContainerId, vState)
         } else if (storageId != null) {
             mapManager.updateStorageSlots(chunkManager.currentLevel, storageId, nextCrate)
         }
@@ -2017,14 +2034,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
         if (worldContainerId != null) {
             val level = chunkManager.currentLevel
             val isNowEmpty = curContainer.none { it.item != null }
+            val vState = if (isNowEmpty) 2 else 1
             mapManager.setWorldContainerSlots(level, worldContainerId, curContainer)
-            chunkManager.setContainerLootedStateById(level, worldContainerId, isNowEmpty)
-            if (isNowEmpty) {
-                onContainerLootedSync(worldContainerId, level)
-                if (state.isCloudOnlineMode) {
-                    cloudOnlineSession.broadcastContainerLooted(level, worldContainerId)
-                }
-            }
+            chunkManager.setContainerVisualStateById(level, worldContainerId, vState)
+            syncContainerVisualState(level, worldContainerId, vState)
             _uiState.update {
                 it.copy(
                     inventory = it.inventory.copy(slots = curPlayer),
@@ -2163,6 +2176,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             notePlacementMode.exit()
         }
         multiplayer.setHasRadioItem(inv.itemCount(ItemType.WALKIE_RADIO) > 0)
+        renderer.localRadioDisplayText = multiplayer.uiState.value.radioFrequency.compactBadge()
     }
 
     // --- Multiplayer & Voice Actions ---
@@ -2354,6 +2368,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     cloudOnlineSession.broadcastVoiceFrame(pcm, isRadioTx, seq, ts)
                 },
                 onRadioTune = { enabled, freq ->
+                    renderer.localRadioDisplayText = freq.compactBadge()
                     cloudOnlineSession.sendRadioTune(enabled, freq)
                 },
                 onRadioActivity = { speaking ->
@@ -2520,6 +2535,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     fun tuneRadio(freq: com.backrooms.vhs.audio.RadioFrequency) {
         multiplayer.tuneRadio(freq)
+        renderer.localRadioDisplayText = multiplayer.uiState.value.radioFrequency.compactBadge()
     }
 
     fun saveRadioFavorite(slot: Int) {
@@ -2528,6 +2544,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     fun applyRadioFavorite(slot: Int) {
         multiplayer.applyRadioFavorite(slot)
+        renderer.localRadioDisplayText = multiplayer.uiState.value.radioFrequency.compactBadge()
     }
 
     fun toggleMutePeer(peerId: String) {
@@ -2716,6 +2733,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                 // Fast diegetic empty-container feedback: NO blank modal!
                 audioEngine.triggerEmptyContainerSound()
                 chunkManager.markContainerInspectedEmptyById(level, cid)
+                syncContainerVisualState(level, cid, 2)
                 val feedback = rollResult.loreNote
                     ?: if (prop.id % 2L == 0L) "Vacía" else "Sin nada útil"
                 showToast(feedback)
@@ -2731,10 +2749,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
                     preferBackpack = false
                 )
             }
+            val vState = if (generated.none { it.item != null }) 2 else 1
             mapManager.setWorldContainerSlots(level, cid, generated)
-            chunkManager.setContainerLootedStateById(level, cid, generated.none { it.item != null })
+            chunkManager.setContainerVisualStateById(level, cid, vState)
+            syncContainerVisualState(level, cid, vState)
             generated
         }
+        val openedState = if (containerSlots.none { it.item != null }) 2 else 1
+        chunkManager.setContainerVisualStateById(level, cid, openedState)
+        syncContainerVisualState(level, cid, openedState)
 
         audioEngine.triggerDoorSound()
         buildMode.exit()
@@ -2866,8 +2889,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
     override fun onOpenCorpseBackpack(corpseId: String, isNpcExplorer: Boolean) {
         if (_uiState.value.mode != GameScreenMode.PLAYING) return
         if (isNpcExplorer) {
-            val slots = mapManager.getWorldContainerSlots(chunkManager.currentLevel, corpseId)
+            val lvl = chunkManager.currentLevel
+            val slots = mapManager.getWorldContainerSlots(lvl, corpseId)
                 ?: InventoryState.emptySlotList(STORAGE_CRATE_SLOTS)
+            val vState = if (slots.none { it.item != null }) 2 else 1
+            chunkManager.setContainerVisualStateById(lvl, corpseId, vState)
+            syncContainerVisualState(lvl, corpseId, vState)
             audioEngine.triggerDoorSound()
             buildMode.exit()
             chalkMode.exit()
@@ -2895,6 +2922,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
             showToast("La mochila ya desapareció")
             return
         }
+        val cState = if (record.slots.none { it.item != null }) 2 else 1
+        chunkManager.setContainerVisualStateById(chunkManager.currentLevel, corpseId, cState)
+        syncContainerVisualState(chunkManager.currentLevel, corpseId, cState)
         buildMode.exit()
         chalkMode.exit()
         notePlacementMode.exit()
@@ -3929,6 +3959,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application), G
 
     override fun onContainerLootedSync(containerId: String, level: LevelType) {
         multiplayer.notifyContainerLooted(containerId, level)
+    }
+
+    private fun syncContainerVisualState(level: LevelType, containerId: String, state: Int) {
+        multiplayer.notifyContainerState(containerId, level, state)
+        if (state == 2) {
+            multiplayer.notifyContainerLooted(containerId, level)
+        }
+        if (_uiState.value.isCloudOnlineMode) {
+            cloudOnlineSession.broadcastContainerState(level, containerId, state)
+        }
     }
 
     private fun pauseSimulation() {

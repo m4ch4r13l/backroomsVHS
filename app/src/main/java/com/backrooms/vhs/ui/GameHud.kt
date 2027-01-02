@@ -1274,7 +1274,8 @@ fun ActiveGameHud(
                                     tint = BackroomsUiTheme.AccentAmber,
                                     onClick = onEquippedItemAction,
                                     testTag = "hud_throw_item_btn",
-                                    widthDp = 88
+                                    widthDp = 88,
+                                    itemIcon = equipped
                                 )
                             }
                             equipped == ItemType.EXTINGUISHER -> {
@@ -1309,7 +1310,8 @@ fun ActiveGameHud(
                                     tint = BackroomsUiTheme.AccentMint,
                                     onClick = onEquippedItemAction,
                                     testTag = "hud_use_item_btn",
-                                    widthDp = 86
+                                    widthDp = 86,
+                                    itemIcon = equipped
                                 )
                             }
                             equipped == ItemType.CHALK_TAPE -> {
@@ -1513,7 +1515,8 @@ private fun ActionTile(
     onClick: () -> Unit,
     testTag: String,
     widthDp: Int = 92,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    itemIcon: ItemType? = null
 ) {
     val effectiveTint = if (enabled) tint else BackroomsUiTheme.TextMuted.copy(alpha = 0.5f)
     Button(
@@ -1534,7 +1537,17 @@ private fun ActionTile(
             .testTag(testTag)
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(18.dp))
+            if (itemIcon != null) {
+                ItemIcon(
+                    item = itemIcon,
+                    contentDescription = label,
+                    size = 20.dp,
+                    tintFallback = effectiveTint,
+                    highlighted = enabled
+                )
+            } else {
+                Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(18.dp))
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = if (label.length > 10) 9.sp else 11.sp),

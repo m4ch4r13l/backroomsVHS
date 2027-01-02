@@ -26,16 +26,16 @@ data class ItemHoldTransform(
 object HeldItemTransforms {
 
     val FLASHLIGHT = ItemHoldTransform(
-        scale = 0.34f,
+        scale = 0.78f,
         offsetX = 0.015f,
-        offsetY = 0.01f,
-        offsetZ = 0.165f,
-        rotX = -5f,
-        rotY = 8f,
+        offsetY = 0.012f,
+        offsetZ = 0.115f,
+        rotX = -4f,
+        rotY = 6f,
         rotZ = 0f,
         tipLocalX = 0f,
         tipLocalY = 0f,
-        tipLocalZ = 0.23f
+        tipLocalZ = 0.205f
     )
 
     private val GENERIC_FALLBACK = ItemHoldTransform(
@@ -54,41 +54,46 @@ object HeldItemTransforms {
     private val table: Map<ItemType, ItemHoldTransform> = mapOf(
         ItemType.FLASHLIGHT to FLASHLIGHT,
         ItemType.EXTINGUISHER to ItemHoldTransform(
-            scale = 0.55f,
-            offsetX = 0f,
-            offsetY = -0.24f,
-            offsetZ = 0.14f,
-            rotX = 14f,
-            rotY = 0f,
+            scale = 0.56f,
+            offsetX = 0.01f,
+            offsetY = -0.22f,
+            offsetZ = 0.13f,
+            rotX = 12f,
+            rotY = 180f,
             rotZ = 0f,
-            tipLocalX = 0f,
-            tipLocalY = 0.64f,
-            tipLocalZ = 0.12f
+            tipLocalX = 0.126f,
+            tipLocalY = 0.12f,
+            tipLocalZ = 0.02f
         ),
         ItemType.ALMOND_WATER to ItemHoldTransform(
-            scale = 0.35f,
-            offsetX = 0f,
-            offsetY = -0.04f,
-            offsetZ = 0.08f,
-            tipLocalY = 0.36f,
+            scale = 0.85f,
+            offsetX = 0.01f,
+            offsetY = -0.05f,
+            offsetZ = 0.09f,
+            rotX = 10f,
+            rotY = 180f,
+            tipLocalY = 0.25f,
             tipLocalZ = 0f
         ),
         ItemType.FLARE to ItemHoldTransform(
-            scale = 0.40f,
-            offsetX = 0f,
-            offsetY = -0.05f,
+            scale = 0.78f,
+            offsetX = 0.01f,
+            offsetY = -0.02f,
             offsetZ = 0.09f,
-            rotX = 12f,
-            tipLocalY = 0.46f,
+            rotX = 10f,
+            rotZ = -90f,
+            tipLocalX = -0.175f,
+            tipLocalY = 0.03f,
             tipLocalZ = 0f
         ),
         ItemType.EMPTY_CAN to ItemHoldTransform(
-            scale = 0.30f,
-            offsetX = 0.02f,
-            offsetY = 0.01f,
-            offsetZ = 0.08f,
-            rotZ = 75f,
-            tipLocalY = 0.18f,
+            scale = 0.85f,
+            offsetX = 0.015f,
+            offsetY = -0.04f,
+            offsetZ = 0.09f,
+            rotX = 12f,
+            rotY = 180f,
+            tipLocalY = 0.21f,
             tipLocalZ = 0f
         ),
         ItemType.STABLE_LAMP to ItemHoldTransform(
@@ -101,59 +106,67 @@ object HeldItemTransforms {
             tipLocalZ = 0f
         ),
         ItemType.CROWBAR to ItemHoldTransform(
-            scale = 0.58f,
-            offsetX = 0f,
-            offsetY = -0.04f,
-            offsetZ = 0.10f,
-            rotX = 22f,
-            tipLocalY = 0.68f,
-            tipLocalZ = 0.08f
+            scale = 0.88f,
+            offsetX = 0.01f,
+            offsetY = -0.02f,
+            offsetZ = 0.11f,
+            rotX = 16f,
+            rotY = 8f,
+            rotZ = 90f,
+            tipLocalX = 0.28f,
+            tipLocalY = 0.02f,
+            tipLocalZ = 0.10f
         ),
         ItemType.CHALK_TAPE to ItemHoldTransform(
-            scale = 0.55f,
-            offsetX = 0f,
-            offsetY = -0.02f,
-            offsetZ = 0.08f,
-            rotX = 28f,
-            tipLocalY = 0.24f,
+            scale = 0.92f,
+            offsetX = 0.01f,
+            offsetY = 0.01f,
+            offsetZ = 0.085f,
+            rotX = 18f,
+            rotZ = 76f,
+            tipLocalX = 0.07f,
+            tipLocalY = 0.02f,
             tipLocalZ = 0f
         ),
         ItemType.PAPER_SHEET to ItemHoldTransform(
-            scale = 0.56f,
-            offsetX = 0f,
-            offsetY = -0.01f,
-            offsetZ = 0.09f,
-            rotX = 48f,
+            scale = 0.82f,
+            offsetX = 0.01f,
+            offsetY = 0.02f,
+            offsetZ = 0.11f,
+            rotX = -58f,
             rotY = -8f
         ),
         ItemType.NOTE_ITEM to ItemHoldTransform(
-            scale = 0.58f,
-            offsetX = 0f,
-            offsetY = 0.01f,
-            offsetZ = 0.10f,
-            rotX = 52f,
-            rotY = -10f
+            scale = 0.86f,
+            offsetX = 0.01f,
+            offsetY = 0.02f,
+            offsetZ = 0.11f,
+            rotX = -56f,
+            rotY = -8f
         ),
         ItemType.BATTERY_CELL to ItemHoldTransform(
-            scale = 0.50f,
-            offsetX = 0f,
-            offsetY = -0.02f,
+            scale = 0.86f,
+            offsetX = 0.01f,
+            offsetY = -0.04f,
             offsetZ = 0.08f,
-            rotX = 12f
+            rotX = 10f,
+            rotY = 180f
         ),
         ItemType.BANDAGE to ItemHoldTransform(
-            scale = 0.55f,
-            offsetX = 0f,
+            scale = 0.92f,
+            offsetX = 0.01f,
             offsetY = -0.01f,
-            offsetZ = 0.08f,
-            rotX = 10f
+            offsetZ = 0.09f,
+            rotX = 12f,
+            rotY = 180f
         ),
         ItemType.VHS_TAPE to ItemHoldTransform(
-            scale = 0.55f,
-            offsetX = 0f,
+            scale = 0.84f,
+            offsetX = 0.01f,
             offsetY = 0.02f,
-            offsetZ = 0.09f,
-            rotX = 32f
+            offsetZ = 0.10f,
+            rotX = -48f,
+            rotY = 180f
         ),
         ItemType.TAPE_BEACON to ItemHoldTransform(
             scale = 0.42f,
@@ -215,70 +228,72 @@ object HeldItemTransforms {
             rotY = 18f
         ),
         ItemType.WALKIE_RADIO to ItemHoldTransform(
-            scale = 0.52f,
-            offsetX = 0f,
-            offsetY = -0.02f,
-            offsetZ = 0.10f,
-            rotX = 12f,
-            rotY = 12f,
-            tipLocalX = 0.037f,
-            tipLocalY = 0.258f,
+            scale = 0.86f,
+            offsetX = 0.012f,
+            offsetY = -0.055f,
+            offsetZ = 0.105f,
+            rotX = -10f,
+            rotY = 166f,
+            tipLocalX = -0.031f,
+            tipLocalY = 0.278f,
             tipLocalZ = 0f
         ),
         ItemType.WOOD_PLANK to ItemHoldTransform(
-            scale = 0.52f,
-            offsetX = 0f,
-            offsetY = 0.01f,
-            offsetZ = 0.11f,
-            rotX = 24f,
-            rotY = 16f
+            scale = 0.72f,
+            offsetX = 0.0f,
+            offsetY = 0.02f,
+            offsetZ = 0.14f,
+            rotX = 46f,
+            rotY = 74f
         ),
         ItemType.SCRAP_METAL to ItemHoldTransform(
-            scale = 0.60f,
-            offsetX = 0f,
+            scale = 0.68f,
+            offsetX = 0.01f,
             offsetY = 0.01f,
-            offsetZ = 0.10f,
-            rotX = 26f,
+            offsetZ = 0.12f,
+            rotX = 62f,
             rotY = 14f
         ),
         ItemType.DUCT_TAPE to ItemHoldTransform(
-            scale = 0.65f,
-            offsetX = 0f,
-            offsetY = 0.01f,
+            scale = 0.85f,
+            offsetX = 0.01f,
+            offsetY = 0.02f,
             offsetZ = 0.09f,
-            rotX = 34f
+            rotX = 56f,
+            rotY = 12f
         ),
         ItemType.OLD_CELL to ItemHoldTransform(
-            scale = 0.65f,
-            offsetX = 0f,
-            offsetY = -0.01f,
+            scale = 0.86f,
+            offsetX = 0.01f,
+            offsetY = -0.03f,
             offsetZ = 0.09f,
-            rotX = 14f,
-            rotY = 18f
+            rotX = 10f,
+            rotY = 180f
         ),
         ItemType.WIRE_PART to ItemHoldTransform(
-            scale = 0.62f,
-            offsetX = 0f,
+            scale = 0.78f,
+            offsetX = 0.01f,
             offsetY = 0.01f,
             offsetZ = 0.10f,
-            rotX = 28f,
+            rotX = 54f,
             rotY = 10f
         ),
         ItemType.RAG_CLEAN to ItemHoldTransform(
-            scale = 0.62f,
-            offsetX = 0f,
+            scale = 0.80f,
+            offsetX = 0.01f,
             offsetY = 0.01f,
             offsetZ = 0.10f,
-            rotX = 22f,
-            rotY = 12f
+            rotX = 42f,
+            rotY = 16f
         ),
         ItemType.CHEM_TUBE to ItemHoldTransform(
-            scale = 0.72f,
-            offsetX = 0f,
-            offsetY = 0.01f,
+            scale = 0.92f,
+            offsetX = 0.02f,
+            offsetY = -0.05f,
             offsetZ = 0.09f,
-            rotX = 18f,
-            rotY = 25f
+            rotX = 12f,
+            rotY = 180f,
+            rotZ = 90f
         )
     )
 

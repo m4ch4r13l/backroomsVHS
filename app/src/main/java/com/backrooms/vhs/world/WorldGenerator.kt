@@ -747,6 +747,7 @@ class WorldGenerator(
                     alongX = alongX,
                     isContainer = true,
                     containerId = cid,
+                    isOpened = mapManager?.isContainerOpened(level, cid) == true,
                     isLooted = looted
                 )
             )

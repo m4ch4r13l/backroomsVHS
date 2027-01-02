@@ -849,6 +849,7 @@ class Level0WorldGenerator(
                                     alongX = alongX,
                                     isContainer = true,
                                     containerId = cid,
+                                    isOpened = mapManager?.isContainerOpened(LevelType.LEVEL_0, cid) == true,
                                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
                                     isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
                                     containerFloor = 0,
@@ -882,6 +883,7 @@ class Level0WorldGenerator(
                                     alongX = alongX,
                                     isContainer = true,
                                     containerId = cid,
+                                    isOpened = mapManager?.isContainerOpened(LevelType.LEVEL_0, cid) == true,
                                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
                                     isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
                                     containerFloor = 0,
@@ -916,6 +918,7 @@ class Level0WorldGenerator(
                                     alongX = alongX,
                                     isContainer = true,
                                     containerId = cid,
+                                    isOpened = mapManager?.isContainerOpened(LevelType.LEVEL_0, cid) == true,
                                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
                                     isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
                                     containerFloor = 0,
@@ -934,14 +937,15 @@ class Level0WorldGenerator(
                         val cIdx = containerSlot++
                         val cid = "c_0_${gx0 + cellX}_${gy0 + cellZ}_$cIdx"
                         val box = AABB.fromCenter(wp.x, 0f, wp.z, if (alongX) 1.48f else 0.56f, 1.90f, if (alongX) 0.56f else 1.48f)
+                        val isMetalShelf = ((gx0 + cellX + gy0 + cellZ) and 1) == 0
                         if (canPlaceGameplayProp(chunk, box)) {
                             chunk.props.add(
                                 WorldProp(
                                     id = propIdGen.getAndIncrement(),
                                     chunkKey = chunk.key,
                                     aabb = box,
-                                    type = PropType.SUPPLY_SHELF,
-                                    label = "Estantería Metálica",
+                                    type = if (isMetalShelf) PropType.METAL_SHELF else PropType.SUPPLY_SHELF,
+                                    label = if (isMetalShelf) "Estantería Metálica" else "Estantería de Suministros",
                                     dismantleItem = ItemType.SCRAP_METAL,
                                     dismantleAmount = 1,
                                     dismantleTime = 2.6f,
@@ -950,6 +954,7 @@ class Level0WorldGenerator(
                                     alongX = alongX,
                                     isContainer = true,
                                     containerId = cid,
+                                    isOpened = mapManager?.isContainerOpened(LevelType.LEVEL_0, cid) == true,
                                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
                                     isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
                                     containerFloor = 0,
@@ -982,6 +987,7 @@ class Level0WorldGenerator(
                                     alongX = alongX,
                                     isContainer = true,
                                     containerId = cid,
+                                    isOpened = mapManager?.isContainerOpened(LevelType.LEVEL_0, cid) == true,
                                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
                                     isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
                                     containerFloor = 0,
@@ -1050,6 +1056,7 @@ class Level0WorldGenerator(
                                     alongX = alongX,
                                     isContainer = true,
                                     containerId = cid,
+                                    isOpened = mapManager?.isContainerOpened(LevelType.LEVEL_0, cid) == true,
                                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true,
                                     isInspectedEmpty = mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_0, cid) == true,
                                     containerFloor = 0,
@@ -1329,6 +1336,7 @@ class Level0WorldGenerator(
                     alongX = true,
                     isContainer = true,
                     containerId = cid,
+                    isOpened = mapManager?.isContainerOpened(LevelType.LEVEL_0, cid) == true,
                     isLooted = mapManager?.isContainerLooted(LevelType.LEVEL_0, cid) == true
                 )
             )

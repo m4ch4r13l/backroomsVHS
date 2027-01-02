@@ -36,12 +36,14 @@ interface MultiplayerGameBridge {
     fun getRoomStructuresSnapshot(): List<NetStructureRecord>
     fun getDoorStatesSnapshot(): Map<String, Boolean>
     fun getLootedContainersSnapshot(): List<String>
+    fun getOpenedContainersSnapshot(): List<String> = emptyList()
 
     fun onWelcomeFromHost(snapshot: TcpMessage.WelcomeSnapshot)
     fun onRemoteDoorToggle(doorId: String, levelId: Int, isOpen: Boolean)
     fun onRemoteStructurePlace(record: NetStructureRecord)
     fun onRemoteStructureRemove(structureId: String, levelId: Int)
     fun onRemoteContainerLoot(containerId: String, levelId: Int)
+    fun onRemoteContainerState(containerId: String, levelId: Int, state: Int) {}
     fun onRemotePlayerDamage(amount: Float, x: Float, z: Float)
     fun onHostClosing(reason: String)
     fun onVoiceNoiseAt(x: Float, z: Float, radius: Float)
@@ -620,6 +622,13 @@ class MultiplayerSessionManager(
         else transport.sendTcpToHost(msg)
     }
 
+    fun notifyContainerState(containerId: String, level: LevelType, state: Int) {
+        if (!isSessionActive) return
+        val msg = TcpMessage.ContainerState(containerId, level.id, state.coerceIn(0, 2))
+        if (transport.role == NetworkRole.HOST) transport.broadcastTcp(msg)
+        else transport.sendTcpToHost(msg)
+    }
+
     fun notifyLevelChanged(level: LevelType) {
         localLevelId = level.id
         if (!isSessionActive) return
@@ -994,7 +1003,8 @@ class MultiplayerSessionManager(
                     structures = bridge.getRoomStructuresSnapshot(),
                     openDoors = bridge.getDoorStatesSnapshot(),
                     lootedContainers = bridge.getLootedContainersSnapshot(),
-                    peers = existingSummaries
+                    peers = existingSummaries,
+                    openedContainers = bridge.getOpenedContainersSnapshot()
                 )
                 transport.sendTcpToClient(cid, welcome)
 
@@ -1074,6 +1084,13 @@ class MultiplayerSessionManager(
 
             is TcpMessage.ContainerLoot -> {
                 bridge.onRemoteContainerLoot(message.containerId, message.levelId)
+                if (transport.role == NetworkRole.HOST) {
+                    transport.broadcastTcp(message, excludeClientId = senderId)
+                }
+            }
+
+            is TcpMessage.ContainerState -> {
+                bridge.onRemoteContainerState(message.containerId, message.levelId, message.state)
                 if (transport.role == NetworkRole.HOST) {
                     transport.broadcastTcp(message, excludeClientId = senderId)
                 }

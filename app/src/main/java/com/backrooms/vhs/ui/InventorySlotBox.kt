@@ -168,11 +168,12 @@ fun InventorySlotBox(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    imageVector = stack.type.iconVector(),
+                ItemIcon(
+                    item = stack.type,
                     contentDescription = stack.type.displayName,
-                    tint = if (selected) BackroomsUiTheme.TextPrimary else accent,
-                    modifier = Modifier.size(if (size >= 52.dp) 22.dp else 18.dp)
+                    tintFallback = if (selected) BackroomsUiTheme.TextPrimary else accent,
+                    size = if (size >= 52.dp) 26.dp else 22.dp,
+                    highlighted = selected
                 )
                 if (size >= 52.dp) {
                     Text(

@@ -28,7 +28,8 @@ data class PlayerVisualState(
     val equippedItem: ItemType? = null,
     val hurtFlash: Float = 0f,
     val posture: FurniturePosture = FurniturePosture.NONE,
-    val seatY: Float = 0f
+    val seatY: Float = 0f,
+    val isDismantling: Boolean = false
 ) {
     /**
      * Effective item shown in the right hand socket:

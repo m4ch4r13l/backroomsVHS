@@ -121,6 +121,7 @@ class ExplorationMapManager(private val context: Context) {
     private val worldDropsByLevel = EnumMap<LevelType, MutableList<WorldDropRecord>>(LevelType::class.java)
     private val doorStatesByLevel = EnumMap<LevelType, ConcurrentHashMap<String, Boolean>>(LevelType::class.java)
     private val lootedContainersByLevel = EnumMap<LevelType, MutableSet<String>>(LevelType::class.java)
+    private val openedContainersByLevel = EnumMap<LevelType, MutableSet<String>>(LevelType::class.java)
     private val inspectedEmptyContainersByLevel = EnumMap<LevelType, MutableSet<String>>(LevelType::class.java)
     private val worldContainerSlotsByLevel = EnumMap<LevelType, ConcurrentHashMap<String, MutableList<InventorySlot>>>(LevelType::class.java)
     private val dismantledPropsByLevel = EnumMap<LevelType, MutableSet<String>>(LevelType::class.java)
@@ -146,6 +147,7 @@ class ExplorationMapManager(private val context: Context) {
             worldDropsByLevel[lvl] = Collections.synchronizedList(ArrayList())
             doorStatesByLevel[lvl] = ConcurrentHashMap()
             lootedContainersByLevel[lvl] = Collections.synchronizedSet(HashSet())
+            openedContainersByLevel[lvl] = Collections.synchronizedSet(HashSet())
             inspectedEmptyContainersByLevel[lvl] = Collections.synchronizedSet(HashSet())
             worldContainerSlotsByLevel[lvl] = ConcurrentHashMap()
             dismantledPropsByLevel[lvl] = Collections.synchronizedSet(HashSet())
@@ -218,6 +220,7 @@ class ExplorationMapManager(private val context: Context) {
             worldDropsByLevel[lvl]?.clear()
             doorStatesByLevel[lvl]?.clear()
             lootedContainersByLevel[lvl]?.clear()
+            openedContainersByLevel[lvl]?.clear()
             inspectedEmptyContainersByLevel[lvl]?.clear()
             worldContainerSlotsByLevel[lvl]?.clear()
             dismantledPropsByLevel[lvl]?.clear()
@@ -464,24 +467,69 @@ class ExplorationMapManager(private val context: Context) {
         return lootedContainersByLevel[level]?.contains(containerId) == true
     }
 
+    fun isContainerOpened(level: LevelType, containerId: String): Boolean {
+        return openedContainersByLevel[level]?.contains(containerId) == true ||
+            lootedContainersByLevel[level]?.contains(containerId) == true ||
+            inspectedEmptyContainersByLevel[level]?.contains(containerId) == true
+    }
+
     fun isContainerInspectedEmpty(level: LevelType, containerId: String): Boolean {
         return inspectedEmptyContainersByLevel[level]?.contains(containerId) == true
     }
 
+    fun markContainerOpened(level: LevelType, containerId: String) {
+        openedContainersByLevel[level]?.add(containerId)
+        scheduleSave(force = true)
+    }
+
+    fun setContainerOpenedState(level: LevelType, containerId: String, isOpened: Boolean) {
+        val set = openedContainersByLevel[level] ?: return
+        if (isOpened) set.add(containerId) else set.remove(containerId)
+        scheduleSave(force = true)
+    }
+
     fun markContainerInspectedEmpty(level: LevelType, containerId: String) {
         inspectedEmptyContainersByLevel[level]?.add(containerId)
+        openedContainersByLevel[level]?.add(containerId)
         lootedContainersByLevel[level]?.add(containerId)
         scheduleSave(force = true)
     }
 
     fun markContainerLooted(level: LevelType, containerId: String) {
+        openedContainersByLevel[level]?.add(containerId)
         lootedContainersByLevel[level]?.add(containerId)
         scheduleSave(force = true)
     }
 
     fun setContainerLootedState(level: LevelType, containerId: String, isEmpty: Boolean) {
         val set = lootedContainersByLevel[level] ?: return
-        if (isEmpty) set.add(containerId) else set.remove(containerId)
+        openedContainersByLevel[level]?.add(containerId)
+        if (isEmpty) {
+            set.add(containerId)
+        } else {
+            set.remove(containerId)
+            inspectedEmptyContainersByLevel[level]?.remove(containerId)
+        }
+        scheduleSave(force = true)
+    }
+
+    fun setContainerVisualState(level: LevelType, containerId: String, state: Int) {
+        when (state) {
+            0 -> {
+                openedContainersByLevel[level]?.remove(containerId)
+                lootedContainersByLevel[level]?.remove(containerId)
+                inspectedEmptyContainersByLevel[level]?.remove(containerId)
+            }
+            1 -> {
+                openedContainersByLevel[level]?.add(containerId)
+                lootedContainersByLevel[level]?.remove(containerId)
+                inspectedEmptyContainersByLevel[level]?.remove(containerId)
+            }
+            else -> {
+                openedContainersByLevel[level]?.add(containerId)
+                lootedContainersByLevel[level]?.add(containerId)
+            }
+        }
         scheduleSave(force = true)
     }
 
@@ -496,13 +544,24 @@ class ExplorationMapManager(private val context: Context) {
         }
         worldContainerSlotsByLevel[level]?.put(containerId, normalized)
         val isEmpty = normalized.none { it.item != null }
+        openedContainersByLevel[level]?.add(containerId)
         val set = lootedContainersByLevel[level]
-        if (isEmpty) set?.add(containerId) else set?.remove(containerId)
+        if (isEmpty) {
+            set?.add(containerId)
+        } else {
+            set?.remove(containerId)
+            inspectedEmptyContainersByLevel[level]?.remove(containerId)
+        }
         scheduleSave(force = true)
     }
 
     fun getLootedContainersSnapshot(level: LevelType): List<String> {
         val set = lootedContainersByLevel[level] ?: return emptyList()
+        synchronized(set) { return set.toList() }
+    }
+
+    fun getOpenedContainersSnapshot(level: LevelType): List<String> {
+        val set = openedContainersByLevel[level] ?: return emptyList()
         synchronized(set) { return set.toList() }
     }
 
@@ -1269,6 +1328,12 @@ class ExplorationMapManager(private val context: Context) {
             }
             lObj.put("lc", lootedArr)
 
+            val openedArr = JSONArray()
+            openedContainersByLevel[lvl]?.let { opened ->
+                synchronized(opened) { for (cid in opened) openedArr.put(cid) }
+            }
+            lObj.put("oc", openedArr)
+
             val iecArr = JSONArray()
             inspectedEmptyContainersByLevel[lvl]?.let { iec ->
                 synchronized(iec) { for (cid in iec) iecArr.put(cid) }
@@ -1518,6 +1583,14 @@ class ExplorationMapManager(private val context: Context) {
                 val set = lootedContainersByLevel[lvl]!!
                 for (i in 0 until lcArr.length()) {
                     val id = lcArr.optString(i)
+                    if (id.isNotBlank()) set.add(id)
+                }
+            }
+            val ocArr = lObj.optJSONArray("oc")
+            if (ocArr != null) {
+                val set = openedContainersByLevel[lvl]!!
+                for (i in 0 until ocArr.length()) {
+                    val id = ocArr.optString(i)
                     if (id.isNotBlank()) set.add(id)
                 }
             }

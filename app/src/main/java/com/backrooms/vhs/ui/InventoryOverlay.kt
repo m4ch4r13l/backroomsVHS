@@ -269,11 +269,11 @@ fun InventoryOverlay(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Icon(
-                                    imageVector = res.iconVector(),
+                                ItemIcon(
+                                    item = res,
                                     contentDescription = res.displayName,
-                                    tint = activeCol,
-                                    modifier = Modifier.size(13.dp)
+                                    tintFallback = activeCol,
+                                    size = 16.dp
                                 )
                                 Text(
                                     text = "$qty",
@@ -393,11 +393,11 @@ fun InventoryOverlay(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = item.iconVector(),
+                                    ItemIcon(
+                                        item = item,
                                         contentDescription = item.displayName,
-                                        tint = accent,
-                                        modifier = Modifier.size(22.dp)
+                                        tintFallback = accent,
+                                        size = 26.dp
                                     )
                                     Column(
                                         modifier = Modifier.weight(1f),
@@ -595,11 +595,12 @@ fun InventoryOverlay(
                                             .border(1.5.dp, accent, BackroomsUiTheme.SlotShape),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = selectedStack.type.iconVector(),
+                                        ItemIcon(
+                                            item = selectedStack.type,
                                             contentDescription = selectedStack.type.displayName,
-                                            tint = accent,
-                                            modifier = Modifier.size(26.dp)
+                                            tintFallback = accent,
+                                            size = 32.dp,
+                                            highlighted = true
                                         )
                                     }
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

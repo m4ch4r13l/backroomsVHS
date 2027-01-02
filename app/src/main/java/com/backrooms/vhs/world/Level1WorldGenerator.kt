@@ -513,14 +513,14 @@ class Level1WorldGenerator(
                     val px = wx0 + 11.4f; val pz = wz0 + 4.4f
                     if (!blocksStair(px, pz, 1.2f)) {
                         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PALLET, px, 0f, pz, rotY = 0.06f))
-                        addSolidProp(chunk, px, pz, 1.55f, 1.0f, 1.25f, PropType.WOOD_CRATE, "Tarima de suministros", ItemType.WOOD_PLANK, 2, true, isContainer = true)
+                        addSolidProp(chunk, px, pz, 1.55f, 1.0f, 1.25f, PropType.PALLET, "Tarima de suministros", ItemType.WOOD_PLANK, 2, true, isContainer = true, rotYDeg = 3.4f, mapManager = mapManager)
                     }
                 }
                 if (rng() < 0.55) {
                     val cx = wx0 + 28.6f; val cz = wz0 + 35.6f
                     if (!blocksStair(cx, cz, 1.0f)) {
                         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, cx, 0f, cz, rotY = -0.18f))
-                        addSolidProp(chunk, cx, cz, 0.85f, 0.75f, 0.85f, PropType.WOOD_CRATE, "Caja de suministros", ItemType.CHEM_TUBE, 2, true, isContainer = true)
+                        addSolidProp(chunk, cx, cz, 0.85f, 0.75f, 0.85f, PropType.BLUE_CRATE, "Caja de suministros", ItemType.CHEM_TUBE, 2, true, isContainer = true, rotYDeg = -10.3f, mapManager = mapManager)
                     }
                 }
                 // Occasional industrial shelving against a parking wall
@@ -528,7 +528,7 @@ class Level1WorldGenerator(
                     val rx = wx0 + 1.4f; val rz = wz0 + 16.0f
                     if (!blocksStair(rx, rz, 1.4f)) {
                         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.RACK, rx, 0f, rz, rotY = (PI * 0.5).toFloat()))
-                        addSolidProp(chunk, rx, rz, 0.78f, 2.15f, 2.15f, PropType.SUPPLY_SHELF, "Rack de mantenimiento", ItemType.SCRAP_METAL, 2, true, isContainer = true)
+                        addSolidProp(chunk, rx, rz, 0.78f, 2.15f, 2.15f, PropType.RACK, "Rack de mantenimiento", ItemType.SCRAP_METAL, 2, true, isContainer = true, alongX = false, rotYDeg = 90f, mapManager = mapManager)
                     }
                 }
             }
@@ -553,7 +553,7 @@ class Level1WorldGenerator(
                         val wx = wx0 + rx
                         if (rng() < 0.80 && !blocksStairBox(wx, wz, 1.4f, 0.8f)) {
                             chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.RACK, wx, 0f, wz, rotY = 0f))
-                            addSolidProp(chunk, wx, wz, 2.2f, 2.2f, 0.78f, PropType.SUPPLY_SHELF, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true)
+                            addSolidProp(chunk, wx, wz, 2.2f, 2.2f, 0.78f, PropType.RACK, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true, mapManager = mapManager)
                         }
                     }
                 }
@@ -567,7 +567,7 @@ class Level1WorldGenerator(
                     if (rng() < 0.65 && !blocksStair(wx, wz, 1.3f)) {
                         val ry = ((rng() - 0.5) * 0.25).toFloat()
                         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PALLET, wx, 0f, wz, rotY = ry))
-                        addSolidProp(chunk, wx, wz, 1.55f, 1.0f, 1.25f, PropType.WOOD_CRATE, "Tarima de almacén", ItemType.WOOD_PLANK, 2, true, isContainer = true)
+                        addSolidProp(chunk, wx, wz, 1.55f, 1.0f, 1.25f, PropType.PALLET, "Tarima de almacén", ItemType.WOOD_PLANK, 2, true, isContainer = true, rotYDeg = Math.toDegrees(ry.toDouble()).toFloat(), mapManager = mapManager)
                     }
                 }
             }
@@ -613,13 +613,14 @@ class Level1WorldGenerator(
                 for ((cx, cz, kind) in clusterSpots) {
                     val wx = wx0 + cx; val wz = wz0 + cz
                     if (rng() < 0.72 && !blocksStair(wx, wz, 1.3f)) {
-                        chunk.level1Decos.add(Level1DecoItem(kind, wx, 0f, wz, rotY = if (kind == Level1DecoKind.RACK) 0f else 0.1f))
+                        val rotR = if (kind == Level1DecoKind.RACK) 0f else 0.1f
+                        chunk.level1Decos.add(Level1DecoItem(kind, wx, 0f, wz, rotY = rotR))
                         val (sx, sy, sz, pt, lbl, res) = when (kind) {
-                            Level1DecoKind.RACK -> Sextuple(2.2f, 2.2f, 0.78f, PropType.SUPPLY_SHELF, "Rack de servicio", ItemType.SCRAP_METAL)
-                            Level1DecoKind.PALLET -> Sextuple(1.55f, 1.0f, 1.25f, PropType.WOOD_CRATE, "Tarima de servicio", ItemType.WOOD_PLANK)
-                            else -> Sextuple(0.85f, 0.75f, 0.85f, PropType.WOOD_CRATE, "Caja de suministros", ItemType.DUCT_TAPE)
+                            Level1DecoKind.RACK -> Sextuple(2.2f, 2.2f, 0.78f, PropType.RACK, "Rack de servicio", ItemType.SCRAP_METAL)
+                            Level1DecoKind.PALLET -> Sextuple(1.55f, 1.0f, 1.25f, PropType.PALLET, "Tarima de servicio", ItemType.WOOD_PLANK)
+                            else -> Sextuple(0.85f, 0.75f, 0.85f, PropType.BLUE_CRATE, "Caja de suministros", ItemType.DUCT_TAPE)
                         }
-                        addSolidProp(chunk, wx, wz, sx, sy, sz, pt, lbl, res, 2, true, isContainer = true)
+                        addSolidProp(chunk, wx, wz, sx, sy, sz, pt, lbl, res, 2, true, isContainer = true, rotYDeg = Math.toDegrees(rotR.toDouble()).toFloat(), mapManager = mapManager)
                     }
                 }
             }
@@ -655,27 +656,27 @@ class Level1WorldGenerator(
                     val wz = wz0 + rz
                     if (!blocksStair(rx, wz, 1.3f)) {
                         chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.RACK, rx, 0f, wz, rotY = (PI * 0.5).toFloat()))
-                        addSolidProp(chunk, rx, wz, 0.78f, 2.2f, 2.2f, PropType.SUPPLY_SHELF, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true, roomTag = "storage")
+                        addSolidProp(chunk, rx, wz, 0.78f, 2.2f, 2.2f, PropType.RACK, "Rack de almacén", ItemType.SCRAP_METAL, 2, true, isContainer = true, roomTag = "storage", alongX = false, rotYDeg = 90f, mapManager = mapManager)
                     }
                 }
                 val palX = splitX - 3.6f; val palZ = wz0 + 18.0f
                 if (!blocksStair(palX, palZ, 1.3f)) {
                     chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.PALLET, palX, 0f, palZ, rotY = 0.08f))
-                    addSolidProp(chunk, palX, palZ, 1.55f, 1.0f, 1.25f, PropType.WOOD_CRATE, "Tarima de almacén", ItemType.WOOD_PLANK, 2, true, isContainer = true, roomTag = "storage")
+                    addSolidProp(chunk, palX, palZ, 1.55f, 1.0f, 1.25f, PropType.PALLET, "Tarima de almacén", ItemType.WOOD_PLANK, 2, true, isContainer = true, roomTag = "storage", rotYDeg = 4.6f, mapManager = mapManager)
                 }
 
                 // Room 2 (Top-right): Security / Office Room (desk flush against wall + tucked chair + supply crate)
                 val deskX = splitX + 4.8f; val deskZ = wz0 + 1.8f
                 if (!blocksStair(deskX, deskZ, 1.2f)) {
                     chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.DESK, deskX, 0f, deskZ, rotY = 0f))
-                    addSolidProp(chunk, deskX, deskZ, 1.45f, 1.05f, 0.75f, PropType.OFFICE_DESK, "Escritorio de oficina", ItemType.OLD_CELL, 2, true, isContainer = true, roomTag = "office")
+                    addSolidProp(chunk, deskX, deskZ, 1.45f, 1.05f, 0.75f, PropType.OFFICE_DESK, "Escritorio de oficina", ItemType.OLD_CELL, 2, true, isContainer = true, roomTag = "office", mapManager = mapManager)
                     chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.CHAIR, deskX + 0.08f, 0f, deskZ + 0.85f, rotY = PI.toFloat()))
                     addSolidProp(chunk, deskX + 0.08f, deskZ + 0.85f, 0.54f, 0.92f, 0.54f, PropType.CHAIR_SEAT, "Silla de oficina", null, 0, false, seatPosture = FurniturePosture.SITTING, roomTag = "office")
                 }
                 val crateX = splitX + 1.8f; val crateZ = wz0 + 5.4f
                 if (!blocksStair(crateX, crateZ, 0.9f)) {
                     chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, crateX, 0f, crateZ))
-                    addSolidProp(chunk, crateX, crateZ, 0.85f, 0.75f, 0.85f, PropType.WOOD_CRATE, "Archivo de oficina", ItemType.PAPER_SHEET, 2, true, isContainer = true, roomTag = "office")
+                    addSolidProp(chunk, crateX, crateZ, 0.85f, 0.75f, 0.85f, PropType.BLUE_CRATE, "Archivo de oficina", ItemType.PAPER_SHEET, 2, true, isContainer = true, roomTag = "office", mapManager = mapManager)
                 }
 
                 // Room 3 (Bottom-right): Infirmary / Medical Closet (gurney + medical supply locker/crate)
@@ -686,7 +687,7 @@ class Level1WorldGenerator(
                 }
                 if (!blocksStair(splitX + 1.8f, infZ2, 1.0f)) {
                     chunk.level1Decos.add(Level1DecoItem(Level1DecoKind.BLUE_CRATE, splitX + 1.8f, 0f, infZ2, rotY = 0.12f))
-                    addSolidProp(chunk, splitX + 1.8f, infZ2, 0.85f, 0.75f, 0.85f, PropType.WOOD_CRATE, "Botiquín de enfermería", ItemType.CHEM_TUBE, 2, true, isContainer = true, roomTag = "infirmary")
+                    addSolidProp(chunk, splitX + 1.8f, infZ2, 0.85f, 0.75f, 0.85f, PropType.BLUE_CRATE, "Botiquín de enfermería", ItemType.CHEM_TUBE, 2, true, isContainer = true, roomTag = "infirmary", rotYDeg = 6.9f, mapManager = mapManager)
                 }
 
                 // Occasional DARK sub-room in SPLIT_3_ROOMS (Room 3 dark corner for Smiler tension)
@@ -971,8 +972,8 @@ class Level1WorldGenerator(
         // Solid/interactive outpost props (trader_npc anchored safely behind counter, immortal, never flees)
         addSolidProp(chunk, tableX, tableZ, 1.84f, 0.86f, 0.92f, PropType.OFFICE_DESK, "Mostrador de Trueque", null, 0, false)
         addSolidProp(chunk, cotX, cotZ, 1.55f, 0.72f, 0.80f, PropType.COT_BED, "Catre del Puesto", null, 0, false, seatPosture = FurniturePosture.LYING)
-        addSolidProp(chunk, crateX, crateZ, 0.85f, 0.75f, 0.85f, PropType.WOOD_CRATE, "Caja con candado", null, 0, false, isContainer = false)
-        addSolidProp(chunk, sideCrateX, sideCrateZ, 1.35f, 0.92f, 1.10f, PropType.WOOD_CRATE, "Suministros del puesto", null, 0, false, isContainer = false)
+        addSolidProp(chunk, crateX, crateZ, 0.85f, 0.75f, 0.85f, PropType.BLUE_CRATE, "Caja con candado", null, 0, false, isContainer = false, rotYDeg = 16.0f)
+        addSolidProp(chunk, sideCrateX, sideCrateZ, 1.35f, 0.92f, 1.10f, PropType.PALLET, "Suministros del puesto", null, 0, false, isContainer = false, rotYDeg = -10.3f)
 
         val npcId = "trader_f${floor}_${chunk.chunkX}_${chunk.chunkZ}"
         chunk.level1Npc = Level1Npc(
@@ -1079,7 +1080,10 @@ class Level1WorldGenerator(
         dismantlable: Boolean,
         isContainer: Boolean = false,
         seatPosture: FurniturePosture = FurniturePosture.NONE,
-        roomTag: String = ""
+        roomTag: String = "",
+        alongX: Boolean = true,
+        rotYDeg: Float = 0f,
+        mapManager: ExplorationMapManager? = null
     ) {
         val id = propIdGen.getAndIncrement()
         val propIndex = chunk.props.size
@@ -1096,8 +1100,13 @@ class Level1WorldGenerator(
                 dismantleTime = 1.25f,
                 isSolid = true,
                 isDismantlable = dismantlable,
+                alongX = alongX,
+                rotYDeg = rotYDeg,
                 isContainer = isContainer,
                 containerId = cid,
+                isOpened = cid != null && mapManager?.isContainerOpened(LevelType.LEVEL_1, cid) == true,
+                isLooted = cid != null && mapManager?.isContainerLooted(LevelType.LEVEL_1, cid) == true,
+                isInspectedEmpty = cid != null && mapManager?.isContainerInspectedEmpty(LevelType.LEVEL_1, cid) == true,
                 containerFloor = chunk.floor,
                 containerCx = chunk.chunkX,
                 containerCz = chunk.chunkZ,

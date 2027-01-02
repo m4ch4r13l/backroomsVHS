@@ -108,7 +108,8 @@ sealed class TcpMessage {
         val structures: List<NetStructureRecord>,
         val openDoors: Map<String, Boolean>,
         val lootedContainers: List<String>,
-        val peers: List<NetPeerSummary>
+        val peers: List<NetPeerSummary>,
+        val openedContainers: List<String> = emptyList()
     ) : TcpMessage() {
         override val type = "WELCOME_SNAPSHOT"
     }
@@ -139,6 +140,10 @@ sealed class TcpMessage {
 
     data class ContainerLoot(val containerId: String, val levelId: Int) : TcpMessage() {
         override val type = "CONTAINER_LOOT"
+    }
+
+    data class ContainerState(val containerId: String, val levelId: Int, val state: Int) : TcpMessage() {
+        override val type = "CONTAINER_STATE"
     }
 
     data class PlayerDamage(val playerId: String, val amount: Float, val x: Float, val z: Float) : TcpMessage() {
@@ -217,6 +222,9 @@ sealed class TcpMessage {
                 val la = JSONArray()
                 for (cid in lootedContainers) la.put(cid)
                 o.put("lc", la)
+                val oa = JSONArray()
+                for (cid in openedContainers) oa.put(cid)
+                o.put("oc", oa)
                 val pa = JSONArray()
                 for (p in peers) pa.put(p.toJson())
                 o.put("peers", pa)
@@ -240,6 +248,11 @@ sealed class TcpMessage {
             is ContainerLoot -> {
                 o.put("c", containerId)
                 o.put("lvl", levelId)
+            }
+            is ContainerState -> {
+                o.put("c", containerId)
+                o.put("lvl", levelId)
+                o.put("st", state)
             }
             is PlayerDamage -> {
                 o.put("id", playerId)
@@ -315,6 +328,11 @@ sealed class TcpMessage {
                         for (i in 0 until pa.length()) {
                             NetPeerSummary.fromJson(pa.getJSONObject(i))?.let { peers.add(it) }
                         }
+                        val opened = ArrayList<String>()
+                        val oArr = o.optJSONArray("oc")
+                        if (oArr != null) {
+                            for (i in 0 until oArr.length()) opened.add(oArr.getString(i))
+                        }
                         WelcomeSnapshot(
                             assignedPlayerId = o.getString("id"),
                             roomName = o.optString("rn", "Sala Backrooms"),
@@ -324,7 +342,8 @@ sealed class TcpMessage {
                             structures = structs,
                             openDoors = doors,
                             lootedContainers = loot,
-                            peers = peers
+                            peers = peers,
+                            openedContainers = opened
                         )
                     }
                     "JOIN_REJECTED" -> JoinRejected(o.optString("r", "Conexión rechazada"))
@@ -334,6 +353,7 @@ sealed class TcpMessage {
                     "STRUCTURE_PLACE" -> NetStructureRecord.fromJson(o.getJSONObject("s"))?.let { StructurePlace(it) }
                     "STRUCTURE_REMOVE" -> StructureRemove(o.getString("id"), o.optInt("lvl", 0))
                     "CONTAINER_LOOT" -> ContainerLoot(o.getString("c"), o.optInt("lvl", 0))
+                    "CONTAINER_STATE" -> ContainerState(o.getString("c"), o.optInt("lvl", 0), o.optInt("st", 2))
                     "PLAYER_DAMAGE" -> PlayerDamage(
                         o.getString("id"),
                         o.optDouble("a", 0.0).toFloat(),

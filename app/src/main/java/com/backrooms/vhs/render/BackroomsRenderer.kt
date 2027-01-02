@@ -216,6 +216,9 @@ class BackroomsRenderer(
     private var uTime = 0
     private var uIsEmissive = 0
     private var uIsGlitch = 0
+    private var uUseSolidColor = 0
+    private var uSolidColor = 0
+    private var uAlpha = -1
     private var uLightCount = 0
     private var uLightPosRadius = 0
     private var uLightColorIntensity = 0
@@ -266,6 +269,19 @@ class BackroomsRenderer(
     private val level1NpcModel = Level1NpcModel()
     private val entityAnimator = EntityAnimator()
     private val playerModel = PlayerModel()
+    private val itemMeshFactory = ItemMeshFactory()
+    private val structureMeshFactory = StructureMeshFactory()
+    private val containerMeshFactory = ContainerMeshFactory()
+    private val structureGlowPool = Array(48) { FloatArray(8) } // x, y, z, r, g, b, size, alpha
+    private var structureGlowCount = 0
+    private val structureGlowEmitter = StructureMeshFactory.GlowEmitter { wx, wy, wz, r, g, b, size, alpha ->
+        if (structureGlowCount < structureGlowPool.size) {
+            val slot = structureGlowPool[structureGlowCount++]
+            slot[0] = wx; slot[1] = wy; slot[2] = wz
+            slot[3] = r; slot[4] = g; slot[5] = b
+            slot[6] = size; slot[7] = alpha
+        }
+    }
     private val localPlayerAnimator = PlayerAnimator()
     private val remotePlayerAnimators = HashMap<String, PlayerAnimator>()
     private val buildPreviewRenderer = BuildPreviewRenderer()
@@ -325,6 +341,17 @@ class BackroomsRenderer(
     )
     private val handFlarePool = Array(8) { HandFlare() }
     private var handFlareCount = 0
+    // Recycled zero-alloc pool of 10 warm gray smoke particles for lit/thrown flares
+    private class FlareSmoke(
+        var x: Float = 0f, var y: Float = 0f, var z: Float = 0f,
+        var vy: Float = 0.25f,
+        var life: Float = 0f, var maxLife: Float = 1.6f,
+        var size: Float = 0.14f
+    )
+    private val flareSmokePool = Array(10) { FlareSmoke() }
+    private var flareSmokeCursor = 0
+    private var flareSmokeSpawnTimer = 0f
+    @Volatile var localRadioDisplayText: String = "92.5"
     private val remoteTipScratch = FloatArray(3)
     private val glIdScratch = IntArray(1)
     private val frustumPlanes = FloatArray(24) // 6 planes * (a, b, c, d)
@@ -827,6 +854,9 @@ class BackroomsRenderer(
         throwArcVbo = 0
         howlerModel.markContextLost()
         playerModel.markContextLost()
+        itemMeshFactory.markContextLost()
+        structureMeshFactory.markContextLost()
+        containerMeshFactory.markContextLost()
         buildPreviewRenderer.markContextLost()
         chalkDecalRenderer.onContextLost()
         woodDoorVbo = 0
@@ -1004,7 +1034,7 @@ class BackroomsRenderer(
                     level1EntityModels.initGl()
                     level1NpcModel.initGl()
                     createDoorMeshes()
-                    buildPreviewRenderer.initGl()
+                    buildPreviewRenderer.initGl(structureMeshFactory, itemMeshFactory)
                     chalkDecalRenderer.init()
                     ensureScaledVhsFbo()
                     initStep = 2
@@ -2789,11 +2819,12 @@ class BackroomsRenderer(
             isRunning = player.isSprinting,
             isCrouching = player.isCrouching,
             isJumping = !player.isGrounded,
-            flashlightOn = player.flashlightOn,
+            flashlightOn = player.flashlightOn && player.battery > 0.5f,
             equippedItem = localEquippedItem,
             hurtFlash = player.damageFlash,
             posture = player.posture,
-            seatY = player.seatY
+            seatY = player.seatY,
+            isDismantling = player.dismantleProgress > 0.01f
         )
         localPlayerAnimator.update(dt, localVisualState, isRemote = false)
 
@@ -2958,6 +2989,31 @@ class BackroomsRenderer(
             fi--
         }
 
+        // Update & emit recycled 10-particle warm gray smoke pool for held and thrown flares
+        for (i in flareSmokePool.indices) {
+            val sp = flareSmokePool[i]
+            if (sp.life > 0f) {
+                sp.life -= dt
+                sp.y += sp.vy * dt
+                sp.size += dt * 0.16f
+            }
+        }
+        flareSmokeSpawnTimer -= dt
+        if (flareSmokeSpawnTimer <= 0f) {
+            val hasHeldFlare = localEquippedItem == ItemType.FLARE && playerModel.hasLocalTip
+            if (hasHeldFlare) {
+                spawnFlareSmoke(playerModel.lastLocalTipWorld[0], playerModel.lastLocalTipWorld[1] + 0.02f, playerModel.lastLocalTipWorld[2])
+                flareSmokeSpawnTimer = 0.22f
+            } else if (thrownFlares.isNotEmpty()) {
+                val idx = ((simTimeSec * 4f).toInt()) % thrownFlares.size
+                val fl = thrownFlares[idx]
+                spawnFlareSmoke(fl.x, fl.y + 0.06f, fl.z)
+                flareSmokeSpawnTimer = 0.24f
+            } else {
+                flareSmokeSpawnTimer = 0.25f
+            }
+        }
+
         var ci = thrownCans.size - 1
         while (ci >= 0) {
             val c = thrownCans[ci]
@@ -3084,6 +3140,8 @@ class BackroomsRenderer(
         GLES30.glUniform1f(uFogDensity, fogD)
         GLES30.glUniform3f(uAmbientColor, ambR, ambG, ambB)
         GLES30.glUniform1f(uTime, wrappedTimeSec())
+        GLES30.glUniform1i(uUseSolidColor, 0)
+        GLES30.glUniform1f(uAlpha, 1f)
         GLES30.glUniform1i(uLightCount, lightManager.activeLightCount)
         GLES30.glUniform4fv(uLightPosRadius, lightManager.maxLights, lightManager.lightPosRadius, 0)
         GLES30.glUniform4fv(uLightColorIntensity, lightManager.maxLights, lightManager.lightColorIntensity, 0)
@@ -3236,17 +3294,27 @@ class BackroomsRenderer(
                     Matrix.rotateM(doorModelMatrix, 0, baseYawDeg + swingDeg, 0f, 1f, 0f)
                     GLES30.glUniformMatrix4fv(uModel, 1, false, doorModelMatrix, 0)
 
-                    val vbo = if (door.isMetal) metalDoorVbo else woodDoorVbo
-                    val vCount = if (door.isMetal) metalDoorVertexCount else woodDoorVertexCount
-                    val mat = if (door.isMetal) MaterialId.METAL else MaterialId.WOOD_TRIM
-                    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
-                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.getTextureId(mat))
-                    GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, 0)
-                    GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, stride, 12)
-                    GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, stride, 24)
-                    GLES30.glVertexAttribPointer(3, 1, GLES30.GL_FLOAT, false, stride, 32)
-                    GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, vCount)
-                    frameDrawCalls++
+                    if (StructureMeshFactory.isPlayerBuiltDoor(door)) {
+                        frameDrawCalls += structureMeshFactory.drawPlayerDoorLeaf(
+                            uIsEmissive = uIsEmissive,
+                            uUseSolidColor = uUseSolidColor,
+                            uSolidColor = uSolidColor,
+                            uAlpha = uAlpha,
+                            strideBytes = stride
+                        )
+                    } else {
+                        val vbo = if (door.isMetal) metalDoorVbo else woodDoorVbo
+                        val vCount = if (door.isMetal) metalDoorVertexCount else woodDoorVertexCount
+                        val mat = if (door.isMetal) MaterialId.METAL else MaterialId.WOOD_TRIM
+                        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
+                        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.getTextureId(mat))
+                        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, 0)
+                        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, stride, 12)
+                        GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, stride, 24)
+                        GLES30.glVertexAttribPointer(3, 1, GLES30.GL_FLOAT, false, stride, 32)
+                        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, vCount)
+                        frameDrawCalls++
+                    }
                 }
             }
         }
@@ -3335,10 +3403,12 @@ class BackroomsRenderer(
                 hideRightArm = true,
                 uModel = uModel,
                 uIsEmissive = uIsEmissive,
+                uUseSolidColor = uUseSolidColor,
+                uSolidColor = uSolidColor,
                 strideBytes = stride,
                 textures = textures
             )
-            frameDrawCalls += 5
+            frameDrawCalls += 6
         }
 
         // Dynamically animated Level 1 merchant NPCs (sitting/inspecting + walking patrol)
@@ -3412,6 +3482,8 @@ class BackroomsRenderer(
                 yawRad = c.yawRad,
                 uModel = uModel,
                 uIsEmissive = uIsEmissive,
+                uUseSolidColor = uUseSolidColor,
+                uSolidColor = uSolidColor,
                 strideBytes = stride,
                 textures = textures,
                 isWornNpc = false
@@ -3428,10 +3500,164 @@ class BackroomsRenderer(
                 yawRad = c.yawRad,
                 uModel = uModel,
                 uIsEmissive = uIsEmissive,
+                uUseSolidColor = uUseSolidColor,
+                uSolidColor = uSolidColor,
                 strideBytes = stride,
                 textures = textures,
                 isWornNpc = true
             )
+        }
+
+        // Pass 1c: Redesigned flat-shaded 3D world pickups (all 20 items: dropped + pre-spawned VHS/can/extinguisher + thrown flares)
+        val pickupMaxDistSq = 28f * 28f
+        for (chunk in loadedChunks) {
+            if (chunk.isPortalPreview && !portalPreviewRenderedThisFrame) continue
+            val yOff = if (chunk.level == LevelType.LEVEL_1 && chunk.isPortalPreview) {
+                (chunk.floor - activeFloor) * com.backrooms.vhs.world.Level1FloorProfile.FLOOR_STEP_Y
+            } else 0f
+            val cdx = (chunk.worldOriginX + halfChunk) - eyeWorldX
+            val cdz = (chunk.worldOriginZ + halfChunk) - eyeWorldZ
+            if (cdx * cdx + cdz * cdz > maxChunkDistSq) continue
+            val props = chunk.props
+            for (pi in props.indices) {
+                val pr = props[pi]
+                val it: ItemType = when (pr.type) {
+                    PropType.DROPPED_ITEM -> pr.pickupItem ?: continue
+                    PropType.VHS_TAPE_PICKUP -> ItemType.VHS_TAPE
+                    PropType.EXTINGUISHER_PICKUP -> ItemType.EXTINGUISHER
+                    PropType.CAN_PICKUP -> ItemType.EMPTY_CAN
+                    else -> continue
+                }
+                if (!ItemMeshFactory.isRedesigned(it)) continue
+                val px = pr.aabb.centerX
+                val py = pr.aabb.minY + yOff
+                val pz = pr.aabb.centerZ
+                val dx = px - eyeWorldX
+                val dz = pz - eyeWorldZ
+                if (dx * dx + dz * dz > pickupMaxDistSq) continue
+                if (!isAabbInFrustum(px - 0.45f, py - 0.05f, pz - 0.45f, px + 0.45f, py + 0.45f, pz + 0.45f)) continue
+                // Deterministic gentle placement yaw so pickups feel natural without jitter
+                val yawDeg = (((px * 73.1f + pz * 19.7f) % 1f) * 32f - 16f)
+                frameDrawCalls += itemMeshFactory.drawWorldPickup(
+                    item = it,
+                    x = px,
+                    y = py,
+                    z = pz,
+                    yawDeg = yawDeg,
+                    uModel = uModel,
+                    uIsEmissive = uIsEmissive,
+                    uIsGlitch = uIsGlitch,
+                    uUseSolidColor = uUseSolidColor,
+                    uSolidColor = uSolidColor,
+                    uAlpha = uAlpha,
+                    strideBytes = stride
+                )
+            }
+        }
+        for (fi in thrownFlares.indices) {
+            val fl = thrownFlares[fi]
+            val dx = fl.x - eyeWorldX
+            val dz = fl.z - eyeWorldZ
+            if (dx * dx + dz * dz > pickupMaxDistSq) continue
+            val yawDeg = ((fl.x * 53.7f + fl.z * 29.1f) % 360f)
+            frameDrawCalls += itemMeshFactory.drawThrownFlare(
+                x = fl.x,
+                y = (fl.y - 0.04f).coerceAtLeast(0f),
+                z = fl.z,
+                yawDeg = yawDeg,
+                uModel = uModel,
+                uIsEmissive = uIsEmissive,
+                uIsGlitch = uIsGlitch,
+                uUseSolidColor = uUseSolidColor,
+                uSolidColor = uSolidColor,
+                uAlpha = uAlpha,
+                strideBytes = stride
+            )
+        }
+
+        // Pass 1d: Redesigned flat-shaded 3D buildable structures (9 types, excluding columns & tall fridges)
+        structureGlowCount = 0
+        val structMaxDistSq = 48f * 48f
+        for (chunk in loadedChunks) {
+            if (chunk.isPortalPreview && !portalPreviewRenderedThisFrame) continue
+            val yOff = if (chunk.level == LevelType.LEVEL_1 && chunk.isPortalPreview) {
+                (chunk.floor - activeFloor) * com.backrooms.vhs.world.Level1FloorProfile.FLOOR_STEP_Y
+            } else 0f
+            val cdx = (chunk.worldOriginX + halfChunk) - eyeWorldX
+            val cdz = (chunk.worldOriginZ + halfChunk) - eyeWorldZ
+            if (cdx * cdx + cdz * cdz > maxChunkDistSq) continue
+            val props = chunk.props
+            for (pi in props.indices) {
+                val pr = props[pi]
+                if (!StructureMeshFactory.shouldUseRedesignedMesh(pr)) continue
+                val px = pr.aabb.centerX
+                val pz = pr.aabb.centerZ
+                val dx = px - eyeWorldX
+                val dz = pz - eyeWorldZ
+                if (dx * dx + dz * dz > structMaxDistSq) continue
+                if (!isAabbInFrustum(
+                        pr.aabb.minX - 0.35f, pr.aabb.minY + yOff - 0.1f, pr.aabb.minZ - 0.35f,
+                        pr.aabb.maxX + 0.35f, pr.aabb.maxY + yOff + 0.85f, pr.aabb.maxZ + 0.35f
+                    )
+                ) continue
+                frameDrawCalls += structureMeshFactory.drawStructure(
+                    prop = pr,
+                    yOffset = yOff,
+                    simTimeSec = simTimeSec,
+                    itemMeshFactory = itemMeshFactory,
+                    uModel = uModel,
+                    uIsEmissive = uIsEmissive,
+                    uIsGlitch = uIsGlitch,
+                    uUseSolidColor = uUseSolidColor,
+                    uSolidColor = uSolidColor,
+                    uAlpha = uAlpha,
+                    strideBytes = stride,
+                    glowEmitter = structureGlowEmitter
+                )
+            }
+        }
+
+        // Pass 1e: Redesigned flat-shaded 3D loot containers (13 types × 3 dynamic visual states)
+        val containerMaxDistSq = 40f * 40f
+        for (chunk in loadedChunks) {
+            if (chunk.isPortalPreview && !portalPreviewRenderedThisFrame) continue
+            val yOff = if (chunk.level == LevelType.LEVEL_1 && chunk.isPortalPreview) {
+                (chunk.floor - activeFloor) * com.backrooms.vhs.world.Level1FloorProfile.FLOOR_STEP_Y
+            } else 0f
+            val cdx = (chunk.worldOriginX + halfChunk) - eyeWorldX
+            val cdz = (chunk.worldOriginZ + halfChunk) - eyeWorldZ
+            if (cdx * cdx + cdz * cdz > maxChunkDistSq) continue
+            val props = chunk.props
+            for (pi in props.indices) {
+                val pr = props[pi]
+                if (!ContainerMeshFactory.shouldUseRedesignedMesh(pr)) continue
+                if (player.isHiddenInLocker && pr.type == PropType.METAL_LOCKER &&
+                    kotlin.math.abs(pr.aabb.centerX - player.x) < 0.35f &&
+                    kotlin.math.abs(pr.aabb.centerZ - player.z) < 0.35f
+                ) continue
+                val px = pr.aabb.centerX
+                val pz = pr.aabb.centerZ
+                val dx = px - eyeWorldX
+                val dz = pz - eyeWorldZ
+                if (dx * dx + dz * dz > containerMaxDistSq) continue
+                if (!isAabbInFrustum(
+                        pr.aabb.minX - 0.35f, pr.aabb.minY + yOff - 0.1f, pr.aabb.minZ - 0.35f,
+                        pr.aabb.maxX + 0.35f, pr.aabb.maxY + yOff + 0.55f, pr.aabb.maxZ + 0.35f
+                    )
+                ) continue
+                frameDrawCalls += containerMeshFactory.drawContainer(
+                    prop = pr,
+                    itemMeshFactory = itemMeshFactory,
+                    uModel = uModel,
+                    uIsGlitch = uIsGlitch,
+                    uIsEmissive = uIsEmissive,
+                    uUseSolidColor = uUseSolidColor,
+                    uSolidColor = uSolidColor,
+                    uAlpha = uAlpha,
+                    strideBytes = stride,
+                    yOffset = yOff
+                )
+            }
         }
 
         GLES30.glDisableVertexAttribArray(3); GLES30.glDisableVertexAttribArray(2)
@@ -3608,6 +3834,18 @@ class BackroomsRenderer(
         GLES30.glDisable(GLES30.GL_BLEND)
     }
 
+    private fun spawnFlareSmoke(x: Float, y: Float, z: Float) {
+        val sp = flareSmokePool[flareSmokeCursor]
+        flareSmokeCursor = (flareSmokeCursor + 1) % flareSmokePool.size
+        sp.x = x
+        sp.y = y
+        sp.z = z
+        sp.vy = 0.24f + ((flareSmokeCursor % 3) * 0.04f)
+        sp.maxLife = 1.6f
+        sp.life = 1.6f
+        sp.size = 0.13f
+    }
+
     private fun pushHandFlare(x: Float, y: Float, z: Float, r: Float, g: Float, b: Float, size: Float, alpha: Float) {
         if (handFlareCount >= handFlarePool.size) return
         val hf = handFlarePool[handFlareCount++]
@@ -3624,11 +3862,16 @@ class BackroomsRenderer(
             hideRightArm = false,
             uModel = uModel,
             uIsEmissive = uIsEmissive,
+            uUseSolidColor = uUseSolidColor,
+            uSolidColor = uSolidColor,
             strideBytes = stride,
             textures = textures,
-            outTipWorld = remoteTipScratch
+            outTipWorld = remoteTipScratch,
+            itemMeshFactory = itemMeshFactory,
+            uAlpha = uAlpha,
+            radioDisplayText = localRadioDisplayText
         )
-        frameDrawCalls += 6
+        frameDrawCalls += 7
         if (!wroteTip) return
         when {
             state.showVirtualFlashlight -> pushHandFlare(
@@ -3670,8 +3913,13 @@ class BackroomsRenderer(
             state = localVisualState,
             uModel = uModel,
             uIsEmissive = uIsEmissive,
+            uUseSolidColor = uUseSolidColor,
+            uSolidColor = uSolidColor,
             strideBytes = stride,
-            textures = textures
+            textures = textures,
+            itemMeshFactory = itemMeshFactory,
+            uAlpha = uAlpha,
+            radioDisplayText = localRadioDisplayText
         )
         GLES30.glDisableVertexAttribArray(3); GLES30.glDisableVertexAttribArray(2)
         GLES30.glDisableVertexAttribArray(1); GLES30.glDisableVertexAttribArray(0)
@@ -3741,7 +3989,11 @@ class BackroomsRenderer(
      */
     private fun renderAdditiveFlares() {
         val flares = lightManager.activeFlares
-        if (flares.isEmpty() && handFlareCount == 0 && smokeClouds.isEmpty() && thrownCans.isEmpty()) return
+        var hasFlareSmoke = false
+        for (i in flareSmokePool.indices) {
+            if (flareSmokePool[i].life > 0f) { hasFlareSmoke = true; break }
+        }
+        if (flares.isEmpty() && handFlareCount == 0 && smokeClouds.isEmpty() && thrownCans.isEmpty() && !hasFlareSmoke) return
 
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
@@ -3777,6 +4029,15 @@ class BackroomsRenderer(
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
             frameDrawCalls++
         }
+        // Subtle radial additive halos on STABLE_LAMP, CRT_DESK, CRAFTING_BENCH & pulsing MAP_BEACON
+        for (i in 0 until structureGlowCount) {
+            val g = structureGlowPool[i]
+            GLES30.glUniform3f(uFlarePos, g[0], g[1], g[2])
+            GLES30.glUniform1f(uFlareSize, g[6])
+            GLES30.glUniform4f(uFlareColorAlpha, g[3], g[4], g[5], g[7])
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            frameDrawCalls++
+        }
         // Decoy can subtle glint
         for (i in thrownCans.indices) {
             val c = thrownCans[i]
@@ -3798,6 +4059,18 @@ class BackroomsRenderer(
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
                 frameDrawCalls++
             }
+        }
+        // Recycled warm-gray smoke puffs from lit held/thrown flares
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        for (i in flareSmokePool.indices) {
+            val sp = flareSmokePool[i]
+            if (sp.life <= 0f) continue
+            val t = (sp.life / sp.maxLife).coerceIn(0f, 1f)
+            GLES30.glUniform3f(uFlarePos, sp.x, sp.y, sp.z)
+            GLES30.glUniform1f(uFlareSize, sp.size)
+            GLES30.glUniform4f(uFlareColorAlpha, 0.72f, 0.68f, 0.64f, t * 0.36f)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            frameDrawCalls++
         }
 
         GLES30.glDisableVertexAttribArray(1); GLES30.glDisableVertexAttribArray(0)
@@ -4080,6 +4353,9 @@ class BackroomsRenderer(
     private fun createEntityMesh() {
         howlerModel.uploadToGpu()
         playerModel.uploadToGpu()
+        itemMeshFactory.uploadToGpu()
+        structureMeshFactory.uploadToGpu()
+        containerMeshFactory.uploadToGpu()
     }
 
     private fun createDoorMeshes() {
@@ -4116,6 +4392,9 @@ class BackroomsRenderer(
         uTime = GLES30.glGetUniformLocation(sceneProgram, "uTime")
         uIsEmissive = GLES30.glGetUniformLocation(sceneProgram, "uIsEmissive")
         uIsGlitch = GLES30.glGetUniformLocation(sceneProgram, "uIsGlitch")
+        uUseSolidColor = GLES30.glGetUniformLocation(sceneProgram, "uUseSolidColor")
+        uSolidColor = GLES30.glGetUniformLocation(sceneProgram, "uSolidColor")
+        uAlpha = GLES30.glGetUniformLocation(sceneProgram, "uAlpha")
         uLightCount = GLES30.glGetUniformLocation(sceneProgram, "uLightCount")
         uLightPosRadius = GLES30.glGetUniformLocation(sceneProgram, "uLightPosRadius")
         uLightColorIntensity = GLES30.glGetUniformLocation(sceneProgram, "uLightColorIntensity")

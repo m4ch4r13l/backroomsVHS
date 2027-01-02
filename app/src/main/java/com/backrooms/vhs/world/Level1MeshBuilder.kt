@@ -292,9 +292,11 @@ internal object Level1MeshBuilder {
                     buf(MaterialId.CONCRETE_DARK).boxRot(d.x, 0.14f, d.z, 0.84f, 0.28f, 0.84f, 0f, 0.82f)
                     buf(MaterialId.CONCRETE_DARK).boxRot(d.x, h - 0.14f, d.z, 0.90f, 0.28f, 0.90f, 0f, 0.80f)
                 }
-                Level1DecoKind.RACK -> buildIndustrialRack(bufs, d.x, d.z, d.rotY)
-                Level1DecoKind.PALLET -> buildCargoPallet(bufs, d.x, d.z, d.rotY)
-                Level1DecoKind.BLUE_CRATE -> buildBlueCrate(bufs, d.x, d.z, d.rotY)
+                Level1DecoKind.RACK,
+                Level1DecoKind.PALLET,
+                Level1DecoKind.BLUE_CRATE -> {
+                    // Rendered dynamically with 3 visual states by ContainerMeshFactory
+                }
                 Level1DecoKind.DESK -> buildOfficeDesk(bufs, d.x, d.z, d.rotY)
                 Level1DecoKind.GURNEY -> buildMedicalGurney(bufs, d.x, d.z, d.rotY)
                 Level1DecoKind.CHAIR -> buildOfficeChair(bufs, d.x, d.z, d.rotY)

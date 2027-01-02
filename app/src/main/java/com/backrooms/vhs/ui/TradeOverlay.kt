@@ -210,9 +210,14 @@ fun TradeOverlay(
                                         BackroomsUiTheme.ChipShape
                                     )
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                ItemIcon(
+                                    item = item,
+                                    contentDescription = item.displayName,
+                                    size = 20.dp
+                                )
                                 Text(
                                     text = item.displayName,
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp),
@@ -270,6 +275,15 @@ fun TradeOverlay(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                val rewardItem = offer.outputs.firstOrNull()?.item
+                                if (rewardItem != null) {
+                                    ItemIcon(
+                                        item = rewardItem,
+                                        contentDescription = rewardItem.displayName,
+                                        size = 28.dp,
+                                        highlighted = enabled
+                                    )
+                                }
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)

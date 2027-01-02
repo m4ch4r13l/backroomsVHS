@@ -426,18 +426,22 @@ object MeshBuilder {
 
         when (prop.type) {
             PropType.NPC_GUIDE -> Unit // Drawn by Level1MeshBuilder
+            PropType.BLUE_CRATE, PropType.RACK, PropType.PALLET -> Unit // Drawn by ContainerMeshFactory
             PropType.WOOD_CRATE -> {
+                if (com.backrooms.vhs.render.ContainerMeshFactory.shouldUseRedesignedMesh(prop)) return
                 addBox(buf(MaterialId.CRATE_WOOD), a.minX + 0.03f, a.minY, a.minZ + 0.03f, a.maxX - 0.03f, a.maxY, a.maxZ - 0.03f, 1.2f, 0.95f)
                 addBox(buf(MaterialId.WOOD_TRIM), a.minX, a.minY, a.minZ, a.maxX, a.minY + 0.06f, a.maxZ, 1.2f, 0.80f)
                 addBox(buf(MaterialId.WOOD_TRIM), a.minX, a.maxY - 0.06f, a.minZ, a.maxX, a.maxY, a.maxZ, 1.2f, 0.92f)
             }
 
             PropType.SMALL_BOX, PropType.SUPPLY_CACHE -> {
+                if (com.backrooms.vhs.render.ContainerMeshFactory.shouldUseRedesignedMesh(prop)) return
                 addBox(buf(MaterialId.CRATE_WOOD), a.minX, a.minY, a.minZ, a.maxX, a.maxY - 0.05f, a.maxZ, 1.4f, 0.94f)
                 addBox(buf(MaterialId.BARRICADE_WOOD), a.minX - 0.02f, a.maxY - 0.07f, a.minZ - 0.02f, a.maxX + 0.02f, a.maxY, a.maxZ + 0.02f, 1.4f, 1.0f)
             }
 
             PropType.CARDBOARD_BOX -> {
+                if (com.backrooms.vhs.render.ContainerMeshFactory.shouldUseRedesignedMesh(prop)) return
                 val rim = 0.04f
                 addBox(buf(MaterialId.CARDBOARD), a.minX, a.minY, a.minZ, a.maxX, a.maxY - 0.04f, a.maxZ, 1.1f, 0.95f)
                 if (!prop.isLooted) {
@@ -453,6 +457,7 @@ object MeshBuilder {
             }
 
             PropType.TOOLBOX -> {
+                if (com.backrooms.vhs.render.ContainerMeshFactory.shouldUseRedesignedMesh(prop)) return
                 addBox(buf(MaterialId.TOOLBOX_RED), a.minX, a.minY, a.minZ, a.maxX, a.maxY - 0.06f, a.maxZ, 1.2f, 0.96f)
                 if (!prop.isLooted) {
                     addBox(buf(MaterialId.TOOLBOX_RED), a.minX - 0.01f, a.maxY - 0.08f, a.minZ - 0.01f, a.maxX + 0.01f, a.maxY, a.maxZ + 0.01f, 1.2f, 1.0f)
@@ -475,6 +480,7 @@ object MeshBuilder {
             }
 
             PropType.FILING_CABINET -> {
+                if (com.backrooms.vhs.render.ContainerMeshFactory.shouldUseRedesignedMesh(prop)) return
                 addBox(buf(MaterialId.METAL), a.minX, a.minY, a.minZ, a.maxX, a.maxY, a.maxZ, 0.9f, 0.88f)
                 val th = (a.sizeY - 0.16f) / 3f
                 for (i in 0 until 3) {
@@ -489,6 +495,7 @@ object MeshBuilder {
             }
 
             PropType.METAL_LOCKER -> {
+                if (com.backrooms.vhs.render.ContainerMeshFactory.shouldUseRedesignedMesh(prop)) return
                 addBox(buf(MaterialId.METAL), a.minX, a.minY, a.minZ, a.maxX, a.maxY, a.maxZ, 0.9f, 0.86f)
                 if (!prop.isLooted) {
                     // Closed front door plate + vent strip
@@ -512,6 +519,7 @@ object MeshBuilder {
             }
 
             PropType.METAL_SHELF, PropType.SUPPLY_SHELF -> {
+                if (com.backrooms.vhs.render.ContainerMeshFactory.shouldUseRedesignedMesh(prop)) return
                 val p = 0.055f
                 addBox(buf(MaterialId.METAL), a.minX, a.minY, a.minZ, a.minX + p, a.maxY, a.minZ + p, 1f, 0.8f)
                 addBox(buf(MaterialId.METAL), a.maxX - p, a.minY, a.minZ, a.maxX, a.maxY, a.minZ + p, 1f, 0.8f)
@@ -529,6 +537,7 @@ object MeshBuilder {
             }
 
             PropType.WOOD_BARRICADE -> {
+                if (com.backrooms.vhs.render.StructureMeshFactory.shouldUseRedesignedMesh(prop)) return
                 val plankH = 0.20f
                 val gap = (a.sizeY - 4 * plankH) / 5f
                 if (prop.alongX) {
@@ -551,6 +560,7 @@ object MeshBuilder {
             }
 
             PropType.STABLE_LAMP -> {
+                if (com.backrooms.vhs.render.StructureMeshFactory.shouldUseRedesignedMesh(prop)) return
                 val cx = a.centerX
                 val cz = a.centerZ
                 addBox(buf(MaterialId.METAL), cx - 0.22f, 0f, cz - 0.22f, cx + 0.22f, 0.08f, cz + 0.22f, 1f, 0.9f)
@@ -560,6 +570,7 @@ object MeshBuilder {
             }
 
             PropType.CRAFTING_BENCH -> {
+                if (com.backrooms.vhs.render.StructureMeshFactory.shouldUseRedesignedMesh(prop)) return
                 val topY = a.maxY - 0.08f
                 addBox(buf(MaterialId.BARRICADE_WOOD), a.minX, topY, a.minZ, a.maxX, a.maxY, a.maxZ, 1.1f, 1f)
                 addBox(buf(MaterialId.WOOD_TRIM), a.minX + 0.05f, 0f, a.minZ + 0.05f, a.minX + 0.13f, topY, a.minZ + 0.13f, 1f, 0.85f)
@@ -570,11 +581,13 @@ object MeshBuilder {
             }
 
             PropType.STORAGE_CRATE -> {
+                if (com.backrooms.vhs.render.StructureMeshFactory.shouldUseRedesignedMesh(prop)) return
                 addBox(buf(MaterialId.WOOD_TRIM), a.minX, a.minY, a.minZ, a.maxX, a.maxY, a.maxZ, 1.2f, 0.92f)
                 addBox(buf(MaterialId.LAMP_AMBER), a.minX + 0.06f, a.maxY - 0.12f, a.minZ - 0.02f, a.maxX - 0.06f, a.maxY - 0.04f, a.maxZ + 0.02f, 1f, 1f)
             }
 
             PropType.MAP_BEACON -> {
+                if (com.backrooms.vhs.render.StructureMeshFactory.shouldUseRedesignedMesh(prop)) return
                 val cx = a.centerX
                 val cz = a.centerZ
                 addBox(buf(MaterialId.METAL), cx - 0.09f, 0f, cz - 0.09f, cx + 0.09f, 0.05f, cz + 0.09f, 1f, 0.9f)
@@ -589,6 +602,7 @@ object MeshBuilder {
             }
 
             PropType.CRT_DESK -> {
+                if (com.backrooms.vhs.render.StructureMeshFactory.shouldUseRedesignedMesh(prop)) return
                 val topY = 0.78f
                 addBox(buf(MaterialId.BARRICADE_WOOD), a.minX, topY - 0.07f, a.minZ, a.maxX, topY, a.maxZ, 1.1f, 0.96f)
                 addBox(buf(MaterialId.WOOD_TRIM), a.minX + 0.06f, 0f, a.minZ + 0.06f, a.minX + 0.14f, topY - 0.07f, a.minZ + 0.14f, 1f, 0.85f)
@@ -604,26 +618,14 @@ object MeshBuilder {
                 addBox(buf(MaterialId.BASEBOARD), cx - 0.22f, topY + 0.005f, cz + 0.22f, cx + 0.22f, topY + 0.035f, cz + 0.34f, 1f, 0.9f)
             }
 
-            PropType.VHS_TAPE_PICKUP -> {
-                addBox(buf(MaterialId.BASEBOARD), a.minX, a.minY, a.minZ, a.maxX, a.maxY, a.maxZ, 1f, 0.92f)
-                addBox(buf(MaterialId.LAMP_AMBER), a.minX + 0.03f, a.maxY - 0.04f, a.minZ + 0.03f, a.maxX - 0.03f, a.maxY + 0.01f, a.maxZ - 0.03f, 1f, 1.0f)
-            }
-
-            PropType.EXTINGUISHER_PICKUP -> {
-                val cx = a.centerX
-                val cz = a.centerZ
-                addBox(buf(MaterialId.TOOLBOX_RED), cx - 0.10f, 0f, cz - 0.10f, cx + 0.10f, 0.54f, cz + 0.10f, 1f, 0.98f)
-                addBox(buf(MaterialId.METAL), cx - 0.05f, 0.54f, cz - 0.05f, cx + 0.05f, 0.68f, cz + 0.05f, 1f, 0.94f)
-            }
-
+            PropType.VHS_TAPE_PICKUP,
+            PropType.EXTINGUISHER_PICKUP,
             PropType.CAN_PICKUP -> {
-                val cx = a.centerX
-                val cz = a.centerZ
-                addBox(buf(MaterialId.METAL), cx - 0.07f, 0f, cz - 0.07f, cx + 0.07f, 0.24f, cz + 0.07f, 1f, 1.0f)
-                addBox(buf(MaterialId.LAMP_AMBER), cx - 0.075f, 0.08f, cz - 0.075f, cx + 0.075f, 0.16f, cz + 0.075f, 1f, 0.95f)
+                // Rendered dynamically via ItemMeshFactory with contact shadow decal
             }
 
             PropType.CORPSE_BACKPACK -> {
+                if (com.backrooms.vhs.render.ContainerMeshFactory.shouldUseRedesignedMesh(prop)) return
                 val cx = a.centerX
                 val cz = a.centerZ
                 // Compact dark tactical backpack lying on the floor beside the fallen body
@@ -644,13 +646,16 @@ object MeshBuilder {
                 val cz = a.centerZ
                 val it = prop.pickupItem
                 if (it != null) {
-                    Item3DModelBuilder.buildDroppedItemMesh(buffers, it, cx, cz)
+                    if (!com.backrooms.vhs.render.ItemMeshFactory.isRedesigned(it)) {
+                        Item3DModelBuilder.buildDroppedItemMesh(buffers, it, cx, cz)
+                    }
                 } else {
                     addBox(buf(MaterialId.CARDBOARD), a.minX, a.minY, a.minZ, a.maxX, a.maxY, a.maxZ, 1.2f, 0.94f)
                 }
             }
 
             PropType.COT_BED -> {
+                if (com.backrooms.vhs.render.StructureMeshFactory.shouldUseRedesignedMesh(prop)) return
                 val topY = 0.42f
                 addBox(buf(MaterialId.METAL), a.minX, 0f, a.minZ, a.minX + 0.06f, topY, a.minZ + 0.06f, 1f, 0.85f)
                 addBox(buf(MaterialId.METAL), a.maxX - 0.06f, 0f, a.minZ, a.maxX, topY, a.minZ + 0.06f, 1f, 0.85f)
@@ -662,6 +667,7 @@ object MeshBuilder {
             }
 
             PropType.WALL_PANEL -> {
+                if (com.backrooms.vhs.render.StructureMeshFactory.shouldUseRedesignedMesh(prop)) return
                 val baseH = 0.14f
                 addBox(buf(MaterialId.BARRICADE_WOOD), a.minX, a.minY, a.minZ, a.maxX, a.maxY, a.maxZ, 0.7f, 0.96f)
                 addBox(buf(MaterialId.WOOD_TRIM), a.minX - 0.015f, a.minY, a.minZ - 0.015f, a.maxX + 0.015f, baseH, a.maxZ + 0.015f, 0.9f, 0.85f)
@@ -669,6 +675,7 @@ object MeshBuilder {
             }
 
             PropType.DOOR_WALL -> {
+                if (com.backrooms.vhs.render.StructureMeshFactory.shouldUseRedesignedMesh(prop)) return
                 val halfDoor = DoorInstance.DOOR_WIDTH * 0.5f
                 val doorH = DoorInstance.DOOR_HEIGHT.coerceAtMost(a.maxY - 0.12f)
                 val frameW = 0.07f

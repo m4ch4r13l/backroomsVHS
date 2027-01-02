@@ -859,13 +859,31 @@ class ChunkManager(
         if (!prop.isContainer || prop.isLooted) return false
         val chunk = findActiveChunkByLongKey(prop.chunkKey) ?: return false
         synchronized(chunk) {
+            prop.isOpened = true
             prop.isLooted = true
         }
         if (prop.containerId != null) {
             mapManager?.markContainerLooted(chunk.level, prop.containerId)
         }
-        rebuildChunkMeshAsync(chunk)
+        if (!com.backrooms.vhs.render.ContainerMeshFactory.shouldUseRedesignedMesh(prop)) {
+            rebuildChunkMeshAsync(chunk)
+        }
         return true
+    }
+
+    fun markContainerOpenedById(level: LevelType, containerId: String) {
+        mapManager?.markContainerOpened(level, containerId)
+        if (currentLevel != level) return
+        for (chunk in chunks.values) {
+            if (chunk.isPortalPreview || chunk.level != level) continue
+            synchronized(chunk) {
+                for (p in chunk.props) {
+                    if (p.containerId == containerId || p.corpseId == containerId) {
+                        p.isOpened = true
+                    }
+                }
+            }
+        }
     }
 
     fun markContainerInspectedEmptyById(level: LevelType, containerId: String) {
@@ -875,7 +893,8 @@ class ChunkManager(
             if (chunk.isPortalPreview || chunk.level != level) continue
             synchronized(chunk) {
                 for (p in chunk.props) {
-                    if (p.isContainer && p.containerId == containerId) {
+                    if (p.containerId == containerId || p.corpseId == containerId) {
+                        p.isOpened = true
                         p.isInspectedEmpty = true
                         p.isLooted = true
                     }
@@ -884,26 +903,50 @@ class ChunkManager(
         }
     }
 
-    fun setContainerLootedStateById(level: LevelType, containerId: String, isEmpty: Boolean) {
-        mapManager?.setContainerLootedState(level, containerId, isEmpty)
+    fun setContainerVisualStateById(level: LevelType, containerId: String, state: Int) {
+        mapManager?.setContainerVisualState(level, containerId, state)
         if (currentLevel != level) return
         val toRebuild = ArrayList<Chunk>()
         for (chunk in chunks.values) {
             if (chunk.isPortalPreview || chunk.level != level) continue
-            var changed = false
+            var changedLegacy = false
             synchronized(chunk) {
                 for (p in chunk.props) {
-                    if (p.isContainer && p.containerId == containerId && p.isLooted != isEmpty) {
-                        p.isLooted = isEmpty
-                        changed = true
+                    if (p.containerId == containerId || p.corpseId == containerId) {
+                        val oldLooted = p.isLooted
+                        when (state) {
+                            0 -> {
+                                p.isOpened = false
+                                p.isLooted = false
+                                p.isInspectedEmpty = false
+                            }
+                            1 -> {
+                                p.isOpened = true
+                                p.isLooted = false
+                                p.isInspectedEmpty = false
+                            }
+                            else -> {
+                                p.isOpened = true
+                                p.isLooted = true
+                            }
+                        }
+                        if (oldLooted != p.isLooted &&
+                            !com.backrooms.vhs.render.ContainerMeshFactory.shouldUseRedesignedMesh(p)
+                        ) {
+                            changedLegacy = true
+                        }
                     }
                 }
             }
-            if (changed) toRebuild.add(chunk)
+            if (changedLegacy) toRebuild.add(chunk)
         }
         for (chunk in toRebuild) {
             rebuildChunkMeshAsync(chunk)
         }
+    }
+
+    fun setContainerLootedStateById(level: LevelType, containerId: String, isEmpty: Boolean) {
+        setContainerVisualStateById(level, containerId, if (isEmpty) 2 else 1)
     }
 
     fun removeProp(prop: WorldProp): Boolean {
@@ -986,15 +1029,11 @@ class ChunkManager(
     }
 
     fun applyRemoteContainerLooted(level: LevelType, containerId: String) {
-        mapManager?.markContainerLooted(level, containerId)
-        if (currentLevel != level) return
-        for (chunk in chunks.values) {
-            val target = synchronized(chunk) {
-                chunk.props.firstOrNull { it.containerId == containerId }
-            } ?: continue
-            markContainerLooted(target)
-            return
-        }
+        setContainerVisualStateById(level, containerId, 2)
+    }
+
+    fun applyRemoteContainerState(level: LevelType, containerId: String, state: Int) {
+        setContainerVisualStateById(level, containerId, state.coerceIn(0, 2))
     }
 
     fun placeStructureInFront(playerX: Float, playerZ: Float, yawRad: Float, type: PropType): Boolean {
@@ -1202,7 +1241,9 @@ class ChunkManager(
                 label = "Mochila de cadáver",
                 isSolid = false,
                 isDismantlable = false,
-                corpseId = rec.id
+                corpseId = rec.id,
+                isOpened = mapManager?.isContainerOpened(chunk.level, rec.id) == true,
+                isLooted = mapManager?.isContainerLooted(chunk.level, rec.id) == true
             )
         )
     }
@@ -1363,7 +1404,10 @@ class ChunkManager(
                     isSolid = false,
                     isDismantlable = false,
                     corpseId = spec.corpseId,
-                    isNpcExplorerCorpse = true
+                    isNpcExplorerCorpse = true,
+                    isOpened = mm?.isContainerOpened(chunk.level, spec.corpseId) == true,
+                    isLooted = mm?.isContainerLooted(chunk.level, spec.corpseId) == true,
+                    isInspectedEmpty = mm?.isContainerInspectedEmpty(chunk.level, spec.corpseId) == true
                 )
             )
         }

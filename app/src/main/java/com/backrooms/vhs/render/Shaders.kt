@@ -55,6 +55,9 @@ uniform mediump vec3 uAmbientColor;
 uniform highp float uTime;
 uniform int uIsEmissive;
 uniform highp int uIsGlitch;
+uniform int uUseSolidColor;
+uniform mediump vec3 uSolidColor;
+uniform mediump float uAlpha;
 uniform int uLightCount;
 uniform highp vec4 uLightPosRadius[MAX_LIGHTS];
 uniform mediump vec4 uLightColorIntensity[MAX_LIGHTS];
@@ -80,12 +83,17 @@ void main() {
     float fogAmount = clamp(1.0 - exp(-fogExp), 0.0, 1.0);
     vec3 safeFog = clamp(uFogColor, 0.0, 1.0);
 
+    float outAlpha = clamp(uAlpha, 0.0, 1.0);
     if (fogAmount >= 0.992 && uIsEmissive == 0) {
-        fragColor = vec4(safeFog, 1.0);
+        fragColor = vec4(safeFog, outAlpha);
         return;
     }
 
-    vec3 texColor = max(texture(uTex, vUv).rgb, vec3(0.0));
+    vec4 texSample = (uUseSolidColor > 0)
+        ? vec4(max(uSolidColor, vec3(0.0)), 1.0)
+        : texture(uTex, vUv);
+    vec3 texColor = max(texSample.rgb, vec3(0.0));
+    outAlpha *= clamp(texSample.a, 0.0, 1.0);
     vec3 viewDir = vec3(toFrag / max(viewDist, 0.0001));
     float safeAo = clamp(vAo, 0.0, 1.0);
 
@@ -101,6 +109,7 @@ void main() {
 
         // Very low global ambient so DARK zones & lamp-less areas stay genuinely dark
         vec3 totalLight = max(uAmbientColor, vec3(0.0)) * safeAo;
+        vec3 specAccum = vec3(0.0);
 
         // Capped dynamic Point Lights (4 / 6 / 8 nearest sorted on CPU)
         for (int i = 0; i < MAX_LIGHTS; i++) {
@@ -118,13 +127,19 @@ void main() {
             highp float d = sqrt(max(dSq, 0.0001));
             vec3 lDir = vec3(lVec / max(d, 0.0001));
             float nDotL = max(dot(n, lDir), 0.0);
-            float bounceWrap = nDotL * 0.72 + 0.28;
+            float bounceWrap = (uUseSolidColor > 0) ? (nDotL * 0.84 + 0.16) : (nDotL * 0.72 + 0.28);
             float df = float(d);
             float atten = 1.0 / max(1.0 + 0.08 * df + 0.024 * df * df, 0.0001);
             float nd = clamp(float(d / radius), 0.0, 1.0);
             float smoothCutoff = clamp(1.0 - nd * nd, 0.0, 1.0);
             smoothCutoff *= smoothCutoff;
-            totalLight += max(ci.rgb, vec3(0.0)) * (intensity * bounceWrap * atten * smoothCutoff * mix(0.72, 1.0, safeAo));
+            vec3 lc = max(ci.rgb, vec3(0.0)) * (intensity * atten * smoothCutoff);
+            totalLight += lc * (bounceWrap * mix(0.72, 1.0, safeAo));
+            if (uUseSolidColor == 2 && nDotL > 0.0) {
+                vec3 hVec = safeNormalize(lDir - viewDir, n);
+                float spec = pow(max(dot(n, hVec), 0.0), 22.0);
+                specAccum += lc * (spec * 0.24);
+            }
         }
 
         // First-person flashlight Spot Light cone for DARK zones & unlit corners
@@ -135,20 +150,25 @@ void main() {
             if (cone > 0.001) {
                 float vd = float(viewDist);
                 float atten = 1.0 / max(1.0 + vd * 0.12 + vd * vd * 0.042, 0.0001);
-                float nDotL = max(dot(n, -viewDir), 0.20);
+                float nDotL = max(dot(n, -viewDir), (uUseSolidColor > 0) ? 0.14 : 0.20);
                 float batFactor = mix(0.32, 1.0, clamp(uFlashBattery / 25.0, 0.0, 1.0));
-                totalLight += vec3(0.98, 0.96, 0.90) * (cone * atten * nDotL * 2.05 * batFactor);
+                vec3 fl = vec3(0.98, 0.96, 0.90) * (cone * atten * batFactor);
+                totalLight += fl * (nDotL * 2.05);
+                if (uUseSolidColor == 2) {
+                    float spec = pow(max(dot(n, -viewDir), 0.0), 20.0);
+                    specAccum += fl * (spec * 0.30);
+                }
             }
         }
 
-        color = texColor * totalLight;
+        color = texColor * totalLight + specAccum;
         vec3 denom = max(vec3(1.0) + max(color - vec3(0.84), vec3(0.0)) * 0.58, vec3(0.0001));
         color = color / denom;
     }
 
     float appliedFog = (uIsEmissive == 1) ? (fogAmount * 0.68) : fogAmount;
     color = mix(color, safeFog, appliedFog);
-    fragColor = vec4(clamp(color, 0.0, 4.0), 1.0);
+    fragColor = vec4(clamp(color, 0.0, 4.0), outAlpha);
 }
 """
 
