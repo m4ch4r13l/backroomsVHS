@@ -285,17 +285,7 @@ class OfficeModuleMeshFactory {
                 buildPedestalInto(steel, steelDark, trim, label, 0f, 0f)
             }
             OfficeModuleType.CHAIR_SEAT -> {
-                for ((lx, lz) in listOf(-0.20f to -0.20f, 0.20f to -0.20f, -0.20f to 0.20f, 0.20f to 0.20f)) {
-                    trim.boxBottom(0.036f, 0.02f, 0.036f, lx, 0f, lz)
-                    steelDark.boxBottom(0.028f, 0.41f, 0.028f, lx, 0.02f, lz)
-                }
-                steelDark.boxBottom(0.40f, 0.022f, 0.022f, 0f, 0.19f, -0.20f)
-                steelDark.boxBottom(0.022f, 0.022f, 0.40f, -0.20f, 0.19f, 0f)
-                steelDark.boxBottom(0.022f, 0.022f, 0.40f, 0.20f, 0.19f, 0f)
-                vinyl.boxBottom(0.46f, 0.07f, 0.44f, 0f, 0.42f, 0.01f)
-                steelDark.boxBottom(0.026f, 0.34f, 0.026f, -0.14f, 0.43f, -0.20f)
-                steelDark.boxBottom(0.026f, 0.34f, 0.026f, 0.14f, 0.43f, -0.20f)
-                vinyl.boxBottom(0.44f, 0.29f, 0.065f, 0f, 0.56f, -0.22f)
+                // Rendered via shared FurnitureMeshFactory.drawChair() to avoid duplicate VBOs.
             }
             OfficeModuleType.DIVIDER_STRAIGHT -> {
                 val half = CELL
@@ -399,6 +389,10 @@ class OfficeModuleMeshFactory {
     }
 
     fun buildCpuStats(type: OfficeModuleType, mirror: Boolean = false): CpuOfficeStats {
+        if (type == OfficeModuleType.CHAIR_SEAT) {
+            val s = FurnitureMeshFactory.buildCpuStats(FurnitureModelId.CHAIR_SEAT)
+            return CpuOfficeStats(type, s.triangleCount, s.minY, s.maxY, s.partCount)
+        }
         val parts = buildModuleCpuParts(type, mirror)
         var tris = 0
         var minY = Float.POSITIVE_INFINITY
@@ -428,6 +422,7 @@ class OfficeModuleMeshFactory {
         if (isUploaded) return
         crtScreenTexId = uploadCrtBitmap()
         for (type in OfficeModuleType.entries) {
+            if (type == OfficeModuleType.CHAIR_SEAT) continue // Shared single VBO lives in FurnitureMeshFactory
             moduleMeshes[type] = uploadParts(buildModuleCpuParts(type, mirror = false))
         }
         deskLMirroredParts = uploadParts(buildModuleCpuParts(OfficeModuleType.OFFICE_DESK_L, mirror = true))

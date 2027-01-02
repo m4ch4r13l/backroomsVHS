@@ -298,27 +298,10 @@ internal object Level0MeshBuilder {
         val tr = Transform(p.x, p.y, p.z, rotY = p.rotY, tiltX = p.tiltX, tiltZ = p.tiltZ)
 
         when (p.kind) {
-            DecoPropKind.SOFA -> {
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.22f, 0f, 1.62f, 0.26f, 0.78f, 1.0f, 0.88f)
-                for (lx in floatArrayOf(-0.72f, 0.72f)) for (lz in floatArrayOf(-0.30f, 0.30f)) {
-                    tr.box(buf(MaterialId.WOOD_TRIM), lx, 0.05f, lz, 0.09f, 0.10f, 0.09f, 1f, 0.78f)
-                }
-                for (cx in floatArrayOf(-0.36f, 0.36f)) {
-                    tr.box(buf(MaterialId.CARDBOARD), cx, 0.40f, 0.04f, 0.68f, 0.14f, 0.66f, 1f, 0.90f)
-                }
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.62f, -0.29f, 1.62f, 0.60f, 0.20f, 1f, 0.86f)
-                for (ax in floatArrayOf(-0.75f, 0.75f)) {
-                    tr.box(buf(MaterialId.BASEBOARD), ax, 0.46f, 0f, 0.15f, 0.42f, 0.74f, 1f, 0.84f)
-                }
-            }
-
-            DecoPropKind.ARMCHAIR -> {
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.22f, 0f, 0.90f, 0.26f, 0.76f, 1f, 0.88f)
-                tr.box(buf(MaterialId.CARDBOARD), 0f, 0.40f, 0.04f, 0.64f, 0.14f, 0.64f, 1f, 0.90f)
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.62f, -0.28f, 0.90f, 0.60f, 0.20f, 1f, 0.86f)
-                for (ax in floatArrayOf(-0.39f, 0.39f)) {
-                    tr.box(buf(MaterialId.BASEBOARD), ax, 0.46f, 0f, 0.14f, 0.42f, 0.72f, 1f, 0.84f)
-                }
+            DecoPropKind.SOFA,
+            DecoPropKind.ARMCHAIR,
+            DecoPropKind.CHAIR -> {
+                // Rendered via cached flat-shaded FurnitureMeshFactory VBOs in BackroomsRenderer.
             }
 
             DecoPropKind.FRIDGE -> {
@@ -382,13 +365,6 @@ internal object Level0MeshBuilder {
                 // Classic retro CRT monitor
                 tr.box(buf(MaterialId.CONCRETE), -0.24f, 0.94f, -0.06f, 0.38f, 0.34f, 0.34f, 1f, 0.90f)
                 tr.box(buf(MaterialId.BASEBOARD), -0.24f, 0.95f, 0.115f, 0.30f, 0.24f, 0.03f, 1f, 0.35f)
-            }
-
-            DecoPropKind.CHAIR -> {
-                tr.box(buf(MaterialId.METAL), 0f, 0.06f, 0f, 0.44f, 0.05f, 0.44f, 1f, 0.75f)
-                tr.box(buf(MaterialId.METAL), 0f, 0.25f, 0f, 0.08f, 0.36f, 0.08f, 1f, 0.82f)
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.46f, 0f, 0.46f, 0.08f, 0.44f, 1f, 0.86f)
-                tr.box(buf(MaterialId.BASEBOARD), 0f, 0.78f, -0.20f, 0.42f, 0.38f, 0.07f, 1f, 0.86f)
             }
 
             DecoPropKind.CRATE -> {

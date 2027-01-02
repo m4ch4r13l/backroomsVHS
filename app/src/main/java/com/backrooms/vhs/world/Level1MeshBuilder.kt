@@ -260,12 +260,9 @@ internal object Level1MeshBuilder {
                 Level1DecoKind.LITTER -> {
                     buildFloorLitter(bufs, d.x, d.y, d.z, d.rotY, d.sy.toInt(), d.sx)
                 }
-                Level1DecoKind.CAMP_TABLE -> {
-                    buildCampTable(bufs, d.x, d.z, d.rotY)
-                }
+                Level1DecoKind.CAMP_TABLE,
                 Level1DecoKind.CAMP_MAT -> {
-                    buf(MaterialId.HAZMAT_DARK).boxRot(d.x, d.y, d.z, d.sx, 0.02f, d.sz, d.rotY, 0.80f)
-                    buf(MaterialId.CARDBOARD).boxRot(d.x, d.y + 0.008f, d.z, d.sx - 0.35f, 0.015f, d.sz - 0.35f, d.rotY, 0.76f)
+                    // Rendered via cached flat-shaded FurnitureMeshFactory VBOs in BackroomsRenderer.
                 }
                 Level1DecoKind.PARK_STRIPE -> {
                     buf(MaterialId.PARK_STRIPE).boxRot(d.x, d.y, d.z, d.sx, 0.015f, d.sz, d.rotY, 1.0f)
@@ -298,8 +295,10 @@ internal object Level1MeshBuilder {
                     // Rendered dynamically with 3 visual states by ContainerMeshFactory
                 }
                 Level1DecoKind.DESK -> buildOfficeDesk(bufs, d.x, d.z, d.rotY)
-                Level1DecoKind.GURNEY -> buildMedicalGurney(bufs, d.x, d.z, d.rotY)
-                Level1DecoKind.CHAIR -> buildOfficeChair(bufs, d.x, d.z, d.rotY)
+                Level1DecoKind.GURNEY,
+                Level1DecoKind.CHAIR -> {
+                    // Rendered via cached flat-shaded FurnitureMeshFactory VBOs in BackroomsRenderer.
+                }
                 Level1DecoKind.COT -> buildCampCot(bufs, d.x, d.z, d.rotY)
                 Level1DecoKind.BEACON -> buildTripodBeacon(bufs, d.x, d.z)
                 Level1DecoKind.NPC -> {
@@ -424,38 +423,6 @@ internal object Level1MeshBuilder {
         }
     }
 
-    /** Improvised merchant camp workbench table cluttered with clipboard, radio box, and bottles. */
-    private fun buildCampTable(bufs: EnumMap<MaterialId, VBuf>, wx: Float, wz: Float, rotY: Float) {
-        fun buf(mat: MaterialId) = bufs.getOrPut(mat) { VBuf(256) }
-        val c = cos(rotY); val s = sin(rotY)
-        fun p(lx: Float, lz: Float) = Pair(wx + lx * c + lz * s, wz - lx * s + lz * c)
-        val wood = buf(MaterialId.WOOD_TRIM)
-        val steel = buf(MaterialId.METAL)
-        val card = buf(MaterialId.CARDBOARD)
-        val dark = buf(MaterialId.HAZMAT_DARK)
-        val blue = buf(MaterialId.CRATE_BLUE)
-        val paper = buf(MaterialId.CONCRETE_UPPER)
-
-        // Tabletop & steel frame legs
-        wood.boxRot(wx, 0.76f, wz, 1.76f, 0.07f, 0.82f, rotY, 0.94f)
-        for (lx in listOf(-0.80f, 0.80f)) {
-            for (lz in listOf(-0.34f, 0.34f)) {
-                val lp = p(lx, lz)
-                steel.boxRot(lp.first, 0.37f, lp.second, 0.06f, 0.74f, 0.06f, rotY, 0.84f)
-            }
-        }
-        // Under-table storage shelf + box
-        wood.boxRot(wx, 0.22f, wz, 1.56f, 0.04f, 0.62f, rotY, 0.86f)
-        val sb = p(-0.35f, 0f); card.boxRot(sb.first, 0.38f, sb.second, 0.48f, 0.28f, 0.40f, rotY + 0.08f, 0.90f)
-        // Table clutter: manifest clipboard, portable radio, almond water bottles, tin box
-        val cl = p(-0.08f, 0.16f); paper.boxRot(cl.first, 0.81f, cl.second, 0.28f, 0.02f, 0.34f, rotY - 0.18f, 0.98f)
-        val rd = p(-0.56f, -0.10f); dark.boxRot(rd.first, 0.88f, rd.second, 0.32f, 0.18f, 0.20f, rotY + 0.25f, 0.90f)
-        val ant = p(-0.68f, -0.10f); steel.boxRot(ant.first, 1.08f, ant.second, 0.02f, 0.28f, 0.02f, rotY, 0.92f)
-        val b1 = p(0.46f, -0.12f); blue.boxRot(b1.first, 0.88f, b1.second, 0.10f, 0.18f, 0.10f, rotY, 0.96f)
-        val b2 = p(0.60f, -0.04f); blue.boxRot(b2.first, 0.87f, b2.second, 0.09f, 0.16f, 0.09f, rotY, 0.96f)
-        val bx = p(0.32f, 0.18f); card.boxRot(bx.first, 0.86f, bx.second, 0.26f, 0.13f, 0.22f, rotY + 0.12f, 0.92f)
-    }
-
     /** Crisp painted parking-lane directional arrow (shaft + triangular arrowhead). */
     private fun emitLaneArrow(vbuf: VBuf, cx: Float, y: Float, cz: Float, rotY: Float) {
         val c = cos(rotY); val s = sin(rotY)
@@ -570,50 +537,6 @@ internal object Level1MeshBuilder {
         val scr = p(-0.08f, 0.075f); dark.boxRot(scr.first, 0.97f, scr.second, 0.32f, 0.24f, 0.02f, rotY, 0.95f)
         val kb = p(-0.08f, 0.19f); dark.boxRot(kb.first, 0.76f, kb.second, 0.38f, 0.025f, 0.14f, rotY, 0.92f)
         val tower = p(0.46f, -0.06f); metal.boxRot(tower.first, 0.94f, tower.second, 0.20f, 0.42f, 0.40f, rotY, 0.88f)
-    }
-
-    /** Grounded wheeled medical gurney (4 legs + wheels, lower tray, padded mattress & pillow). */
-    private fun buildMedicalGurney(bufs: EnumMap<MaterialId, VBuf>, wx: Float, wz: Float, rotY: Float) {
-        fun buf(mat: MaterialId) = bufs.getOrPut(mat) { VBuf(512) }
-        val c = cos(rotY); val s = sin(rotY)
-        fun p(lx: Float, lz: Float) = Pair(wx + lx * c + lz * s, wz - lx * s + lz * c)
-        val steel = buf(MaterialId.METAL)
-        val dark = buf(MaterialId.HAZMAT_DARK)
-        val sheet = buf(MaterialId.CONCRETE_UPPER)
-
-        // 4 legs + caster wheels grounded at y = 0
-        for (lx in listOf(-0.74f, 0.74f)) {
-            for (lz in listOf(-0.30f, 0.30f)) {
-                val pt = p(lx, lz)
-                dark.boxRot(pt.first, 0.055f, pt.second, 0.09f, 0.11f, 0.09f, rotY, 0.80f)
-                steel.boxRot(pt.first, 0.36f, pt.second, 0.055f, 0.52f, 0.055f, rotY, 0.86f)
-            }
-        }
-        steel.boxRot(wx, 0.28f, wz, 1.48f, 0.04f, 0.60f, rotY, 0.82f) // Lower shelf
-        steel.boxRot(wx, 0.62f, wz, 1.80f, 0.08f, 0.78f, rotY, 0.88f) // Deck frame
-        sheet.boxRot(wx, 0.72f, wz, 1.72f, 0.12f, 0.72f, rotY, 0.96f) // Mattress
-        val pil = p(-0.62f, 0f); sheet.boxRot(pil.first, 0.82f, pil.second, 0.34f, 0.10f, 0.56f, rotY, 0.98f)
-    }
-
-    /** Grounded 4-legged office chair with seat cushion, uprights & backrest. */
-    private fun buildOfficeChair(bufs: EnumMap<MaterialId, VBuf>, wx: Float, wz: Float, rotY: Float) {
-        fun buf(mat: MaterialId) = bufs.getOrPut(mat) { VBuf(256) }
-        val c = cos(rotY); val s = sin(rotY)
-        fun p(lx: Float, lz: Float) = Pair(wx + lx * c + lz * s, wz - lx * s + lz * c)
-        val steel = buf(MaterialId.METAL)
-        val dark = buf(MaterialId.HAZMAT_DARK)
-
-        for (lx in listOf(-0.20f, 0.20f)) {
-            for (lz in listOf(-0.19f, 0.19f)) {
-                val pt = p(lx, lz)
-                steel.boxRot(pt.first, 0.21f, pt.second, 0.04f, 0.42f, 0.04f, rotY, 0.82f)
-            }
-        }
-        dark.boxRot(wx, 0.44f, wz, 0.46f, 0.07f, 0.44f, rotY, 0.90f)
-        for (lx in listOf(-0.16f, 0.16f)) {
-            val up = p(lx, -0.20f); steel.boxRot(up.first, 0.66f, up.second, 0.04f, 0.44f, 0.04f, rotY, 0.84f)
-        }
-        val back = p(0f, -0.20f); dark.boxRot(back.first, 0.78f, back.second, 0.42f, 0.28f, 0.06f, rotY, 0.92f)
     }
 
     /** Grounded 4-legged camp cot with olive canvas, pillow & folded blanket. */
